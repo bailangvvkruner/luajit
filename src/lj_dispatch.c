@@ -225,6 +225,8 @@ void LJ_FASTCALL lj_dispatch_update(global_State *g, int nolock)
 static void setptmode(global_State *g, GCproto *pt, int mode)
 {
   if ((mode & LUAJIT_MODE_ON)) {  /* (Re-)enable JIT compilation. */
+    if ((pt->flags & PROTO_NOJIT) && bc_hasislands(proto_bc(pt), pt->sizebc))
+      return;
     pt->flags &= ~PROTO_NOJIT;
     lj_trace_reenableproto(pt);  /* Unpatch all ILOOP etc. bytecodes. */
   } else {  /* Flush and/or disable JIT compilation. */
@@ -402,8 +404,14 @@ static void callhook(lua_State *L, int event, BCLine line)
 static BCReg cur_topslot(GCproto *pt, const BCIns *pc, uint32_t nres)
 {
   BCIns ins = pc[-1];
-  if (bc_op(ins) == BC_UCLO)
-    ins = pc[bc_j(ins)];
+  if (bc_op(ins) == BC_UCLO || bc_isrelay(ins)) {
+    /* A return fixed up to UCLO can carry open results through several
+    ** relays. Keep them live at every hook until the actual consumer. */
+    do {
+      pc += bc_j(ins);
+      ins = *pc++;
+    } while (bc_isrelay(ins));
+  }
   switch (bc_op(ins)) {
   case BC_CALLM: case BC_CALLMT: return bc_a(ins) + bc_c(ins) + nres-1+1+LJ_FR2;
   case BC_RETM: return bc_a(ins) + bc_d(ins) + nres-1;

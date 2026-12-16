@@ -273,6 +273,20 @@ static LJ_AINLINE int bc_isret_or_tail(BCOp op)
   return (op == BC_CALLMT || op == BC_CALLT || bc_isret(op));
 }
 
+/* JMP ignores A in the interpreter. NO_REG marks a jump island, which
+** survives stripped dumps and must never be traced as a direct loop edge. */
+#define bc_isrelay(ins)	(((ins) & 0xffff) == (BC_JMP | (NO_REG << 8)))
+
+static LJ_AINLINE int bc_hasislands(const uint32_t *bc, uint32_t n)
+{
+  uint32_t i;
+  if (n > BCBIAS_J) {
+    for (i = 1; i < n; i++)
+      if (bc_isrelay(bc[i])) return 1;
+  }
+  return 0;
+}
+
 LJ_DATA const uint16_t lj_bc_mode[];
 LJ_DATA const uint16_t lj_bc_ofs[];
 

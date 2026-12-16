@@ -285,10 +285,28 @@ void lj_parse_keepcdata(LexState *ls, TValue *tv, GCcdata *cd)
 
 /* -- Jump list handling -------------------------------------------------- */
 
+/* Keep overflow targets on the lexer stack so nested functions and syntax
+** errors use the same storage lifetime as the bytecode. PC 0 is the header. */
+static BCPos *jmp_targets(FuncState *fs)
+{
+  LexState *ls = fs->ls;
+  if (ls->sizewide < ls->sizebcstack) {
+    lj_mem_reallocvec(fs->L, ls->wide, ls->sizewide, ls->sizebcstack, BCPos);
+    memset(ls->wide + ls->sizewide, 0,
+	   (ls->sizebcstack - ls->sizewide) * sizeof(BCPos));
+    ls->sizewide = ls->sizebcstack;
+  }
+  return ls->wide + (fs->bcbase - ls->bcstack);
+}
+
 /* Get next element in jump list. */
 static BCPos jmp_next(FuncState *fs, BCPos pc)
 {
   ptrdiff_t delta = bc_j(fs->bcbase[pc].ins);
+  if (LJ_UNLIKELY(fs->flags & PROTO_NOJIT)) {
+    BCPos dest = jmp_targets(fs)[pc];
+    if (dest) return dest;
+  }
   if ((BCPos)delta == NO_JMP)
     return NO_JMP;
   else
@@ -345,8 +363,13 @@ static void jmp_patchins(FuncState *fs, BCPos pc, BCPos dest)
   BCIns *jmp = &fs->bcbase[pc].ins;
   BCPos offset = dest-(pc+1)+BCBIAS_J;
   lj_assertFS(dest != NO_JMP, "uninitialized jump target");
-  if (offset > BCMAX_D)
-    err_syntax(fs->ls, LJ_ERR_XJUMP);
+  if (LJ_UNLIKELY(offset > BCMAX_D)) {
+    fs->flags |= PROTO_NOJIT;
+    jmp_targets(fs)[pc] = dest;
+    return;
+  }
+  if (LJ_UNLIKELY(fs->flags & PROTO_NOJIT))
+    jmp_targets(fs)[pc] = 0;
   setbc_d(jmp, offset);
 }
 
@@ -731,6 +754,7 @@ static BCPos bcemit_jmp(FuncState *fs)
   BCIns *ip = &fs->bcbase[j].ins;
   fs->jpc = NO_JMP;
   if ((int32_t)j >= (int32_t)fs->lasttarget && bc_op(*ip) == BC_UCLO) {
+    if (LJ_UNLIKELY(fs->flags & PROTO_NOJIT)) jmp_targets(fs)[j] = 0;
     setbc_j(ip, NO_JMP);
     fs->lasttarget = j+1;
   } else {
@@ -1343,6 +1367,7 @@ static void gola_close(LexState *ls, VarInfo *vg)
     BCPos next = jmp_next(fs, pc);
     if (next != NO_JMP) jmp_patch(fs, next, pc);  /* Jump to UCLO. */
     setbc_op(ip, BC_UCLO);  /* Turn into UCLO. */
+    if (LJ_UNLIKELY(fs->flags & PROTO_NOJIT)) jmp_targets(fs)[pc] = 0;
     setbc_j(ip, NO_JMP);
   }
 }
@@ -1706,11 +1731,9 @@ static void fs_fixup_ret(FuncState *fs)
       case BC_RETM: case BC_RET: case BC_RET0: case BC_RET1:
 	offset = bcemit_INS(fs, ins);  /* Copy original instruction. */
 	fs->bcbase[offset].line = fs->bcbase[pc].line;
-	offset = offset-(pc+1)+BCBIAS_J;
-	if (offset > BCMAX_D)
-	  err_syntax(fs->ls, LJ_ERR_XFIXUP);
 	/* Replace with UCLO plus branch. */
-	fs->bcbase[pc].ins = BCINS_AD(BC_UCLO, 0, offset);
+	fs->bcbase[pc].ins = BCINS_AD(BC_UCLO, 0, 0);
+	jmp_patchins(fs, pc, offset);
 	break;
       case BC_FNEW:
 	return;  /* We're done. */
@@ -1719,6 +1742,128 @@ static void fs_fixup_ret(FuncState *fs)
       }
     }
   }
+}
+
+/* Wide branches are lowered only after all jump lists have been resolved.
+** Each island starts with a skip for fallthrough, then one or more relays.
+** The original instructions (including both ends of a loop) stay in order. */
+typedef struct JumpMap {
+  BCPos pc;			/* New PC for this original instruction. */
+  BCPos count;			/* Relays inserted immediately before it. */
+  BCPos anchor, slot;		/* Outgoing relay: map[anchor].pc - slot. */
+  BCPos last;			/* Previous source going to this destination. */
+} JumpMap;
+
+/* Never split a test from its branch, an iterator from ITERL, or an open
+** result list from its consumer. This also works for single-line chunks. */
+static int jmp_boundary(BCInsLine *bc, BCPos pc)
+{
+  BCIns ins = bc[pc-1].ins;
+  BCOp op = bc_op(ins);
+  if (op <= BC_ISF || op == BC_ITERC || op == BC_ITERN ||
+      op == BC_CALLT || op == BC_CALLMT || op == BC_UCLO) return 0;
+  if ((op == BC_CALL || op == BC_CALLM || op == BC_VARG) && !bc_b(ins))
+    return 0;
+  return 1;
+}
+
+static LJ_NOINLINE void fs_wide_jumps(FuncState *fs)
+{
+  LexState *ls = fs->ls;
+  BCPos base = (BCPos)(fs->bcbase - ls->bcstack);
+  BCPos *target = jmp_targets(fs);
+  BCPos i, n = fs->pc;
+  int pass;
+  for (i = 1; i < n; i++) {
+    BCIns ins = fs->bcbase[i].ins;
+    if (bcmode_d(bc_op(ins)) == BCMjump && !target[i])
+      target[i] = (BCPos)(i + 1 + bc_j(ins));
+  }
+  /* Splitting a branch can push other, previously legal, branches out of
+  ** range. Bound the work even for pathological overlapping branches. */
+  for (pass = 0; ; pass++) {
+    JumpMap *map;
+    BCPos size = n, cursor;
+    lj_buf_reset(&ls->sb);
+    map = (JumpMap *)lj_buf_need(&ls->sb, (n+1)*sizeof(JumpMap));
+    memset(map, 0, (n+1)*sizeof(JumpMap));
+    for (i = 1; i < n; i++) {
+      BCPos dst = target[i], prev, pos;
+      if (!dst || dst - (i+1) + BCBIAS_J <= BCMAX_D) continue;
+      if (dst > n || pass >= 24) err_syntax(ls, LJ_ERR_XJUMP);
+      /* ISNEXT rewrites the opcode at its target on a failed prediction.
+      ** Use the generic iterator before redirecting it through a relay. */
+      if (bc_op(fs->bcbase[i].ins) == BC_ISNEXT) {
+	lj_assertFS(dst < n && bc_op(fs->bcbase[dst].ins) == BC_ITERN,
+		    "missing ITERN");
+	setbc_op(&fs->bcbase[i].ins, BC_JMP);
+	setbc_op(&fs->bcbase[dst].ins, BC_ITERC);
+      }
+      prev = map[dst].last;
+      if (prev && i-prev < BCBIAS_J/4) {  /* Share nearby exits. */
+	map[i].anchor = map[prev].anchor;
+	map[i].slot = map[prev].slot;
+	continue;
+      }
+      pos = (i+dst)/2;
+      while (pos < n && !jmp_boundary(fs->bcbase, pos)) pos++;
+      if (pos >= (i > dst ? i : dst)) err_syntax(ls, LJ_ERR_XJUMP);
+      map[dst].last = i;
+      map[i].anchor = pos;
+      map[i].slot = ++map[pos].count;
+      size += map[i].slot == 1 ? 2 : 1;
+    }
+    if (size == n) break;
+    checklimitgt(fs, base+size, LJ_MAX_BCINS, "bytecode instructions");
+    while (size > fs->bclim) {
+      lj_mem_growvec(fs->L, ls->bcstack, ls->sizebcstack, LJ_MAX_BCINS, BCInsLine);
+      fs->bcbase = ls->bcstack + base;
+      fs->bclim = ls->sizebcstack - base;
+    }
+    target = jmp_targets(fs);
+    /* Expand backwards in place. Fill the gaps only after moving all PCs. */
+    map[n].pc = cursor = size;
+    for (i = n-1; i > 0; i--) {
+      BCPos pc = map[i].pc = --cursor;
+      fs->bcbase[pc] = fs->bcbase[i];
+      target[pc] = target[i];
+      if (map[i].count) {
+	BCPos skip = pc - map[i].count - 1;
+	fs->bcbase[skip].ins = BCINS_AJ(BC_JMP, fs->framesize, 0);
+	fs->bcbase[skip].line = fs->bcbase[pc].line;
+	target[skip] = pc;
+	cursor = skip;
+      }
+    }
+    lj_assertFS(cursor == 1, "bad jump island layout");
+    for (i = 1; i < n; i++) {
+      BCPos pc = map[i].pc, dst = target[pc];
+      if (dst) {
+	BCPos dest = map[dst].pc;
+	if (map[i].slot) {
+	  BCPos relay = map[map[i].anchor].pc - map[i].slot;
+	  fs->bcbase[relay].ins = BCINS_AJ(BC_JMP, NO_REG, 0);
+	  fs->bcbase[relay].line = fs->bcbase[pc].line;
+	  target[relay] = dest;
+	  dest = relay;
+	}
+	target[pc] = dest;
+      }
+    }
+    for (i = fs->vbase; i < ls->vtop; i++) {
+      VarInfo *v = &ls->vstack[i];
+      if (!gola_isgotolabel(v)) {
+	v->startpc = map[v->startpc].pc;
+	v->endpc = map[v->endpc].pc;
+      }
+    }
+    n = size;
+  }
+  if (!pass) fs->flags &= ~PROTO_NOJIT;  /* Only a temporary list overflowed. */
+  for (i = 1; i < n; i++)
+    if (target[i]) setbc_j(&fs->bcbase[i].ins, target[i] - (i+1));
+  memset(target, 0, n*sizeof(BCPos));  /* Return slots to the enclosing parser. */
+  fs->pc = n;
 }
 
 /* Finish a FuncState and return the new prototype. */
@@ -1745,6 +1890,8 @@ static GCproto *fs_finish(LexState *ls)
 					   fs->argpcend - (fs->argpc+2));
   }
 #endif
+
+  if (LJ_UNLIKELY(fs->flags & PROTO_NOJIT)) fs_wide_jumps(fs);
 
   /* Calculate total size of prototype including all colocated arrays. */
   sizept = sizeof(GCproto) + fs->pc*sizeof(BCIns) + fs->nkgc*sizeof(GCRef);

@@ -54,8 +54,9 @@
 #define BCDUMP_F_FFI		0x04
 #define BCDUMP_F_FR2		0x08
 #define BCDUMP_F_BITOP		0x10
+#define BCDUMP_F_ISLAND		0x20	/* Requires interpreter-only jump islands. */
 
-#define BCDUMP_F_KNOWN		(BCDUMP_F_BITOP*2-1)
+#define BCDUMP_F_KNOWN		(BCDUMP_F_ISLAND*2-1)
 
 #define BCDUMP_F_DETERMINISTIC	0x80000000
 

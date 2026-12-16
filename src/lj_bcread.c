@@ -294,6 +294,7 @@ static void bcread_bytecode(LexState *ls, GCproto *pt, MSize sizebc)
     MSize i;
     for (i = 1; i < sizebc; i++) bc[i] = lj_bswap(bc[i]);
   }
+  if (bc_hasislands(bc, sizebc)) pt->flags |= PROTO_NOJIT;
 }
 
 /* Read upvalue refs. */

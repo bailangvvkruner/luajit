@@ -509,6 +509,8 @@ int lj_lex_setup(lua_State *L, LexState *ls)
   ls->vtop = 0;
   ls->bcstack = NULL;
   ls->sizebcstack = 0;
+  ls->wide = NULL;
+  ls->sizewide = 0;
   ls->tok = 0;
   ls->lookahead = TK_eof;  /* No look-ahead token. */
   ls->linenumber = 1;
@@ -558,6 +560,7 @@ void lj_lex_cleanup(lua_State *L, LexState *ls)
 {
   global_State *g = G(L);
   lj_mem_freevec(g, ls->bcstack, ls->sizebcstack, BCInsLine);
+  lj_mem_freevec(g, ls->wide, ls->sizewide, BCPos);
   lj_mem_freevec(g, ls->vstack, ls->sizevstack, VarInfo);
   lj_buf_free(g, &ls->sb);
 }

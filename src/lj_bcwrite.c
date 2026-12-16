@@ -384,6 +384,22 @@ static void bcwrite_proto(BCWriteCtx *ctx, GCproto *pt)
   }
 }
 
+/* Older readers would run the JIT on a loop whose back-edge is a relay.
+** Only the affected prototype is NOJIT, but the header covers its children. */
+static int bcwrite_hasislands(GCproto *pt)
+{
+  if ((pt->flags & PROTO_NOJIT) && bc_hasislands(proto_bc(pt), pt->sizebc))
+    return 1;
+  if (pt->flags & PROTO_CHILD) {
+    ptrdiff_t i;
+    for (i = -(ptrdiff_t)pt->sizekgc; i < 0; i++) {
+      GCobj *o = proto_kgc(pt, i);
+      if (o->gch.gct == ~LJ_TPROTO && bcwrite_hasislands(gco2pt(o))) return 1;
+    }
+  }
+  return 0;
+}
+
 /* Write header of bytecode dump. */
 static void bcwrite_header(BCWriteCtx *ctx)
 {
@@ -398,7 +414,8 @@ static void bcwrite_header(BCWriteCtx *ctx)
   *p++ = (ctx->flags & (BCDUMP_F_STRIP | BCDUMP_F_FR2)) +
 	 LJ_BE*BCDUMP_F_BE +
 	 ((ctx->pt->flags & PROTO_FFI) ? BCDUMP_F_FFI : 0) +
-	 ((ctx->pt->flags & PROTO_BITOP) ? BCDUMP_F_BITOP : 0);
+	 ((ctx->pt->flags & PROTO_BITOP) ? BCDUMP_F_BITOP : 0) +
+	 (bcwrite_hasislands(ctx->pt) ? BCDUMP_F_ISLAND : 0);
   if (!(ctx->flags & BCDUMP_F_STRIP)) {
     p = lj_strfmt_wuleb128(p, len);
     p = lj_buf_wmem(p, name, len);

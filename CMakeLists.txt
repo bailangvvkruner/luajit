@@ -599,7 +599,7 @@ add_luajit_variant(
 foreach(_lj_compat51_case arg_bug function_args function_args_alloc
         function_args_closure function_args_debug function_args_main_chunk
         getlocal_tail_frame str_escapes str_order51 str_intern_collide
-        tailcall_debug)
+        tailcall_debug jump_islands)
   if(LUAJIT_DISABLE_JIT AND
       _lj_compat51_case MATCHES "^(function_args_alloc|str_order51)$")
     continue() # These unrelated scripts explicitly enable the JIT engine.
