@@ -392,6 +392,12 @@ static char *serialize_get(char *r, SBufExt *sbx, TValue *o)
     if ((tp & 1)) {
       r = serialize_ru124(r, w, &nhash); if (LJ_UNLIKELY(!r)) goto eob;
     }
+    {  /* Reject counts which cannot fit into the remaining bytes. */
+      uint32_t narcount = narray;
+      if (tp >= SER_TAG_TAB+4 && narcount) narcount--;
+      if (LJ_UNLIKELY(narcount > (uint32_t)(w - r))) goto eob;
+      if (LJ_UNLIKELY(nhash > (uint32_t)(w - r) / 2)) goto eob;
+    }
     t = lj_tab_new(sbufL(sbx), narray, hsize2hbits(nhash));
     /* NOBARRIER: The table is new (marked white). */
     setgcref(t->metatable, obj2gco(mt));
