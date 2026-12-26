@@ -1,0 +1,152 @@
+name: LuaJIT v3 CI
+
+"on":
+  push:
+    branches:
+      - v3-integ
+      - "v3/**"
+  pull_request:
+    branches:
+      - v3-integ
+  workflow_dispatch:
+
+# Least privilege: only read the repository; no secrets/credentials are used.
+permissions:
+  contents: read
+
+concurrency:
+  group: v3-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  V3_JOBS: "2"
+
+jobs:
+  x86_64-gate:
+    name: x86_64 build + gate + test/v3 + selfhost
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Shell syntax checks
+        run: |
+          bash -n v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh v3/scripts/crossbuild.sh
+          sh -n v3/selfhost/run_tests.sh
+          sh -n test/v3/run.sh
+
+      - name: Portable CI (clean build, gate, JIT tests, test/v3, selfhost)
+        env:
+          V3_CHECK_LJ3: "1"
+          V3_CHECK_LJ2: "0"
+          V3_CHECK_51: "0"
+          V3_CHECK_SELFHOST: "1"
+          V3_CHECK_BENCH: "1"
+          V3_STRICT_EXTERNAL: "0"
+        run: ./v3/scripts/ci.sh
+
+      - name: Self-test quick mode and missing-arena SKIP behavior
+        env:
+          LUAJIT_ARENA: /nonexistent/luajit-arena
+        run: |
+          V3_BUILD=0 V3_QUICK=1 ./v3/scripts/ci.sh
+          if V3_BUILD=0 V3_STRICT_EXTERNAL=1 V3_CHECK_SELFHOST=0 \
+               V3_CHECK_LJ2=0 V3_CHECK_51=0 ./v3/scripts/gate.sh ./src/luajit; then
+            echo "FAIL: strict external gate unexpectedly passed without arena" >&2
+            exit 1
+          fi
+
+  arena-bench:
+    name: Arena suites + six benches (optional public arena)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Build
+        run: make -j"${V3_JOBS:-2}"
+
+      - name: Arena/bench when LUAJIT_ARENA repository variable points to a checkout
+        env:
+          LUAJIT_ARENA: ${{ vars.LUAJIT_ARENA }}
+          V3_CHECK_SELFHOST: "0"
+          V3_CHECK_LJ2: "0"
+          V3_CHECK_51: "0"
+          V3_CHECK_BENCH: "1"
+          V3_STRICT_EXTERNAL: "0"
+        run: |
+          if [ -z "${LUAJIT_ARENA}" ] || [ ! -d "${LUAJIT_ARENA}" ]; then
+            echo "SKIP arena/bench: set the public repository variable LUAJIT_ARENA to a checked-out arena path"
+            exit 0
+          fi
+          V3_BUILD=0 ./v3/scripts/ci.sh
+
+  cross-arch:
+    name: Cross build / static VM validation (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x64
+            packages: build-essential clang
+          - target: arm64
+            packages: build-essential clang gcc-aarch64-linux-gnu qemu-user-static
+          - target: arm
+            packages: build-essential clang gcc-arm-linux-gnueabihf gcc-multilib qemu-user-static
+          - target: x86
+            packages: build-essential clang gcc-multilib qemu-user-static
+          - target: ppc
+            packages: build-essential clang gcc-powerpc-linux-gnu gcc-multilib qemu-user-static
+          - target: mips
+            packages: build-essential clang gcc-mips-linux-gnu gcc-multilib qemu-user-static
+          - target: mips64
+            packages: build-essential clang gcc-mips64-linux-gnuabi64 qemu-user-static
+    steps:
+      - name: Checkout (no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build and target toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.packages }}
+
+      - name: Crossbuild or static VM generation (${{ matrix.target }})
+        run: V3_CROSS_TARGETS="${{ matrix.target }}" bash v3/scripts/crossbuild.sh
+
+  sanitizer:
+    name: ASan/UBSan build + key tests + selfhost (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: ASan/UBSan build and key tests
+        run: bash v3/scripts/asan.sh
