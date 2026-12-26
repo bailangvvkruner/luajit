@@ -59,8 +59,10 @@ compiled prototype reuses its immutable IR (counted as `reused`).
   (`VV/VN/NV`), `UNM`, `NOT`, numeric/boolean/nil comparisons
   (`ISLT/ISGE/ISLE/ISGT/ISEQ*/ISNE*`), tests `IST/ISF/ISTC/ISFC`,
   `LOOP`/`JMP`, `RET0`, `RET1`.
-- `if`/else and `while` structured control flow, including PHIs for
-  loop-carried and branch-merged locals.
+- Structured scalar control flow: `if`/else, `while`, `repeat/until`,
+  `break`, and `and`/`or` short-circuit bytecode shapes, including PHIs for
+  loop-carried and branch-merged locals. (Unsupported operations inside any
+  shape still reject the whole function cleanly.)
 - Parser-generated comparisons with their paired `JMP`; taken/fallthrough
   successors follow LuaJIT's branch semantics.
 - Other bytecode (including numeric `for`, calls, table/string/global ops,
