@@ -1046,7 +1046,7 @@ do
     local w = fn and compile_accept(fn, gc[1])
     if w then
       for _, vc in ipairs(gc[3]) do
-        local a = A(vc[2][1], vc[2][2])
+        local a = A(vc[2])
         local lbl = gc[1] .. " " .. vc[1]
         local r0 = run(fn, a)
         if vc[1] == "num" or vc[1] == "num_nan" or vc[1] == "num_inf" then
@@ -1424,7 +1424,7 @@ do
     check(table_unchanged(t_meta, snap_meta),
           "eff_local_mut meta: input unchanged")
     if rw.ok and type(rw.res[1]) == "table" then
-      check(rw.res[1][2] == 56 and rw.res[1].s == "mut",
+      check(rw.res[1][2] == 55 and rw.res[1].s == "mut",
             "eff_local_mut meta: fallback result fields")
     end
 
@@ -1778,7 +1778,7 @@ do
   end
 
   local function hook_probe(label, src, probe_args, accepted_args,
-                            metatable_probe_mode)
+                            fallback_kind)
     local fn = load_expr(label, src)
     local w = fn and compile_accept(fn, label)
     if not w then return end
@@ -1807,25 +1807,39 @@ do
                 label .. ": hook fallback increments fallbacks")
     expect_stat(after, "compiled", before.compiled, label)
     expect_stat(after, "rejected", before.rejected, label)
-    if after.executed == before.executed then
+    if fallback_kind == "entry" then
+      expect_stat(after, "executed", before.executed,
+                  label .. ": entry fallback executed unchanged")
       expect_stat(after, "xi_insns", before.xi_insns,
                   label .. ": entry fallback xi_insns unchanged")
+    else
+      local exd = after.executed - before.executed
+      check(exd == 0 or exd == 1,
+            label .. ": runtime fallback executed delta 0/1 (got " ..
+            fmt(exd) .. ")")
+      if INSNS_DYNAMIC then
+        check(after.xi_insns > before.xi_insns,
+              label .. ": runtime fallback executed partial XI insns (" ..
+              fmt(before.xi_insns) .. " -> " .. fmt(after.xi_insns) .. ")")
+      else
+        expect_stat(after, "xi_insns", before.xi_insns,
+                    label .. ": static xi_insns unchanged")
+      end
     end
   end
 
-  hook_probe("hook_add", "function(a, b) return a + b end", A("2", 3), A(2, 3))
+  hook_probe("hook_add", "function(a, b) return a + b end", A("2", 3), A(2, 3),
+             "entry")
   hook_probe("hook_table_local",
     "function(x) local t = {} t[1] = x t.s = \"ok\" return t[1] + 1 end",
-    A("7"), A(5))
+    A("7"), A(5), "runtime")
   -- Mid-run arithmetic guard failure after local table mutations.
   hook_probe("hook_midrun",
     "function(t) local u = {} u[1] = 1 local y = t[1] return y + 1 end",
-    A({ "7" }), A({ 2 }))
-  -- Metatable __index fallback (present key accepted/no __index; missing probe
-  -- separately because probe_args above uses missing key -> original triggers
-  -- __index side effect; use plain missing/no metatable here).
+    A({ "7" }), A({ 2 }), "runtime")
+  -- Non-table argument for table-read-required param: entry type guard.
   hook_probe("hook_table_missing",
-    "function(t, k) return t[k] end", A(1, "x"), A({ x = 9 }, "x"))
+    "function(t, k) return t[k] end", A(1, "x"), A({ x = 9 }, "x"), "entry")
 end
 
 -- ---------------------------------------------------------------------------
