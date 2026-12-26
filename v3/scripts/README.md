@@ -20,9 +20,14 @@ Files:
 - `asan.sh` — independent `BUILDMODE=static` ASan+UBSan build and expanded key
   tests (pattern/gc/ffi/global+/instr/serializer/ctfe/syntax/v3 jit tests),
   plus selfhost.
-- `doc_check.sh` — checks required V3 docs and known stale documentation
-  claims; wired into `gate.sh` via `V3_CHECK_DOCS=1` and passing (0 failures)
-  at base `97bd03b` after the `v3/docs-final-sync` pass.
+- `doc_check.sh` — checks required V3 docs (including XI M0/M1 and seed M0/M0-proof) and known stale documentation
+  claims; wired into `gate.sh` via `V3_CHECK_DOCS=1` and passing (0 failures).
+- `seed_build.sh` / `seed_check.sh` — standalone selfhost seed M0a build
+  (build-time host LuaJIT `ssa2c.lua` generator + system C compiler; standalone
+  binary links libc only) and implementation/GC/ASan checks.
+- `../seed/verify/verify_seed.sh` — independent H-S1–H-S8 seed verifier
+  (144 checks: reproducible/standalone ELF, linkage/symbol audit, differential
+  oracle, custom guests, GC stress, ASan/UBSan, negative cases).
 - `../docs/CI_GATE.md` — detailed gate/CI behavior, matrix and limitations.
 - `../../.github/workflows/v3.yml` — GitHub Actions template.
 
@@ -32,8 +37,8 @@ Prerequisites: `bash`, GNU `make`, a C compiler (`gcc` or `clang`), and
 coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 (see below).
 
-Current tree for this README is the final `v3-integ` head after docs sync and
-XI-SSA M1 merge: `test/v3/` has 50 scripts (48 correctness/wrapper scripts + 2
+Current code tree for this README is `v3-integ` at `a59ea36` (XI-SSA M1 +
+selfhost standalone seed M0a merged; docs/cleanup commits afterward): `test/v3/` has 50 scripts (48 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_diff`/
 `xi_ssa_m1_diff`), `v3/tests/jit_*.lua` has 9 JIT tests, and
 `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
@@ -89,6 +94,8 @@ V3_CROSS_TARGETS=arm64 ./v3/scripts/crossbuild.sh
 ./v3/scripts/crossbuild.sh    # all targets; missing toolchains SKIP static checks
 
 # Documentation consistency check
+SEED_CHECK_ASAN=1 ./v3/scripts/seed_check.sh  # standalone seed M0a checks
+./v3/seed/verify/verify_seed.sh               # independent H-S1..H-S8 verifier
 ./v3/scripts/doc_check.sh
 ```
 
@@ -297,10 +304,11 @@ captures recover-mode UBSan stderr would contaminate), instrumentation
 `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
-host-only tests). At base `97bd03b` this resolves to 47 files x 2 modes;
-`ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and
-`dump_compat.lua` are covered by the normal gate but not by the current ASan
-selector. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
+host-only tests). On the current tree this resolves to 51 files x 2 modes
+(103 PASS on M1/seed-merged ASan run; seed M0a has separate H-S1–H-S8 checks);
+`ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`,
+`dump_compat.lua`, and `xi_ssa_m0/m1/diff/m1_diff.lua` are covered by the
+normal/ASan selector. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
 `ASAN_DETECT_LEAKS=1` makes leak findings fail. UBSan recover-mode
 diagnostics are counted and tolerated unless `V3_ASAN_STRICT_UB=1`.
 
@@ -311,8 +319,8 @@ stale claims (obsolete base commit references, unpushed/no-push wording, old
 selfhost sizes/counts, unmerged wording, obsolete error-location prefix claims,
 nonexistent audit-report references, old prototype/JIT-fallback flag claims).
 It is wired into the `gate` with `V3_CHECK_DOCS=1`; failures list exact
-`file:line:content`. At base `97bd03b` after `v3/docs-final-sync` it passes
-with 0 failures (checks are not weakened).
+`file:line:content`. It requires XI M0/M1 and seed M0/M0-proof docs and passes
+with 0 failures on the current tree (checks are not weakened).
 
 ## GitHub Actions
 

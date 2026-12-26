@@ -3,18 +3,20 @@
 This document describes the tooling scripts in `v3/scripts/`: gate
 (`gate.sh`), CI entrypoint (`ci.sh`), sanitizer runner (`asan.sh`),
 cross-architecture validation (`crossbuild.sh`), build-variant matrix
-(`matrix.sh`), documentation checker (`doc_check.sh`), and the GitHub Actions
-template (`.github/workflows/v3.yml`).
+(`matrix.sh`), documentation checker (`doc_check.sh`), standalone seed builders
+(`seed_build.sh`/`seed_check.sh` + independent `seed/verify/verify_seed.sh`),
+and the GitHub Actions template (`.github/workflows/v3.yml`).
 
 All scripts are portable shell entrypoints that use the repository plus an
 optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current integration base for this document is `v3-integ` at `97bd03b` (docs
-pass `v3/docs-final-sync`). Counts below were measured directly from that
-tree; runtime pass results are marked as reported by the enhancement/audit
-runs or prior gate, because the final docs pass did not run builds/tests.
+Current code base for this document is `v3-integ` at `a59ea36` (XI-SSA M1 and
+selfhost standalone seed M0a merged; docs/cleanup afterward). Counts below
+were measured directly from that tree; runtime pass results are marked as
+reported by implementation/independent verification runs or the lead remote
+validation.
 
 Concurrency/lock/timeout expectations: the scripts are strictly serial
 internally and do not acquire a lock themselves. On a shared builder or CI
@@ -36,6 +38,11 @@ leave the template in place and silently produce `ROLLING`.
   every isolated copy from (in order): numeric `SOURCE_DATE_EPOCH`, `git show
   -s --format=%ct` in the original checkout, or an already-numeric `.relver`
   (e.g. from `git archive`). If none is available they fail clearly.
+- Seed M0a verification scripts are separate from `gate.sh`/`asan.sh`:
+  `v3/scripts/seed_check.sh` (implementation checks incl. optional ASan/UBSan)
+  and `v3/seed/verify/verify_seed.sh` (independent 144-check H-S1–H-S8 run).
+  They require a built host `src/luajit` only as build-time generator/oracle;
+  the standalone ELF links libc only and is checked with `ldd`/`readelf`/`nm`.
 - Build logs are checked for the `ROLLING`/`$Format`/genversion warnings, and
   built binaries are checked for `2.1.<commit-epoch>` (not `ROLLING`).
 - `src/host/genversion.lua` now rejects a literal unexpanded `.relver`
@@ -284,9 +291,9 @@ notes are allowed). It also requires `v3/README.md` and
 `v3/docs/SERIALIZER_ENVELOPE.md`.
 It prints `PASS`/`FAIL` per category with `file:line:content` for matches and
 exits nonzero on any failure. It is wired into `gate.sh` with
-`V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). At base
-`97bd03b` after the `v3/docs-final-sync` edits it reports 0 failures; the
-checker is not weakened to hide stale claims.
+`V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). It requires the
+XI M0/M1 and seed M0/M0-proof docs and reports 0 failures on the current tree;
+the checker is not weakened to hide stale claims.
 
 ## 8. GitHub Actions workflow
 
@@ -316,6 +323,10 @@ so offline use requires a prebuilt image containing the same packages.
 - Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
   can only validate static preprocessing/DynASM/buildvm generation without the
   corresponding toolchains. PPC64 is unsupported by this source (PPC32 only).
+- Seed M0a is a narrow vertical slice, not an official-bytecode guest VM or
+  bootstrap fixed point; its build-time generator/oracle still requires host
+  LuaJIT, and `v3/seed/verify/verify_seed.sh` expects a clean snapshot with no
+  prebuilt `v3/seed/generated_seed.c`/`v3/seed/lj3_seed` artifacts.
 - The native x64 build matrix covers GC64 variants (`default`/`noffi`/`gc64`)
   only; `LUAJIT_DISABLE_GC64` uses the legacy x86 VM backend (`vm_x86.dasc`)
   and is outside this tooling pass (bit-operator metamethod dispatch there is

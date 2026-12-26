@@ -285,8 +285,11 @@ tableloop -30.8%/-22.4%（ssa_jit/ssa_off），无 SSA 回退。绝对倍率主�
 
 - 非生产：已实现 TAILCALL TCO 与 host_depth/max_reentry=256 重入预算（可捕获错误并恢复），但仍缺完整错误/调用栈 traceback/变量名/error level>=2、完整 guest GC/弱表/__gc/OOM、coroutine/io/os/debug/ffi/bit/jit/utf8/buffer/package/load/string.dump、pattern/format 非完整纯 Lua；嵌套 VM2 性能与宿主栈路径仍受 VM0 floor 限制。
 - v3 方言仍为切片；完整方言/更多库边界/类型化 IR/统一 XI-SSA 未做。
-- 全模块固定点/VM2 仍依赖宿主 Lua 驱动/VM0/primitives；无 standalone C seed/ELF/
+- 全模块固定点/VM2 仍依赖宿主 Lua 驱动/VM0/primitives；本原型无 standalone C seed/ELF/
   IR loader/独立 guest bootstrap；codec guest smoke verify 仍绑定 host ir0。
+  （仓库另有 seed M0a 独立 ELF 垂直切片 `v3/kernel/`+`v3/seed/`，但只是构建期
+  guest CFG 生成子集，不是本 selfhost VM 的官方字节码 loader/固定点 bootstrap，
+  也未淘汰 `dasc`；详见 `SELFHOST_SEED_M0.md`。）
 - codec v1 为固定 schema，拒绝不同 opcode 编号 map（不迁移重编号）；无压缩/流式/
   完整 fuzz/ASan 覆盖；OOM/恶意构造虽有分配前长度/数量/深度检查，仍非生产安全审计。
 - P1-2 已实现 PHI 清理/计划缓存/帧常量共享/bench 值校验；仍无非 PHI 死代码

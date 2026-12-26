@@ -115,7 +115,8 @@ cd <repo>
 
 **仍由宿主承担的 floor（诚实说明）**：
 
-- 宿主进程仍是官方 `luajit` 可执行文件；`bootstrap.lua` 用宿主 `loadfile`/`io.open`/`os`/`arg` 读取源文件并驱动 stage；**尚无 standalone ELF / 最小 C seed loader / 独立 runner**（#1092 bootstrap 最后一公里）。
+- 宿主进程仍是官方 `luajit` 可执行文件；`bootstrap.lua` 用宿主 `loadfile`/`io.open`/`os`/`arg` 读取源文件并驱动 stage；**本纯 Lua 原型尚无 standalone ELF / 最小 C seed loader / 独立 runner**（#1092 bootstrap 最后一公里）。
+  - 注意：仓库另有 **seed M0a 独立垂直切片**（`v3/kernel/` + `v3/seed/`，见 `../docs/SELFHOST_SEED_M0.md`），已实现仅链接 libc 的 standalone ELF、自有 kernel GC/roots 与构建期 `ssa2c.lua` 生成的 guest CFG 子集（独立 H-S1–H-S8 144 checks PASS）；但它是生成式子集而非本 selfhost 纯 Lua SSA VM 的独立 loader，构建期仍依赖宿主 LuaJIT generator/oracle，未淘汰 `dasc`。
 - `lib.lua` 加载时从外层运行时捕获最小 primitives（见 `lib.lua` 头部，含 `string.format` primitive）。stage1 来自外层 VM 的 lib；stage0 来自宿主官方 LuaJIT；无 `ffi`/私有 API。
 - stage3 中 `VM0` 解释器代码本身仍作为宿主 Lua 运行；VM2 的 lib/make 与 vm/new 由 VM0 执行 C2 编译的 IR 构造，但 guest codec smoke 的 verify 绑定宿主 `ir0`（宿主 floor），不是完整独立自托管 chain。
 - 全模块固定点保证的是 **C0/C1/C2 对同一源生成相同确定性 IR dump**，不是独立不依赖宿主编译器的 binary bootstrapping；host compiler 仍参与 C0 与校验。
@@ -161,7 +162,7 @@ P1-2 前基线对照：`phi_exec` fib 9→2（-77.8%），numloop 700,012→300,
 
 ## 8. 剩余差距 / 诚实边界
 
-- **不是完整自构建/自托管**：全模块固定点仅证明 C0/C1/C2 生成的确定性 IR dump 相同（且 verifier 通过）；仍需 host `luajit`、`loadfile/io/os/arg`、lib primitives、VM0 以宿主 Lua 运行为 floor；无 standalone C seed/ELF loader/`--from-ir` 独立产物启动。
+- **不是完整自构建/自托管**：全模块固定点仅证明 C0/C1/C2 生成的确定性 IR dump 相同（且 verifier 通过）；仍需 host `luajit`、`loadfile/io/os/arg`、lib primitives、VM0 以宿主 Lua 运行为 floor；本原型无 standalone C seed/ELF loader/`--from-ir` 独立产物启动。独立 seed M0a 仅覆盖新的窄 guest CFG 生成切片，与本原型 VM/固定点/IR loader 不同，也未替代 `dasc`。
 - **TCO/host reentry 边界**：已实现 `TAILCALL` 帧复用（50k/100k 尾递归、互尾递归、多返回/vararg/方法/__call）与 VM 级 `host_depth`/`max_reentry=256` 预算（pcall/元方法/sort/gsub 回调可捕获 stack overflow 并恢复；内部 chunk 路径过滤已修正）；仍未做完整 traceback/变量名、host 栈最坏路径与嵌套 VM2 仍依赖宿主 Lua 栈/VM0 性能（stage3 单进程约 105/178s）。
 - **错误保真仅为部分**：有语句级 `ins.line/term.line` 和 VM `chunk:line:` 前缀，但无局部变量/字段名、无完整 traceback、`error(msg, level>=2)`/xpcall 扩展参数/库 raise 全面定位未完成；部分合成终结符行号为 0。
 - **builtins/GC/API 不完整**：缺 coroutine/io/os/debug/ffi/bit/jit/utf8/buffer/package/load/loadfile/string.dump/hot full table/math APIs；guest GC/弱表/`__gc`/OOM 隔离未实现，嵌套 VM 弱表旁路可能强引用；collectgarbage 代理宿主。

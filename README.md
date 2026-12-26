@@ -1,4 +1,4 @@
-# LuaJIT v3 Experimental（#1092 方向实验 + XI-SSA M0/M1 核心切片）
+# LuaJIT v3 Experimental（#1092 方向实验 + XI-SSA M0/M1 与 Selfhost Seed M0a 核心切片）
 
 本仓库基于官方 **LuaJIT 2.1 HEAD（`b82d612`）** 的 C + DynASM + Lua 代码库，
 按 Mike Pall 的 LuaJIT 3.0（#1092）方向做了多分支实验、审查、修复与集成。
@@ -12,7 +12,7 @@
 ## 当前状态
 
 - 集成分支：`v3-integ`
-- 代码集成提交：`54b0b74`（含 XI-SSA M0/M1 与独立验证；之后为文档/收尾提交）
+- 代码集成提交：`a59ea36`（含 XI-SSA M0/M1 与 selfhost standalone seed M0a 独立验证；之后为文档/收尾提交）
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行
@@ -33,6 +33,7 @@
 - `v3/docs-final-sync` — 新增/同步 v3 文档、过期声明修正、`doc_check.sh` 0 failures
 - `v3/core-xi-ssa` — **核心 XI-SSA M0**：字节码→CFG-SSA/PHI/verifier + 无字节码 C 解释器、`require("jit.xi").compile` 标量数值/布尔子集、独立 12207 检查差分 harness
 - `v3/core-xi-m1` — **核心 XI-SSA M1**：真实 Lua `TValue`、字符串常量、局部表 `TNEW/TDUP`、原始表读写、入口/运行时 guard、安全延迟回退、GC 写屏障；独立 8273 检查 M1 差分 + 13285 检查 M0 扩展差分，H11–H18 全 PASS
+- `v3/core-seed-m0` — **核心 Selfhost Seed M0a**：独立 ELF（仅 libc，不链接宿主 LuaJIT）执行由构建期 `ssa2c.lua` 从 guest 源码/SSA 生成的 C 程序；自有 kernel 堆/字符串/表/mark-sweep GC/显式 roots；独立 H-S1–H-S8 全 PASS（144 checks），含链接/干净环境/差分/GC stress/ASan-UBSan
 
 另有早期 19 个基础/修复/特性分支（`v3/selfhost`、`v3/jit`、`v3/ffi`、`v3/gc`、
 `v3/syntax`、`v3/pattern`、`v3/global`、`v3/instr`、`v3-base` 等）保留在同一
@@ -63,6 +64,12 @@
   `-joff` 字节码慢 3.7x、比 trace JIT 慢 28x（非性能竞争实现）。详见
   `v3/docs/XI_SSA_M0.md`、`v3/docs/XI_SSA_PROOF.md`、`v3/docs/XI_SSA_M1.md`、
   `v3/docs/XI_SSA_M1_PROOF.md`。
+
+### Selfhost standalone seed M0a（真实独立 ELF 垂直切片）
+- `v3/kernel/`：自有的最小 kernel ABI、堆分配/记账、mark-sweep GC（显式 `KFrame` roots + 临时 root scope）、字符串、原始表与操作；不包含或链接宿主 LuaJIT 头/GC/对象/运行时。
+- `v3/seed/`：guest 源码（数值循环/控制 + 每轮表/字符串分配与读写）、构建期 `ssa2c.lua`（由宿主 LuaJIT 在**构建期**用 `v3/selfhost` 编译 guest 到 CFG-SSA 后生成确定性 `generated_seed.c`，不链接进最终二进制）、独立 CLI `lj3_seed`。
+- **验证**：独立验证 **144 checks / 0 fail（H-S1–H-S8 全 PASS）**；ELF **31,264 bytes**，`ldd`/`readelf -d` 仅 `libc.so.6`，无 `lua_*`/`lj_vm_*`/`libluajit`/dlopen/spawn 符号或字符串，空目录 `env -i PATH=/nonexistent` 可运行；33 默认向量 + 42 自定义 guest 向量与 stock `-joff` 精确一致；GC stress `live_objects=0/live_bytes=0`；ASan/UBSan/LSan 干净；确定性重建字节一致。
+- **诚实范围**：这是**垂直切片**而非完整 selfhost VM：guest 仍为单函数/单参数/单返回的生成式 CFG 子集，不是官方字节码解释器/固定点 seed，构建期仍依赖宿主 LuaJIT 运行 generator/oracle；x86-64 Linux only、stop-the-world GC（无 write barrier/weak/finalizer）、无 calls/closures/varargs/for/multret/coroutine/io/os/ffi/pcall 完整语义；尚未淘汰 `dasc`。详见 `v3/docs/SELFHOST_SEED_M0.md`、`v3/docs/SELFHOST_SEED_M0_PROOF.md`。
 
 ### Selfhost SSA / TCO 原型
 - 纯 Lua 编译器、SSA IR、verifier、确定性逐指令/终结符行号 dump；
@@ -109,6 +116,13 @@
 全部在 Docker 构建器 `owbuild-builder:bookworm` 中严格串行（全局 flock）执行；
 日志保存在开发环境 `/workspace/luajit3/{gate_final2,matrix_final2,crossbuild_final2,asan_final2}.log`。
 
+- **Core Selfhost Seed M0a 最终远程验证**（192.168.10.183 Docker，串行，合并头 `a59ea36`）：
+  独立 verifier `v3/seed/verify/verify_seed.sh` **checks=144 failures=0**、
+  `SEED M0a INDEPENDENT VERIFICATION PASSED`（H-S1–H-S8 全 PASS）；实现侧
+  `SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh` RC=0 全 PASS；独立 ELF SHA-256
+  `e91c4b2d7117dc21c1052dcdef02d651e40c830c90a1c360672e5b4dbcdc64a7`（31,264 bytes），
+  `ldd` 仅 libc、无宿主 LuaJIT 符号；33+42 差分向量、GC stress、ASan/UBSan/LSan
+  均通过；日志 `/workspace/seed_verify_final.log`、`/workspace/seed_impl_final.log`（远端）。
 - **Core XI-SSA M1 最终远程验证**（192.168.10.183 Docker，串行，合并头 `54b0b74`）：
   clean build `LuaJIT 2.1.1798312431`（0 warning/error）；
   `xi_ssa_m0`/`xi_ssa_m1` PASS default/`-joff`；`xi_ssa_diff` **13285 checks** 与
@@ -179,6 +193,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 | [`v3/docs/V3_STATUS.md`](v3/docs/V3_STATUS.md) | 完整分支表、能力/验证结果、与 #1092 的差距与诚实边界 |
 | [`v3/docs/XI_SSA_M0.md`](v3/docs/XI_SSA_M0.md) / [`v3/docs/XI_SSA_PROOF.md`](v3/docs/XI_SSA_PROOF.md) | XI-SSA M0 可执行统一 IR API/子集/限制与独立可证伪验证协议 |
 | [`v3/docs/XI_SSA_M1.md`](v3/docs/XI_SSA_M1.md) / [`v3/docs/XI_SSA_M1_PROOF.md`](v3/docs/XI_SSA_M1_PROOF.md) | XI-SSA M1 真实 `TValue`/字符串/局部表/guard/回退契约、GC/写屏障论证与独立 H11–H18 验证报告 |
+| [`v3/docs/SELFHOST_SEED_M0.md`](v3/docs/SELFHOST_SEED_M0.md) / [`v3/docs/SELFHOST_SEED_M0_PROOF.md`](v3/docs/SELFHOST_SEED_M0_PROOF.md) | Selfhost standalone seed M0a：自有 kernel/GC/roots、构建期 SSA→C generator、独立 ELF 边界、诚实子集与独立 H-S1–H-S8 验证 |
 | [`v3/docs/V3_DESIGN.md`](v3/docs/V3_DESIGN.md) | 设计约束与长期架构边界 |
 | [`v3/selfhost/README.md`](v3/selfhost/README.md) | Selfhost SSA VM/编译器/TCO 原型说明 |
 | [`v3/docs/selfhost-ssa-report.md`](v3/docs/selfhost-ssa-report.md) | Selfhost 设计、固定点、实测与限制报告 |
@@ -199,12 +214,13 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   13285+8273 checks 验证）；但仍未完成统一所有层级、XI 序列化、JIT/VM 替换、
   calls/upvalues/globals/varargs/多返回/metamethod 执行/FFI/coroutine/deopt/真实
   Lua frame 语义/输入表写；M0 性能探测约 3.7x `-joff`、28x trace JIT（非性能实现）。
-  selfhost 仍是纯 Lua hosted 原型，依赖
-  宿主 LuaJIT `loadfile`/io/os/arg、VM0 与 lib primitives；无 standalone ELF/C seed/
-  独立 IR loader；嵌套 VM2 受 VM0 性能限制（stage3 约 105/178s）；builtins/GC/弱表/
-  coroutine/io/os/debug/ffi/load/`string.dump` 不完整；缺完整 traceback/变量名/
-  `error(level>=2)` 语义；v3 语法仅切片；codec verify smoke 绑定 host `ir0`；
-  TCO 仅支持 `return f()` 形式。
+  selfhost 纯 Lua 原型仍依赖宿主 LuaJIT `loadfile`/io/os/arg、VM0 与 lib primitives；
+  已有 **standalone seed M0a** 独立 ELF（不链接宿主 LuaJIT、自有 kernel GC/roots、
+  构建期生成的 guest CFG 子集，H-S1–H-S8 PASS），但它不是官方字节码 VM/自举固定点，
+  构建期仍需宿主 LuaJIT generator，guest 子集很窄；没有独立 IR loader，嵌套 VM2 受
+  VM0 性能限制（stage3 约 105/178s）；builtins/GC/弱表/coroutine/io/os/debug/ffi/load/
+  `string.dump` 不完整；缺完整 traceback/变量名/`error(level>=2)` 语义；v3 语法仅切片；
+  codec verify smoke 绑定 host `ir0`；TCO 仅支持 `return f()` 形式；`dasc` 尚未淘汰。
 - **跨架构运行期**：仅 x64（default/no-FFI/GC64）和 x86-32 multilib 运行验证；
   arm/arm64/ppc/mips/mips64 仅静态生成验证，缺完整 qemu 交叉运行；
   x64-v3/ARM64 Crypto/RV64 RVA23 新后端未做；legacy `vm_x86` 不在支持矩阵。
