@@ -443,7 +443,7 @@ run_target_smoke() { # arch bin copy kind triplet prefix
 # Native full build.
 # ---------------------------------------------------------------------------
 build_native() { # arch copy
-  local arch="$1" copy="$2" log="$3/build.log"
+  local arch="$1" copy="$2" log="$2/build.log"
   local -a args=(-C "$copy" -j"$JOBS" CC="$HOST_CC_BASE" HOST_CC="$HOST_CC_BASE")
   echo "  full native build: $HOST_CC_BASE"
   if ! timeout "$BUILD_TIMEOUT" make "${args[@]}" >"$log" 2>&1; then
@@ -468,7 +468,7 @@ build_native() { # arch copy
 # Full cross build + qemu smoke (when detected toolchain is available).
 # ---------------------------------------------------------------------------
 build_cross_full() { # arch copy
-  local arch="$1" copy="$2" log="$3/build.log"
+  local arch="$1" copy="$2" log="$2/build.log"
   local -a args=(-C "$copy" -j"$JOBS" BUILDMODE=static TARGET_SYS=Linux "HOST_CC=$TC_HOST_CC" TARGET_STRIP=:)
   case "$TC_KIND" in
     prefix)
