@@ -12,8 +12,8 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current code base for this document is `v3-integ` at `a59ea36` (XI-SSA M1 and
-selfhost standalone seed M0a merged; docs/cleanup afterward). Counts below
+Current code base for this document is `v3-integ` at `06c3c99` (XI-SSA M2
+and selfhost standalone seed M0a merged; docs/cleanup afterward). Counts below
 were measured directly from that tree; runtime pass results are marked as
 reported by implementation/independent verification runs or the lead remote
 validation.
@@ -100,7 +100,7 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The current tree has **50 scripts**:
+`pattern_redos.lua`). The current tree has **52 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
@@ -202,7 +202,7 @@ Notes:
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 51 files x 2 modes (including
+  the slow ~469s suite). This resolves to 53 files x 2 modes (including
   the four `xi_ssa_*.lua` files); `ctfe_memory.lua`,
   `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and `dump_compat.lua`
   are covered by the normal gate but are not in the current ASan selector
@@ -292,7 +292,7 @@ notes are allowed). It also requires `v3/README.md` and
 It prints `PASS`/`FAIL` per category with `file:line:content` for matches and
 exits nonzero on any failure. It is wired into `gate.sh` with
 `V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). It requires the
-XI M0/M1 and seed M0/M0-proof docs and reports 0 failures on the current tree;
+XI M0/M1/M2 and seed M0/M0-proof docs and reports 0 failures on the current tree;
 the checker is not weakened to hide stale claims.
 
 ## 8. GitHub Actions workflow

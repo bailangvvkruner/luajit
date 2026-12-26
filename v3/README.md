@@ -41,7 +41,9 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `54b0b74` | Merge XI-SSA M1 real values/strings/tables/guards + independent verification (`v3/core-xi-m1`/`v3/core-xi-m1-verify`; `4f74207`/`6a78100`/`5c306e6`/`3d6b80a`/`89d0bba`) |
 | `52272a4` | M1 docs/counts sync: root README, v3/README, V3_STATUS, V3_DESIGN, CI_GATE, scripts/README, doc_check required docs |
 | `a59ea36` | Merge selfhost standalone seed M0a kernel/generator + independent verification (`v3/core-seed-m0`/`v3/core-seed-m0-verify`; `1d3434c`..`c9ec638`) |
-| `v3-integ` | Current integration head (XI-SSA M0+M1 + standalone seed M0a + full prior feature set; remote build/tests/matrix/ASan + independent seed verification) |
+| `e6e9477` | Seed M0a docs/counts sync |
+| `06c3c99` | Merge XI-SSA M2 read-only upvalues/strict nested calls/fixed returns + independent verification (`v3/core-xi-m2`/`v3/core-xi-m2-verify`; `08edfd8`/`13e36a9`/`4a0ddb6`/`079e6ce`) |
+| `v3-integ` | Current integration head (XI-SSA M0+M1+M2 + standalone seed M0a + full prior feature set; remote build/tests/matrix/ASan + independent XI/seed verification) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
 reported validation provenance, and detailed remaining gaps.
@@ -50,7 +52,7 @@ reported validation provenance, and detailed remaining gaps.
 
 | Area | Status at base | Entry point / docs | Key limits / notes |
 |---|---|---|---|
-| XI-SSA executable unified IR (M0+M1) | M0: opt-in per-function CFG-SSA sidecar bytecode→CFG/dominators/PHIs→immutable `LXIR`, verifier, bytecode-free C interpreter over real `TValue` slots, numeric scalar/control flow, entry fallback. M1: general Lua `TValue`, string constants via proto KGc index, local tables `TNEW`/`TDUP` (template tables via proto KGc index + `lj_tab_dup`), raw `TGETS/TGETB/TGETV/TSETS/TSETB/TSETV`, entry numeric/table-read guards, runtime guards + safe mid-run fallback (effect-free external invariant), `lj_gc_barriert` write barriers and stack-slot rooting | `src/lj_xi*.{h,c}`, `test/v3/xi_ssa_*.lua`, `docs/XI_SSA_M0.md`, `docs/XI_SSA_PROOF.md`, `docs/XI_SSA_M1.md`, `docs/XI_SSA_M1_PROOF.md` | Not full #1092 XI-SSA: no calls/upvalues/globals/varargs/closures/multi-return/metamethod execution/FFI/coroutine/`^`/`//`/bitwise/for/LEN/CAT/input-table writes/XI serialization/deopt snapshots/JIT unification/VM replacement; TDUP template constants accepted as M1 extension; M0 perf ~3.7x `-joff`, ~28x trace JIT |
+| XI-SSA executable unified IR (M0+M1+M2) | M0: opt-in per-function CFG-SSA sidecar bytecode→CFG/dominators/PHIs→immutable `LXIR`, verifier, bytecode-free C interpreter over real `TValue` slots, numeric scalar/control flow, entry fallback. M1: general Lua `TValue`, string constants via proto KGc index, local tables `TNEW`/`TDUP` (template tables via proto KGc index + `lj_tab_dup`), raw `TGETS/TGETB/TGETV/TSETS/TSETB/TSETV`, entry numeric/table-read guards, runtime guards + safe mid-run fallback (effect-free external invariant), `lj_gc_barriert` write barriers and stack-slot rooting. M2: `LXIR_VERSION=3`, read-only `BC_UGET` live open/closed upvalue reads, strict XI-to-XI nested fixed-arg calls (arbitrary fixed nargs, 0/1 results; wrapper-only target; guard/non-wrapper/depth abort → original caller once; depth cap 64), fixed `RET0/RET1/RETN` exact multi-returns/nil/truncation, verifier/selftest extensions, stats preserved | `src/lj_xi*.{h,c}`, `test/v3/xi_ssa_*.lua` (6), `docs/XI_SSA_M0.md`, `docs/XI_SSA_PROOF.md`, `docs/XI_SSA_M1.md`, `docs/XI_SSA_M1_PROOF.md`, `docs/XI_SSA_M2.md`, `docs/XI_SSA_M2_PROOF.md` | Not full #1092 XI-SSA: no globals/varargs/closures/upvalue writes/multi-result CALL/CALLM/tail calls/RETM/metamethod execution/FFI/coroutine/`^`/`//`/bitwise/for/LEN/CAT/input-table writes/XI serialization/deopt snapshots/JIT unification/VM replacement; recursion >64 falls back; TDUP template constants accepted as M1 extension, multi-arg fixed CALL accepted under lead contract amendment; M0 perf ~3.7x `-joff`, ~28x trace JIT |
 | v3 syntax extensions (C) | Implemented: `//`/`//=`/`__idiv`, bitops and metamethods, compound assignments, named vararg `...name`, cdata/constants/errors | `src/lj_parse.c`, `test/v3/test_*.lua`, `doc/extensions.html` | Extended opcodes gated by `BCDUMP_F_EXT`. x64 JIT records `//`, numeric/bitwise compounds, and `..=`; `BC_VARGT` keeps `PROTO_NOJIT`; cdata/128-bit compounds fall back safely. `PROTO_BITOP` removed (legacy dump bit accepted/stripped); `PROTO_NOJIT` not serialized. |
 | Pattern rewrite + memory accounting | Implemented: token compiler, fast/iterative matcher, bounded memo/backref/gsub budgets, TLS cache, heap fallback; pattern buffers now GC-accounted | `src/lib_string.c`, `docs/PATTERN_REWRITE.md` | No optional pattern JIT; extreme patterns may return `pattern too complex` earlier than classic Lua; memo/aux caps 16 MiB/8 MiB; selfhost pattern library is separate. |
 | GC limits / profiling / hardening | Implemented additive GC API, allocator limits/emergency GC, meminfo/memprofile; caught-OOM flag restoration in finalizers/vmevents; GC matrix test | `docs/GC_API.md`, `test/v3/gc_*.lua`, `doc/extensions.html` | Extension, not a new GC algorithm; emergency GC skips finalizer/shrink; some baseline `lua5.1_test` `gc.lua` failure remains; `gc_matrix` covers weak/finalizers/limits. |
@@ -115,12 +117,12 @@ sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 Test counts at code base `a59ea36` (measured from the tree; runtime pass results
 from implementation/independent verification and lead remote validation):
 
-- `test/v3/*.lua`: **50 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 4 (`xi_ssa_m0`, `xi_ssa_m1`,
-  `xi_ssa_diff`, `xi_ssa_m1_diff`). Two are internal benchmarks
-  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 50 x
-  default/`-joff` (100 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 48 x2
-  (96) and skips the benchmarks.
+- `test/v3/*.lua`: **52 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 6 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+  `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`). Two are internal benchmarks
+  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 52 x
+  default/`-joff` (104 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 50 x2
+  (100) and skips the benchmarks.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
@@ -178,6 +180,7 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/V3_STATUS.md`](docs/V3_STATUS.md) | Full status report, branch/commit table, feature counts, validation provenance, #1092 gaps |
 | [`docs/XI_SSA_M0.md`](docs/XI_SSA_M0.md) / [`docs/XI_SSA_PROOF.md`](docs/XI_SSA_PROOF.md) | XI-SSA M0 executable unified IR slice: API, accepted subset, non-goals, independent proof/hypotheses |
 | [`docs/XI_SSA_M1.md`](docs/XI_SSA_M1.md) / [`docs/XI_SSA_M1_PROOF.md`](docs/XI_SSA_M1_PROOF.md) | XI-SSA M1 real values/strings/local tables/raw ops/guards/fallback contract, GC root/barrier argument, independent H11–H18 proof |
+| [`docs/XI_SSA_M2.md`](docs/XI_SSA_M2.md) / [`docs/XI_SSA_M2_PROOF.md`](docs/XI_SSA_M2_PROOF.md) | XI-SSA M2 read-only upvalues, strict nested calls/abort safety, fixed multiple returns, independent H19–H27 proof |
 | [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
 | [`docs/V3_DESIGN.md`](docs/V3_DESIGN.md) | Design rationale, #1092 scope mapping, current feature/architecture status, honest boundaries |
 | [`docs/CI_GATE.md`](docs/CI_GATE.md) | Gate/CI/matrix/ASan/crossbuild/doc_check behavior, environment variables, timeouts/locks, limitations |
@@ -202,12 +205,14 @@ This tree is a runnable prototype collection, not the finished #1092 LuaJIT
 3.0 architecture:
 
 - **Full XI-SSA unified C engine / VM replacement**: M0 scalar slice + M1
-  real-value/string/local-table/raw-op/guard/fallback slice implemented
-  (`src/lj_xi*`; independent 13,285-check M0+extended and 8,273-check M1
-  differential harnesses; H11–H18 PASS). This is not the full unified IR for
-  all levels: no calls/upvalues/globals/varargs/closures/multi-return/metamethod
-  execution/FFI/coroutine/`^`/`//`/bitwise/for/LEN/CAT/input-table writes, no XI
-  serialization, no deopt snapshots, no JIT/VM replacement; M0 perf probe is
+  real-value/string/local-table/raw-op/guard/fallback slice + M2 read-only
+  upvalue/strict nested fixed-arg call/fixed multi-return slice implemented
+  (`src/lj_xi*`; independent 13,410-check M0 adapt, 8,442-check M1 adapt and
+  5,262-check M2 harnesses; H11–H18 and H19–H27 PASS). This is not the full
+  unified IR for all levels: no globals/varargs/closures/upvalue writes/
+  multi-result CALL/CALLM/tail calls/RETM/metamethod execution/FFI/coroutine/`^`/
+  `//`/bitwise/for/LEN/CAT/input-table writes, no XI serialization, no deopt
+  snapshots, no JIT/VM replacement; recursion >64 falls back; M0 perf probe is
   ~3.7x slower than `-joff` bytecode and ~28x slower than trace JIT. The
   selfhost SSA compiler/interpreter remains a pure-Lua prototype on top of host
   LuaJIT; standalone **seed M0a** now provides a libc-only ELF executing a
