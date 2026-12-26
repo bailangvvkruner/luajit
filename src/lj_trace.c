@@ -37,16 +37,14 @@
 
 /* -- Optional JIT statistics --------------------------------------------- */
 
-static JitStats jit_stats;
-
-JitStats *lj_jit_stats(void)
+JitStats *lj_jit_stats(global_State *g)
 {
-  return &jit_stats;
+  return &G2GG(g)->jit_stats;
 }
 
-void lj_jit_stats_reset(void)
+void lj_jit_stats_reset(global_State *g)
 {
-  memset(&jit_stats, 0, sizeof(jit_stats));
+  memset(&G2GG(g)->jit_stats, 0, sizeof(G2GG(g)->jit_stats));
 }
 
 static const char *const jit_stats_errname[] = {
@@ -72,46 +70,47 @@ static const char *const jit_stats_linkname[] = {
 };
 
 /* Print a compact statistics summary to stderr (opt-in via env var). */
-void lj_jit_stats_report(void)
+void lj_jit_stats_report(global_State *g)
 {
   uint32_t i;
   int first = 1;
+  JitStats *st = lj_jit_stats(g);
   if (!getenv("LUAJIT_JITSTATS"))
     return;
   fprintf(stderr, "[JITSTATS] started=%llu compiled=%llu aborted=%llu "
 	  "mcode_retry=%llu blacklisted=%llu penalties=%llu\n",
-	  (unsigned long long)jit_stats.started,
-	  (unsigned long long)jit_stats.compiled,
-	  (unsigned long long)jit_stats.aborted,
-	  (unsigned long long)jit_stats.mcode_retry,
-	  (unsigned long long)jit_stats.blacklisted,
-	  (unsigned long long)jit_stats.penalties);
+	  (unsigned long long)st->started,
+	  (unsigned long long)st->compiled,
+	  (unsigned long long)st->aborted,
+	  (unsigned long long)st->mcode_retry,
+	  (unsigned long long)st->blacklisted,
+	  (unsigned long long)st->penalties);
   fprintf(stderr, "[JITSTATS] links:");
   for (i = 0; i < LJ_TRLINK__MAX; i++)
-    if (jit_stats.links[i])
+    if (st->links[i])
       fprintf(stderr, " %s=%llu", jit_stats_linkname[i],
-	      (unsigned long long)jit_stats.links[i]);
+	      (unsigned long long)st->links[i]);
   fprintf(stderr, "\n[JITSTATS] aborts:");
   for (i = 0; i < JIT_STAT_ERR_MAX; i++)
-    if (jit_stats.abort_reason[i])
+    if (st->abort_reason[i])
       fprintf(stderr, " %s=%llu",
 	      i < sizeof(jit_stats_errname)/sizeof(jit_stats_errname[0]) ?
 	      jit_stats_errname[i] : "?",
-	      (unsigned long long)jit_stats.abort_reason[i]);
+	      (unsigned long long)st->abort_reason[i]);
   fprintf(stderr, "\n[JITSTATS] nyi_bc:");
   for (i = 0; i < JIT_STAT_BC_MAX; i++)
-    if (jit_stats.nyi_bc[i])
+    if (st->nyi_bc[i])
       fprintf(stderr, " %s=%llu",
 	      i < sizeof(jit_stats_bcname)/sizeof(jit_stats_bcname[0]) ?
 	      jit_stats_bcname[i] : "?",
-	      (unsigned long long)jit_stats.nyi_bc[i]);
+	      (unsigned long long)st->nyi_bc[i]);
   fprintf(stderr, "\n[JITSTATS] fallback_ff:");
   for (i = 0; i < JIT_STAT_FF_MAX; i++)
-    if (jit_stats.nyi_ff[i]) {
+    if (st->nyi_ff[i]) {
       fprintf(stderr, " %s=%llu",
 	      i < sizeof(jit_stats_ffname)/sizeof(jit_stats_ffname[0]) ?
 	      jit_stats_ffname[i] : "?",
-	      (unsigned long long)jit_stats.nyi_ff[i]);
+	      (unsigned long long)st->nyi_ff[i]);
       first = 0;
     }
   if (first) fprintf(stderr, " none");
@@ -457,7 +456,7 @@ void lj_trace_freestate(global_State *g)
 		 "trace still allocated");
   }
 #endif
-  lj_jit_stats_report();
+  lj_jit_stats_report(g);
   lj_mcode_free(J);
   lj_mem_freevec(g, J->snapmapbuf, J->sizesnapmap, SnapEntry);
   lj_mem_freevec(g, J->snapbuf, J->sizesnap, SnapShot);
@@ -468,9 +467,9 @@ void lj_trace_freestate(global_State *g)
 /* -- Penalties and blacklisting ------------------------------------------ */
 
 /* Blacklist a bytecode instruction. */
-static void blacklist_pc(GCproto *pt, BCIns *pc)
+static void blacklist_pc(jit_State *J, GCproto *pt, BCIns *pc)
 {
-  lj_jit_stats()->blacklisted++;
+  lj_jit_stats(J2G(J))->blacklisted++;
   if (bc_op(*pc) == BC_ITERN) {
     BCIns *isnext = pc+1+bc_j(pc[1]);
     if (bc_op(*isnext) == BC_ISNEXT) {
@@ -489,7 +488,7 @@ static void blacklist_pc(GCproto *pt, BCIns *pc)
 static void penalty_pc(jit_State *J, GCproto *pt, BCIns *pc, TraceError e)
 {
   uint32_t i, val = PENALTY_MIN;
-  lj_jit_stats()->penalties++;
+  lj_jit_stats(J2G(J))->penalties++;
   for (i = 0; i < PENALTY_SLOTS; i++)
     if (mref(J->penalty[i].pc, const BCIns) == pc) {  /* Cache slot found? */
       /* First try to bump its hotcount several times. */
@@ -497,7 +496,7 @@ static void penalty_pc(jit_State *J, GCproto *pt, BCIns *pc, TraceError e)
 	    (lj_prng_u64(&J2G(J)->prng) & ((1u<<PENALTY_RNDBITS)-1));
       if (val > PENALTY_MAX) {
 	J->blacklistcount++;
-	blacklist_pc(pt, pc);  /* Blacklist it, if that didn't help. */
+	blacklist_pc(J, pt, pc);  /* Blacklist it, if that didn't help. */
 	return;
       }
       goto setpenalty;
@@ -552,7 +551,7 @@ static void trace_start(jit_State *J)
     return;
   }
   setgcrefp(J->trace[traceno], &J->cur);
-  lj_jit_stats()->started++;
+  lj_jit_stats(J2G(J))->started++;
 
   /* Setup enough of the current trace to be able to send the vmevent. */
   memset(&J->cur, 0, sizeof(GCtrace));
@@ -607,7 +606,7 @@ static void trace_stop(jit_State *J)
   GCproto *pt = &gcref(J->cur.startpt)->pt;
   TraceNo traceno = J->cur.traceno;
   GCtrace *T = J->curfinal;
-  JitStats *st = lj_jit_stats();
+  JitStats *st = lj_jit_stats(J2G(J));
 
   st->compiled++;
   if ((unsigned)J->cur.linktype < LJ_TRLINK__MAX)
@@ -706,13 +705,13 @@ static int trace_abort(jit_State *J)
   if (tvisnumber(L->top-1))
     e = (TraceError)numberVint(L->top-1);
   if (e == LJ_TRERR_MCODELM) {
-    lj_jit_stats()->mcode_retry++;
+    lj_jit_stats(J2G(J))->mcode_retry++;
     L->top--;  /* Remove error object */
     J->state = LJ_TRACE_ASM;
     return 1;  /* Retry ASM with new MCode area. */
   }
   {
-    JitStats *st = lj_jit_stats();
+    JitStats *st = lj_jit_stats(J2G(J));
     st->aborted++;
     if ((unsigned)e < JIT_STAT_ERR_MAX)
       st->abort_reason[e]++;

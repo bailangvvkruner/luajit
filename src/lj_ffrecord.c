@@ -161,7 +161,7 @@ static void recff_stitch(jit_State *J)
 /* Fallback handler for fast functions that are not recorded (yet). */
 static void LJ_FASTCALL recff_nyi(jit_State *J, RecordFFData *rd)
 {
-  lj_jit_stats()->nyi_ff[J->fn->c.ffid]++;
+  lj_jit_stats(J2G(J))->nyi_ff[J->fn->c.ffid]++;
   if (J->cur.nins < (IRRef)J->param[JIT_P_minstitch] + REF_BASE) {
     lj_trace_err_info(J, LJ_TRERR_TRACEUV);
   } else {
