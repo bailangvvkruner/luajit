@@ -47,11 +47,13 @@ fi
 BIN="${SEED_BIN:-$DEFAULT_BIN}"
 
 mkdir -p "$ROOT/v3/seed"
-# Remove previous outputs first so a failed rebuild never leaves/reuses stale
-# binary or generated C artifacts.
-rm -f "$BIN" "$ROOT/v3/seed/generated_seed.c" "$ROOT/v3/seed/generated_seed.c.tmp"
+# Remove the target binary first so a failed rebuild never leaves a stale
+# executable.  In regenerate mode also drop any old generated C (and temp)
+# before invoking the generator.
+rm -f "$BIN"
 
 if [ "$SEED_REGEN" = "1" ]; then
+  rm -f "$ROOT/v3/seed/generated_seed.c" "$ROOT/v3/seed/generated_seed.c.tmp"
   if [ ! -x "$LUAJIT" ]; then
     echo "seed_build: host LuaJIT generator prerequisite is missing or not executable: $LUAJIT" >&2
     echo "seed_build: build host LuaJIT first (e.g. make -j8) or set LUAJIT=/path/to/luajit;" >&2
