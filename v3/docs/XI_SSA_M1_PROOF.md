@@ -18,6 +18,25 @@ result is superseded by lead decision and transparent harness updates
 `6ccb609`/`725f84d`, followed by a full independent build/test/ASan rerun
 recorded in section 6.
 
+**M2 expansion amendment (verifier branch `v3/core-xi-m2-verify`):**
+Read-only upvalues, strict fixed 0/1-result nested CALL and fixed multiple
+returns are accepted M2 shapes. `test/v3/xi_ssa_m1_diff.lua` was transparently
+amended for that expanded accepted subset: the four M1-lifted negative probes
+(`upvalue_add`, `upvalue_bool`, `multi_ret`, `multi_ret_nil`) were replaced
+with seven genuine M2 rejects (`upvalue_setupval`, `upvalue_setupval_compound`,
+`call_tail`, `call_multi_result`, `call_multret_args`, `ret_multret_call`,
+`fnew_child_explicit`), and positive M2 upvalue/nested-call/ret2/ret4 probes
+with differential result, dump/reload and stats assertions were added. All
+M1 checks (general TValue, strings, TNEW/TDUP tables, raw table reads,
+non-local store rejection, entry/runtime guards, effect safety, GC/rooting,
+stats/reuse/selftest, dump/hook determinism) remain in place. Lead amendment:
+fixed CALL accepts arbitrary fixed `nargs >= 0` (`C=nargs+1 >= 1` within
+frame bounds) with 0/1 results (`B=1/2`), rejecting `B=0/B>=3`, `C=0`,
+`CALLM`/`CALLT`/varargs; the earlier D1 record was a prompt operand-label
+swap, not an implementation defect. Full M2 protocol, H19–H27 verdicts,
+candidate provenance and run logs are recorded in
+`v3/docs/XI_SSA_M2_PROOF.md`.
+
 Independent verifier worktree: `/workspace/luajit3/wt_xi_m1_verify` on branch
 `v3/core-xi-m1-verify`, base `3c3f669`. Implementation worktree (read-only for
 the verifier): `/workspace/luajit3/wt_xi_m1` on `v3/core-xi-m1`. Independent

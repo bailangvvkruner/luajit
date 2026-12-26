@@ -1,12 +1,15 @@
 /*
-** XI-SSA runtime, Lua API and statistics (M1 subset).
+** XI-SSA runtime, Lua API and statistics (M2 subset).
 ** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 **
 ** Executes immutable XI IR over real Lua TValue stack slots. The wrapper
 ** never re-enters the bytecode interpreter on its XI path: unsupported
 ** argument types fall back to the original Lua function before any XI
 ** effect; mid-run guards fall back safely because XI can only mutate
-** tables allocated by the same call.
+** tables allocated by the same call. Nested strict XI calls run the callee
+** IR in strict mode (no original fallback inside the nested execution) and
+** abort the whole outer XI call on any guard/non-wrapper/depth failure so
+** the outer wrapper restarts the original caller once, side-effect-free.
 */
 
 #define lj_xi_c
@@ -29,8 +32,6 @@
 #include "lj_tab.h"
 #include "lj_str.h"
 #include "lj_xi.h"
-
-#define XI_EXEC_FALLBACK	(-1)
 
 /* -- Statistics ---------------------------------------------------------- */
 
@@ -115,26 +116,109 @@ static int xi_set_const(lua_State *L, TValue *o, const XIConst *k,
 
 /* -- Bytecode-free XI execution ------------------------------------------ */
 
-static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
-{
-  const XIBlock *blocks = xi_blocks(xi);
-  const XIInsn *insns = xi_insns(xi);
-  const XIPhi *phis = xi_phis(xi);
-  const uint32_t *phiargs = xi_phiargs(xi);
-  const XIConst *consts = xi_consts(xi);
-  uint32_t ndefs = xi->ndefs;
-  TValue phitmp[256];
-  TValue *vals;
-  uint32_t bcur = xi->entry;
-  uint32_t predidx = 0;
-  uint32_t i;
+#define XI_EXEC_ENTRY_FALLBACK	(-2)
+#define XI_EXEC_FALLBACK	(-1)
+#define XI_MAX_CALL_DEPTH	64
 
-  if (!lua_checkstack(L, (int)ndefs + 4))
-    return luaL_error(L, "XI stack overflow");
+static int xi_call(lua_State *L);
+
+/* Identify an XI wrapper C closure robustly: C function pointer must be
+** xi_call, it must carry exactly one upvalue, and that upvalue must be the
+** original Lua closure whose prototype owns the XI sidecar.
+*/
+static int xi_wrapper_info(cTValue *tv, GCfunc **orig_out, GCproto **pt_out,
+			   const LXIR **xi_out)
+{
+  GCfunc *fn;
+  GCfunc *orig;
+  GCproto *pt;
+  const LXIR *xi;
+  if (!tvisfunc(tv)) return 0;
+  fn = funcV(tv);
+  if (!iscfunc(fn) || fn->c.f != xi_call || fn->c.nupvalues != 1)
+    return 0;
+  if (!tvisfunc(&fn->c.upvalue[0]) ||
+      !isluafunc(funcV(&fn->c.upvalue[0])))
+    return 0;
+  orig = funcV(&fn->c.upvalue[0]);
+  pt = funcproto(orig);
+  xi = proto_xi(pt);
+  if (!xi) return 0;
+  *orig_out = orig;
+  *pt_out = pt;
+  *xi_out = xi;
+  return 1;
+}
+
+static int xi_entry_ok(GCproto *pt, const LXIR *xi, TValue *args, int nargs)
+{
+  const uint8_t *preq = xi_paramreq(xi);
+  uint32_t i;
+  if (!pt || !xi) return 0;
+  if (xi->numparams != (uint32_t)pt->numparams ||
+      xi->framesize != (uint32_t)pt->framesize)
+    return 0;
+  for (i = 0; i < xi->numparams; i++) {
+    uint8_t r = preq[i];
+    if (r & XI_PREQ_NUM) {
+      if ((int)i >= nargs || !tvisnumber(&args[i]))
+	return 0;
+    }
+    if (r & XI_PREQ_TAB) {
+      if ((int)i >= nargs || !tvistab(&args[i]) ||
+	  tabref(tabV(&args[i])->metatable) != NULL)
+	return 0;
+    }
+  }
+  return 1;
+}
+
+/* Execute one XI frame. Args are the nargs TValue slots immediately below
+** L->top. On success leaves res >= 0 results at the args base and sets
+** L->top = args_base + res. On failure returns XI_EXEC_ENTRY_FALLBACK (outer
+** pre-execution entry/stack failure) or XI_EXEC_FALLBACK (mid-run guard or
+** strict nested abort). allow_fallback is 1 only for the outer wrapper;
+** nested strict calls pass 0 and never invoke original bytecode.
+*/
+static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
+		   const LXIR *xi, int nargs, int allow_fallback, int depth)
+{
+  const XIBlock *blocks;
+  const XIInsn *insns;
+  const XIPhi *phis;
+  const uint32_t *phiargs;
+  const XIConst *consts;
+  const uint32_t *opargs;
+  uint32_t ndefs;
+  TValue phitmp[256];
+  TValue rettmp[256];
+  TValue *vals;
+  uint32_t bcur, predidx, i;
+  if (!xi || !pt || !orig || nargs < 0 || !isluafunc(orig))
+    return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
+  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
+      xi->flags != 0 || xi->size < sizeof(LXIR) ||
+      xi->ndefs > LXIR_MAX_DEFS)
+    return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
+  if (!xi_entry_ok(pt, xi, L->top - nargs, nargs))
+    return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
+  {
+    uint32_t need = xi->ndefs > xi->framesize ? xi->ndefs : xi->framesize;
+    if (!lua_checkstack(L, (int)need + 4))
+      return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
+  }
+  blocks = xi_blocks(xi);
+  insns = xi_insns(xi);
+  phis = xi_phis(xi);
+  phiargs = xi_phiargs(xi);
+  consts = xi_consts(xi);
+  opargs = xi_opargs(xi);
+  ndefs = xi->ndefs;
   vals = L->top;
   for (i = 0; i < ndefs; i++) setnilV(&vals[i]);
   L->top = vals + ndefs;
-
+  bcur = xi->entry;
+  predidx = 0;
   for (;;) {
     const XIBlock *bl = &blocks[bcur];
     const XIInsn *in;
@@ -142,12 +226,12 @@ static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
     uint32_t j;
     if (bl->nphis) {
       if (bl->nphis > 256)
-	return luaL_error(L, "XI PHI overflow");
+	return XI_EXEC_FALLBACK;
       for (j = 0; j < bl->nphis; j++) {
 	const XIPhi *p = &phis[bl->first_phi + j];
 	uint32_t arg = phiargs[p->arg_first + predidx];
 	if (arg >= ndefs)
-	  return luaL_error(L, "XI PHI arg out of range");
+	  return XI_EXEC_FALLBACK;
 	phitmp[j] = vals[arg];
       }
       for (j = 0; j < bl->nphis; j++) {
@@ -162,19 +246,91 @@ static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
       uint32_t def = in->def;
       xi_stats.xi_insns++;
       switch (op) {
-      case XI_OP_PARAM:
+      case XI_OP_PARAM: {
+	TValue *args = vals - nargs;
 	if (in->imm < (uint32_t)nargs)
-	  vals[def] = L->base[in->imm];
+	  copyTV(L, &vals[def], &args[in->imm]);
 	else
 	  setnilV(&vals[def]);
 	break;
+	}
       case XI_OP_CONST:
 	if (!xi_set_const(L, &vals[def], &consts[in->imm], pt))
 	  return XI_EXEC_FALLBACK;
 	break;
       case XI_OP_MOV:
-	vals[def] = vals[in->a];
+	copyTV(L, &vals[def], &vals[in->a]);
 	break;
+      case XI_OP_GETUPVAL: {
+	GCupval *uvp;
+	if (in->imm >= (uint32_t)pt->sizeuv ||
+	    in->imm >= (uint32_t)orig->l.nupvalues)
+	  return XI_EXEC_FALLBACK;
+	if (gcref(orig->l.uvptr[in->imm]) == NULL)
+	  return XI_EXEC_FALLBACK;
+	uvp = gco2uv(gcref(orig->l.uvptr[in->imm]));
+	copyTV(L, &vals[def], uvval(uvp));
+	break;
+	}
+      case XI_OP_CALL: {
+	GCfunc *corig;
+	GCproto *cpt;
+	const LXIR *cxi;
+	uint32_t callee_def = in->a;
+	uint32_t nargs_c = in->imm;
+	uint32_t arg_first = in->b;
+	uint32_t k;
+	int nres;
+	ptrdiff_t call_end_off;
+	TValue *call_end;
+	if (callee_def >= ndefs || nargs_c > xi->framesize ||
+	    arg_first > xi->nopargs ||
+	    (uint64_t)arg_first + nargs_c > xi->nopargs)
+	  return XI_EXEC_FALLBACK;
+	for (k = 0; k < nargs_c; k++) {
+	  if (opargs[arg_first + k] >= ndefs)
+	    return XI_EXEC_FALLBACK;
+	}
+	if (!xi_wrapper_info(&vals[callee_def], &corig, &cpt, &cxi))
+	  return XI_EXEC_FALLBACK;
+	if (depth >= XI_MAX_CALL_DEPTH)
+	  return XI_EXEC_FALLBACK;
+	{
+	  uint32_t cneed = cxi->ndefs > cxi->framesize ?
+			   cxi->ndefs : cxi->framesize;
+	  if (!lua_checkstack(L, (int)nargs_c + (int)cneed + 6))
+	    return XI_EXEC_FALLBACK;
+	}
+	vals = L->top - ndefs;
+	call_end_off = savestack(L, L->top);
+	{
+	  TValue *args_base = L->top;
+	  L->top = args_base + nargs_c;
+	  for (k = 0; k < nargs_c; k++) {
+	    uint32_t ad = opargs[arg_first + k];
+	    copyTV(L, &args_base[k], &vals[ad]);
+	  }
+	}
+	nres = xi_exec(L, corig, cpt, cxi, (int)nargs_c, 0, depth + 1);
+	if (nres < 0) {
+	  L->top = restorestack(L, call_end_off);
+	  return XI_EXEC_FALLBACK;
+	}
+	call_end = restorestack(L, call_end_off);
+	vals = call_end - ndefs;
+	if (def != XI_NODEF) {
+	  if (def >= ndefs) {
+	    L->top = call_end;
+	    return XI_EXEC_FALLBACK;
+	  }
+	  if (nres > 0)
+	    copyTV(L, &vals[def], &call_end[0]);
+	  else
+	    setnilV(&vals[def]);
+	}
+	L->top = call_end;
+	break;
+	}
       case XI_OP_TNEW: {
 	uint32_t d = in->imm & 0xffffu;
 	uint32_t asize = XI_TNEW_ASIZE(d);
@@ -256,7 +412,7 @@ static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
 	TValue key;
 	GCtab *t;
 	TValue *dst;
-	if (in->imm >= ndefs)
+	if (in->imm >= ndefs || in->b >= ndefs)
 	  return XI_EXEC_FALLBACK;
 	if (!tvistab(btv))
 	  return XI_EXEC_FALLBACK;
@@ -278,7 +434,7 @@ static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
 	GCobj *g;
 	GCtab *t;
 	TValue *dst;
-	if (in->imm >= pt->sizekgc)
+	if (in->imm >= pt->sizekgc || in->b >= ndefs)
 	  return XI_EXEC_FALLBACK;
 	g = xi_kgc(pt, in->imm);
 	if (g->gch.gct != ~LJ_TSTR)
@@ -300,7 +456,7 @@ static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
 	TValue key;
 	GCtab *t;
 	TValue *dst;
-	if (in->imm > 0xffu)
+	if (in->imm > 0xffu || in->b >= ndefs)
 	  return XI_EXEC_FALLBACK;
 	if (!tvistab(btv))
 	  return XI_EXEC_FALLBACK;
@@ -373,23 +529,49 @@ static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
       case XI_OP_BRFALSE:
 	next_edge = xi_truthy(&vals[in->a]) ? 1 : 0;
 	goto xi_term;
-      case XI_OP_RET0:
-	L->top = L->base;
+      case XI_OP_RET0: {
+	TValue *vnow = L->top - ndefs;
+	TValue *args_base = vnow - nargs;
+	L->top = args_base;
 	return 0;
+	}
       case XI_OP_RET1: {
-	TValue rv = vals[in->a];
-	L->top = L->base;
-	copyTV(L, L->top++, &rv);
+	TValue *vnow = L->top - ndefs;
+	TValue *args_base = vnow - nargs;
+	TValue rv = vnow[in->a];
+	L->top = args_base;
+	copyTV(L, L->top, &rv);
+	L->top++;
 	return 1;
-      }
+	}
+      case XI_OP_RETN: {
+	uint32_t n = in->imm, k;
+	TValue *vnow = L->top - ndefs;
+	TValue *args_base = vnow - nargs;
+	if (n < 2 || n > xi->framesize || n > 256 ||
+	    in->a > xi->nopargs ||
+	    (uint64_t)in->a + n > xi->nopargs)
+	  return XI_EXEC_FALLBACK;
+	for (k = 0; k < n; k++) {
+	  uint32_t rd = opargs[in->a + k];
+	  if (rd >= ndefs)
+	    return XI_EXEC_FALLBACK;
+	  rettmp[k] = vnow[rd];
+	}
+	L->top = args_base;
+	for (k = 0; k < n; k++) {
+	  copyTV(L, L->top, &rettmp[k]);
+	  L->top++;
+	}
+	return (int)n;
+	}
       default:
-	L->top = L->base;
-	return luaL_error(L, "XI invalid opcode");
+	return XI_EXEC_FALLBACK;
       }
     }
   xi_term:
     if (next_edge >= bl->nsucc)
-      return luaL_error(L, "XI invalid branch edge");
+      return XI_EXEC_FALLBACK;
     predidx = bl->succ_pred[next_edge];
     bcur = bl->succ[next_edge];
   }
@@ -417,33 +599,28 @@ static int xi_fallback(lua_State *L, int nargs)
 
 static int xi_call(lua_State *L)
 {
-  GCfunc *orig = funcV(lj_lib_upvalue(L, 1));
-  GCproto *pt = funcproto(orig);
-  const LXIR *xi = proto_xi(pt);
+  cTValue *uv = lj_lib_upvalue(L, 1);
+  GCfunc *orig;
+  GCproto *pt;
+  const LXIR *xi;
   int nargs = (int)(L->top - L->base);
-  const uint8_t *preq;
-  uint32_t i;
   int res;
+  if (!tvisfunc(uv) || !isluafunc(funcV(uv)))
+    return xi_fallback(L, nargs);
+  orig = funcV(uv);
+  pt = funcproto(orig);
+  xi = proto_xi(pt);
   if (!xi)
     return xi_fallback(L, nargs);
-  preq = xi_paramreq(xi);
-  for (i = 0; i < xi->numparams; i++) {
-    uint8_t r = preq[i];
-    if (r & XI_PREQ_NUM) {
-      if (i >= (uint32_t)nargs || !tvisnumber(&L->base[i]))
-	return xi_fallback(L, nargs);
-    }
-    if (r & XI_PREQ_TAB) {
-      if (i >= (uint32_t)nargs || !tvistab(&L->base[i]) ||
-	  tabref(tabV(&L->base[i])->metatable) != NULL)
-	return xi_fallback(L, nargs);
-    }
-  }
-  res = xi_exec(L, pt, xi, nargs);
+  res = xi_exec(L, orig, pt, xi, nargs, 1, 0);
   if (res == XI_EXEC_FALLBACK) {
     L->top = L->base + nargs;
     xi_stats.midfallbacks++;
     xi_stats.deopts++;
+    return xi_fallback(L, nargs);
+  }
+  if (res == XI_EXEC_ENTRY_FALLBACK) {
+    L->top = L->base + nargs;
     return xi_fallback(L, nargs);
   }
   if (res >= 0)
