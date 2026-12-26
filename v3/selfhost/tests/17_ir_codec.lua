@@ -1,4 +1,4 @@
--- Host-only deterministic IR codec v1 tests. Run directly under host LuaJIT
+-- Host-only deterministic IR codec v1 (schema 2) tests. Run directly under host LuaJIT
 -- default and -joff; not compiled as a guest by bootstrap (classified host-only
 -- in run_tests.sh).
 local function script_base()
@@ -182,6 +182,32 @@ return f(2), a, b, c, d, t2[3], (|p, ...va| -> p + va.n + (va[1] or 0))(10, 20, 
   bump("complex CFG/closures/multicall/varargs roundtrip + execution")
 end
 
+-- TAILCALL terminator: dump/serialize/deserialize roundtrip and execution.
+do
+  local src = [[
+local function many(a, b, c) return a, b, c end
+local function t1(...) return many("t", ...) end
+local function t2() return (many(1, 2, 3)) end
+return select("#", t1(7, nil, 9)), t1(7, nil, 9), select("#", t2()), t2()
+]]
+  local proto = comp.compile(src, "tailcall.lua", O)
+  local d = ir.dump(proto, ops)
+  ok(string.find(d, " tailcall ", 1, true) ~= nil,
+     "TAILCALL terminator missing from dump")
+  local _, decoded = roundtrip(proto, "tailcall-cfg")
+  local vm1 = vmmod.new(libmod, ops)
+  local vm2 = vmmod.new(libmod, ops)
+  local r1 = vm1:call_proto(proto, { n = 0 })
+  local r2 = vm2:call_proto(decoded, { n = 0 })
+  ok(r1.n == r2.n and r1.n == 4, "tailcall result arity mismatch")
+  for i = 1, r1.n do
+    ok(r1[i] == r2[i], "tailcall result mismatch at " .. i)
+  end
+  ok(r2[1] == 3 and r2[2] == "t" and r2[3] == 1 and r2[4] == 1,
+     "tailcall result values wrong")
+  bump("TAILCALL terminator roundtrip + execution")
+end
+
 -- ---------------------------------------------------------------------------
 -- Malformed/negative inputs
 -- ---------------------------------------------------------------------------
@@ -329,6 +355,9 @@ desc_ok(payload_bytes({ blocks_bytes = be32(1) .. be32(1) .. be32(0) ..
   "bad-closure-source-kind", "closure source kind")
 desc_ok(payload_bytes({ nvalues = 1 }),
   "decode-then-verify-fails", "is not defined")
+desc_ok(payload_bytes({ term_op = O.TAILCALL,
+  term_tail = be32(0) .. be32(4294967295) }),
+  "tailcall-args-count-bomb", "limit")
 
 -- Header binding: version/schema/opcode entries/hash and trailing valid-hash.
 local ids = {}
@@ -338,8 +367,8 @@ local function wrap_with_header(h, payload)
 end
 desc_ok(wrap_with_header(header(2, codec.SCHEMA, names, ids), minimal_payload()),
   "bad-version", "unsupported version")
-desc_ok(wrap_with_header(header(codec.VERSION, 2, names, ids), minimal_payload()),
-  "bad-schema", "unsupported schema")
+desc_ok(wrap_with_header(header(codec.VERSION, codec.SCHEMA + 1, names, ids),
+  minimal_payload()), "bad-schema", "unsupported schema")
 local bad_ids = {}
 for i = 1, #names do bad_ids[i] = ids[i] end
 bad_ids[1] = bad_ids[1] + 1

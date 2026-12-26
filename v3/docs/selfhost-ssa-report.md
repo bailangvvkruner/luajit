@@ -22,7 +22,7 @@ guest C2/VM0 smoke、负向固定点注入自检，以及文档纠偏。
    只捕获极小宿主 primitives（含 `string.format` 原生 formatter primitive）。
 4. `bootstrap.lua` stage0..3：编译器/全模块固定点（C0/C1/C2）、stage3 用 guest C2
    构造嵌套 VM2、`--selfcheck`、`--fixedpoint-selftest` 负向注入。
-5. 差分测试：14 guest 测试 + 3 host-only 测试（共 17 文件），宿主 default/`-joff`
+5. 差分测试：16 guest 测试 + 3 host-only 测试（共 19 文件），宿主 default/`-joff`
    与 stage0..3 × default/`-joff` 输出逐字节一致；负例/参数错误/注入测试。
 
 ## 2. 前端与 SSA 编译
@@ -68,7 +68,7 @@ trailing statement、命名 vararg const 赋值/重声明、循环外 break、`^
 
 ### 3.1 指令/操作数布局
 
-`opcodes.lua` 定义 47 个 opcode（数值 `O` + 顺序 `names`）：二元算术/比较/位运算/
+`opcodes.lua` 定义 49 个 opcode（数值 `O` + 顺序 `names`）：二元算术/比较/位运算/
 `IDIV/CONCAT`、一元 `UNM/NOT/LEN/BNOT`、`TONUM/FORCMP`、`TUPLEGET/VARARG1/VARARGM/
 VARGT`、`CELLNEW/CELLGET/CELLSET`、全局/upvalue、表读写/构造/`SETLISTM`、调用
 `CALL0/CALL1/CALLM`、`CLOSURE`、终结符 `JMP/BR/RETURN`。所有操作数布局与 verifier/
@@ -154,7 +154,9 @@ smoke（bound host `ir0` verify）。
   缺失回退 `not (b<a)` 且同一 `__lt` handler，否则 `attempt to compare ...`
   错误（不泄漏宿主路径）；`__call` 链上限 64；`__tostring`。
 - 运行时错误：`rt_error` 优先 `chunk:line: msg`（当前语句/终结符行号；缺失时无
-  前缀）；`pcall` 通过宿主重入捕获；无 guest TCO/完整 traceback/变量名。
+  前缀，内部 vm.lua/lib.lua chunk 过滤）；`pcall` 通过宿主重入捕获；完整 traceback/变量名仍缺。
+- 尾调用：`TAILCALL` 终结符复用当前帧（仅单个未加括号 call 表达式；`return (f())` 截断为非尾），保留多返回/vararg/方法/__call，50k/100k 尾递归不增长帧；非尾深递归仍受 `max_frames=10000` 限制。
+- Host reentry 预算：`V:call`/host callback 路径维护 `host_depth`/`max_reentry=256`，以 `pcall`+rethrow 保证错误路径恢复；pcall/元方法/sort/gsub 深递归可被 guest pcall 捕获为 `stack overflow`，错误后 VM 可继续使用，错误消息过滤内部 vm.lua/lib.lua 路径。
 - `vm.stats` 可选统计 `instr/blocks/phi_blocks/phi_exec/calls/vm_calls/host_calls/
   frames/returns`，默认 nil。
 
@@ -233,25 +235,25 @@ guest GC/builtins/TCO。全模块固定点范围是 IR 生成确定性（C0/C1/C
 
 本机 `/workspace/luajit3/integ/src/luajit`，所有运行串行并加 flock/timeout：
 
-- 测试文件 **18**：guest 差分 **15**（`01..13`、`16_v3_syntax.lua`、
-  `18_phi_semantics.lua`）+ host-only **3**（`14_verifier_bad_ir.lua` 60 checks、
-  `15_compiler_negative.lua`、`17_ir_codec.lua` 47 checks）。`run_tests.sh` host-only
+- 测试文件 **19**：guest 差分 **16**（`01..13`、`16_v3_syntax.lua`、
+  `18_phi_semantics.lua`、`19_stack_tco.lua`）+ host-only **3**（`14_verifier_bad_ir.lua` 64 checks、
+  `15_compiler_negative.lua`、`17_ir_codec.lua` 49 checks）。`run_tests.sh` host-only
   分类不送入 guest 编译。
-- host 默认 JIT 与 `-joff` 跑 15 guest 测试输出逐字节一致（行数由输出统计）；
+- host 默认 JIT 与 `-joff` 跑 16 guest 测试输出逐字节一致（当前 391 行）；
   host-only 各自 default==-joff。
-- stage0..3 × default/`-joff` 15 guest 输出与宿主一致；stage2/3 打印 per-module +
+- stage0..3 × default/`-joff` 16 guest 输出与宿主一致；stage2/3 打印 per-module +
   all-module fixedpoint ok（5 模块，dump bytes/hash 动态计算，不硬编码）；stage2/3
   selfcheck 报 C0==C1p==C2p；stage3 报 `nested VM2 built`、`C2-compiled
   lib.lua+vm.lua IR`、`guest C2/VM0 ir_codec smoke ok`、`compiler=C2+nestedVM`。
 - 负例：stage0/1/2/3 编译失败（非 vararg `...`、trailing、break 等）非零/无 stdout/
   诊断正确/无宿主 traceback/compiler 路径；bootstrap 参数负例；fixedpoint
   module+line mutation selftest（default/-joff）；standalone `--selfcheck --quiet`。
-- P1-2 后一轮完整 `run_tests.sh` 全部通过（含 stage3 codec smoke；stage0 约 0.14s，
-  stage1 3.06/5.01s，stage2 29.06/49.25s，stage3 38.77/63.64s，按 default/`-joff`，
+- P1-2+P1-1(TCO/reentry) 后一轮完整 `run_tests.sh` 全部通过，总耗时约 469s（含 stage3 codec smoke；stage0 0.787/0.938s，
+  stage1 4.014/6.582s，stage2 31.104/50.095s，stage3 104.770/177.713s，按 default/`-joff`，
   具体以每次 stderr elapsed 为准）；全模块固定点仍为 C0==C1==C2（5 模块），
   compiler C0==C1p==C2p。
 - 语料：`16_v3_syntax.lua` 覆盖 `//`/位运算/复合赋值/元方法第三参/命名 vararg/短
-  lambda；`17_ir_codec.lua` 覆盖 5 模块生成 proto、edge constants、复杂 CFG/PHI/
+  lambda；`17_ir_codec.lua`（49 checks）覆盖 5 模块生成 proto、edge constants、复杂 CFG/PHI/
   closures/多返回/vararg roundtrip+执行、截断/bitflip/oversize/bad tag/坏 opcode/
   count bombs/version/schema/opcode map/hash 拒绝、重复 serialize；`18_phi_semantics.lua`
   覆盖 dead/trivial PHI、swap/parallel assignment、嵌套控制流、闭包捕获循环变量、
@@ -281,9 +283,7 @@ tableloop -30.8%/-22.4%（ssa_jit/ssa_off），无 SSA 回退。绝对倍率主�
 
 ## 9. 限制、风险与后续
 
-- 非生产：无 TCO/完整 host reentry 预算/完整错误位置与 traceback/变量名/error
-  level>=2、无完整 guest GC/弱表/__gc/OOM、无 coroutine/io/os/debug/ffi/bit/jit/
-  utf8/buffer/package/load/string.dump、pattern/format 非完整纯 Lua。
+- 非生产：已实现 TAILCALL TCO 与 host_depth/max_reentry=256 重入预算（可捕获错误并恢复），但仍缺完整错误/调用栈 traceback/变量名/error level>=2、完整 guest GC/弱表/__gc/OOM、coroutine/io/os/debug/ffi/bit/jit/utf8/buffer/package/load/string.dump、pattern/format 非完整纯 Lua；嵌套 VM2 性能与宿主栈路径仍受 VM0 floor 限制。
 - v3 方言仍为切片；完整方言/更多库边界/类型化 IR/统一 XI-SSA 未做。
 - 全模块固定点/VM2 仍依赖宿主 Lua 驱动/VM0/primitives；无 standalone C seed/ELF/
   IR loader/独立 guest bootstrap；codec guest smoke verify 仍绑定 host ir0。

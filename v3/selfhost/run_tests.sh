@@ -26,7 +26,7 @@ else
     done
   fi
 fi
-TIMEOUT="${TIMEOUT:-180}"
+TIMEOUT="${TIMEOUT:-300}"
 
 if [ ! -x "$LUAJIT" ]; then
   echo "missing luajit binary: $LUAJIT (build with make -j2 first)" >&2
@@ -72,6 +72,8 @@ for f in "$BASE"/tests/*.lua; do
       printf '%s\n' "$f" >> "$HOST_TESTS"
       ;;
     *)
+      # Guest differential corpus includes 16_v3_syntax, 18_phi_semantics,
+      # and 19_stack_tco (TCO + host reentry budget).
       printf '%s\n' "$f" >> "$GUEST_FILES"
       GUEST_COUNT=$((GUEST_COUNT + 1))
       ;;

@@ -14,6 +14,7 @@ local names = {
   "CALL0", "CALL1", "CALLM", "CLOSURE",
   "JMP", "BR", "RETURN",
   "IDIV", "BAND", "BOR", "BXOR", "SHL", "SHR", "SAR", "BNOT", "VARGT",
+  "TAILCALL",
 }
 
 local O = {}

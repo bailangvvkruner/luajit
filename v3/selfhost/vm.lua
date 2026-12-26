@@ -18,14 +18,17 @@
 --    out-of-band map so layered self-hosting never collides with host metas.
 --  * Captured locals are heap cells ({v=...}); closures capture cell objects.
 --  * Calls between VM closures use an explicit frame stack (no host recursion
---    for guest->guest calls); pcall re-enters run_closure safely on the host
---    stack (bootstrap floor).
+--    for guest->guest calls); proper TAILCALL terminators reuse the current
+--    frame without growing max_frames. Host re-entry (pcall/xpcall, metamethod
+--    dispatch, host callbacks) increments a VM-level host_depth counter guarded
+--    by max_reentry and restores it across errors via pcall+rethrow. Runtime
+--    errors unwind guest frames; pcall catches them outside run_closure.
 --
 -- Load-time bootstrap primitives (resolved from the enclosing runtime's
 -- globals, so the same source runs on host LuaJIT and inside another copy of
 -- this VM):
 --   type, tostring, tonumber, error, select, unpack, setmetatable,
---   rawget, rawset, next
+--   rawget, rawset, next, pcall, string.sub
 
 local type = type
 local tostring = tostring
@@ -36,6 +39,8 @@ local unpack = unpack
 local setmetatable = setmetatable
 local rawget = rawget
 local rawset = rawset
+local pcall = pcall
+local string_sub = string.sub
 local math_floor = math.floor
 local math_frexp = math.frexp
 
@@ -47,13 +52,50 @@ end
 
 local EMPTY_TUPLE = { n = 0 }
 
+local function is_internal_chunk(c)
+  if type(c) ~= "string" then return false end
+  local n = #c
+  if n >= 6 and string_sub(c, n - 5, n) == "vm.lua" and
+     (n == 6 or string_sub(c, n - 6, n - 6) == "/") then
+    return true
+  end
+  if n >= 7 and string_sub(c, n - 6, n) == "lib.lua" and
+     (n == 7 or string_sub(c, n - 7, n - 7) == "/") then
+    return true
+  end
+  return false
+end
+
 local function rt_error(self, msg)
   local line = self and self.cur_line or 0
   local chunk = self and self.cur_chunkname
-  if chunk ~= nil and line ~= nil and line > 0 then
+  if chunk ~= nil and line ~= nil and line > 0 and
+     not is_internal_chunk(chunk) then
     error(tostring(chunk) .. ":" .. tostring(line) .. ": " .. msg, 0)
   end
   error(msg, 0)
+end
+
+local function host_call_packed(fn, args)
+  return pack(fn(unpack(args, 1, args.n or 0)))
+end
+
+-- Protected guest->host call boundary: count host re-entry depth and restore
+-- it even when the host function raises. Lua 5.1 has no finally, so the raw
+-- call is wrapped in pcall and any error object is rethrown unchanged.
+local function call_host_function(self, fn, args)
+  local depth = (self.host_depth or 0) + 1
+  local limit = self.max_reentry or 256
+  if depth > limit then
+    rt_error(self, "stack overflow")
+  end
+  self.host_depth = depth
+  local ok, res = pcall(host_call_packed, fn, args)
+  self.host_depth = depth - 1
+  if not ok then
+    error(res, 0)
+  end
+  return res
 end
 
 local function build_plans(proto)
@@ -599,6 +641,27 @@ local function build_args_table(caller_vals, fixed, multi_id, prepend)
   return a
 end
 
+local function deliver_return(self, frame, frames, nframes, res, stats)
+  if stats ~= nil then stats.returns = stats.returns + 1 end
+  local parent = frame.ret_frame
+  if parent == nil then
+    self.cur_chunkname = nil
+    self.cur_line = 0
+    return nil, nil, res
+  end
+  local mode = frame.ret_mode
+  local rd = frame.ret_dst
+  frames[nframes] = nil
+  nframes = nframes - 1
+  frame = parent
+  if mode == 1 then
+    frame.vals[rd] = res[1]
+  elseif mode == 2 then
+    frame.vals[rd] = res
+  end
+  return frame, nframes, nil
+end
+
 local function run_closure(self, fn, clos, args)
 if type(clos) ~= "table" or type(clos.proto) ~= "table" then
   error("invalid closure or proto in run_closure", 0)
@@ -859,7 +922,7 @@ while true do
         else
           if stats ~= nil then stats.host_calls = stats.host_calls + 1 end
           local a = build_args_table(vals, fixed, mid, nil)
-          local res = pack(callee(unpack(a, 1, a.n)))
+          local res = call_host_function(self, callee, a)
           write_result(frame, dst, mode, res)
         end
       else
@@ -884,7 +947,7 @@ while true do
           enter_block(child, 1, 0, stats)
         else
           if stats ~= nil then stats.host_calls = stats.host_calls + 1 end
-          local res = pack(fn2(unpack(na, 1, na.n)))
+          local res = call_host_function(self, fn2, na)
           write_result(frame, dst, mode, res)
         end
       end
@@ -945,22 +1008,60 @@ while true do
       if mt ~= nil then
         for i = 1, nm do res[n + i] = mt[i] end
       end
-      if stats ~= nil then stats.returns = stats.returns + 1 end
-      local parent = frame.ret_frame
-      if parent == nil then
-        self.cur_chunkname = nil
-        self.cur_line = 0
-        return res
+      local newframe, newn, out =
+        deliver_return(self, frame, frames, nframes, res, stats)
+      if out ~= nil then return out end
+      frame, nframes = newframe, newn
+    elseif top == O.TAILCALL then
+      if stats ~= nil then
+        stats.calls = stats.calls + 1
+        stats.tail_calls = (stats.tail_calls or 0) + 1
       end
-      local mode = frame.ret_mode
-      local rd = frame.ret_dst
-      frames[nframes] = nil
-      nframes = nframes - 1
-      frame = parent
-      if mode == 1 then
-        frame.vals[rd] = res[1]
-      elseif mode == 2 then
-        frame.vals[rd] = res
+      local callee = vals[term.callee]
+      local fixed = term.args
+      local mid = term.multi
+      local guestclos, guestargs, hostfn, hostargs
+      if type(callee) == "function" then
+        local clos2 = closures[callee]
+        if clos2 ~= nil then
+          guestclos = clos2
+        else
+          hostfn = callee
+          hostargs = build_args_table(vals, fixed, mid, nil)
+        end
+      else
+        local a = build_args_table(vals, fixed, mid, nil)
+        local fn2, na = resolve_callable(self, callee, a)
+        local clos2 = closures[fn2]
+        if clos2 ~= nil then
+          guestclos = clos2
+          guestargs = na
+        else
+          hostfn = fn2
+          hostargs = na
+        end
+      end
+      if guestclos ~= nil then
+        local child
+        if guestargs ~= nil then
+          child = make_frame_args(self, guestclos, guestargs)
+        else
+          child = make_frame_call(self, guestclos, vals, fixed, mid)
+        end
+        child.ret_frame = frame.ret_frame
+        child.ret_mode = frame.ret_mode
+        child.ret_dst = frame.ret_dst
+        frames[nframes] = child
+        frame = child
+        if stats ~= nil then stats.vm_calls = stats.vm_calls + 1 end
+        enter_block(child, 1, 0, stats)
+      else
+        if stats ~= nil then stats.host_calls = stats.host_calls + 1 end
+        local res = call_host_function(self, hostfn, hostargs)
+        local newframe, newn, out =
+          deliver_return(self, frame, frames, nframes, res, stats)
+        if out ~= nil then return out end
+        frame, nframes = newframe, newn
       end
     else
       rt_error(self, "unknown terminator opcode: " .. tostring(top))
@@ -999,7 +1100,7 @@ function V:settable(t, k, v)
   settable_depth(self, t, k, v, 0)
 end
 
-function V:call(fn, args)
+local function invoke_call(self, fn, args)
   if args == nil then args = { n = 0 } end
   if type(fn) == "function" then
     local clos = self.closures[fn]
@@ -1013,6 +1114,22 @@ function V:call(fn, args)
     return run_closure(self, f, clos, na)
   end
   return pack(f(unpack(na, 1, na.n or 0)))
+end
+
+function V:call(fn, args)
+  if args == nil then args = { n = 0 } end
+  local depth = (self.host_depth or 0) + 1
+  local limit = self.max_reentry or 256
+  if depth > limit then
+    rt_error(self, "stack overflow")
+  end
+  self.host_depth = depth
+  local ok, res = pcall(invoke_call, self, fn, args)
+  self.host_depth = depth - 1
+  if not ok then
+    error(res, 0)
+  end
+  return res
 end
 
 function V:call_proto(proto, args)
@@ -1039,6 +1156,8 @@ function M.new(lib, opcodes)
     string_lib = nil,
     stats = nil,
     max_frames = 10000,
+    max_reentry = 256,
+    host_depth = 0,
     cur_chunkname = nil,
     cur_line = 0,
   }

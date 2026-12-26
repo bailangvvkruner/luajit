@@ -40,6 +40,7 @@ local OPCODE_NAMES = {
   "CALL0", "CALL1", "CALLM", "CLOSURE",
   "JMP", "BR", "RETURN",
   "IDIV", "BAND", "BOR", "BXOR", "SHL", "SHR", "SAR", "BNOT", "VARGT",
+  "TAILCALL",
 }
 
 local function is_int(v)
@@ -440,6 +441,9 @@ local function verify_one(proto, O, depth, budget, seen)
     elseif top == O.RETURN then
       if type(t.vals) ~= "table" then fail("bad RETURN vals") end
       if #t.vals > LIMITS.call_args then fail("too many RETURN vals") end
+    elseif top == O.TAILCALL then
+      if type(t.args) ~= "table" then fail("bad TAILCALL args") end
+      if #t.args > LIMITS.call_args then fail("too many TAILCALL args") end
     else
       fail("bad terminator opcode " .. tostring(top) .. " in block " .. bi)
     end
@@ -564,7 +568,8 @@ local function verify_one(proto, O, depth, budget, seen)
       if type(ins) ~= "table" then fail("instruction is not a table in block " .. bi) end
       check_line(ins.line, "instruction line", bi)
       local op = ins[1]
-      if not is_int(op) or known[op] == nil then
+      if not is_int(op) or known[op] == nil or
+         op == O.JMP or op == O.BR or op == O.RETURN or op == O.TAILCALL then
         fail("unknown instruction opcode " .. tostring(op) .. " in b" .. bi)
       end
       if not no_dst[op] and ins[2] == nil then
@@ -779,6 +784,10 @@ local function verify_one(proto, O, depth, budget, seen)
       check_use(t.cond, bi, -1)
     elseif top == O.RETURN then
       for vi = 1, #t.vals do check_use(t.vals[vi], bi, -1) end
+      if t.multi ~= nil then check_use(t.multi, bi, -1) end
+    elseif top == O.TAILCALL then
+      check_use(t.callee, bi, -1)
+      check_args(t.args, bi, -1, "TAILCALL")
       if t.multi ~= nil then check_use(t.multi, bi, -1) end
     end
   end
@@ -1014,6 +1023,12 @@ local function dump_one(proto, O, names, indent, out, depth)
       for vi = 1, #t.vals do parts[#parts + 1] = v(t.vals[vi]) end
       if t.multi ~= nil then parts[#parts + 1] = v(t.multi) .. "..." end
       add("    @" .. line_token(t.line) .. " return " .. table.concat(parts, ", "))
+    elseif top == O.TAILCALL then
+      local parts = {}
+      for ai = 1, #t.args do parts[#parts + 1] = v(t.args[ai]) end
+      if t.multi ~= nil then parts[#parts + 1] = v(t.multi) .. "..." end
+      add("    @" .. line_token(t.line) .. " tailcall " .. v(t.callee) ..
+          "(" .. table.concat(parts, ", ") .. ")")
     end
   end
   for i = 1, #proto.protos do
