@@ -76,5 +76,60 @@ LUA_API const char *luaJIT_profile_dumpstack(lua_State *L, const char *fmt,
 /* Enforce (dynamic) linker error for version mismatches. Call from main. */
 LUA_API void LUAJIT_VERSION_SYM(void);
 
+/* Public VM introspection C API. */
+#include <stdint.h>
+
+#define LUAJIT_VMSTATS_ABI		1
+#define LUAJIT_VMSTATS_BUILD_JIT	0x00000001u
+#define LUAJIT_VMSTATS_BUILD_FFI	0x00000002u
+#define LUAJIT_VMSTATS_BUILD_PROFILE	0x00000004u
+#define LUAJIT_VMSTATS_BUILD_GC64	0x00000008u
+#define LUAJIT_VMSTATS_BUILD_DUALNUM	0x00000010u
+#define LUAJIT_VMSTATS_BUILD_FPU	0x00000020u
+#define LUAJIT_VMSTATS_BUILD_BUFFER	0x00000040u
+
+typedef struct luaJIT_vmstats {
+  uint32_t size;		/* in: sizeof(luaJIT_vmstats), out: filled size */
+  uint32_t abi;			/* LUAJIT_VMSTATS_ABI */
+  uint32_t version_num;		/* LUAJIT_VERSION_NUM */
+  uint32_t build_flags;		/* LUAJIT_VMSTATS_BUILD_* */
+  const char *version;		/* static version string */
+  const char *arch;		/* static architecture name */
+  const char *os;		/* static OS name */
+  uint32_t gc_state;		/* GCSpause..GCSfinalize */
+  uint32_t gc_pause;		/* GC pause percentage */
+  uint32_t gc_stepmul;		/* GC step multiplier percentage */
+  uint64_t gc_total;		/* bytes allocated */
+  uint64_t gc_threshold;		/* bytes */
+  uint64_t gc_estimate;		/* bytes */
+  uint64_t gc_debt;		/* bytes */
+  uint64_t gc_objects;		/* objects in GC root list */
+  uint32_t stack_frames;		/* total call frames */
+  uint32_t stack_lua_frames;	/* Lua frames */
+  uint32_t stack_c_frames;	/* C/continuation frames */
+  uint32_t stack_depth;		/* used stack slots */
+  uint32_t stack_size;		/* allocated stack slots */
+  uint32_t thread_status;	/* 0 running, 1 suspended, 2 normal, 3 dead */
+  uint32_t jit_compiled;		/* JIT compiled in? */
+  uint32_t jit_on;		/* JIT engine enabled? */
+  uint32_t jit_state;		/* trace compiler state id */
+  uint32_t jit_current_trace;	/* current compiling trace number */
+  uint32_t jit_parent_trace;	/* parent side trace number */
+  uint64_t jit_trace_count;	/* live traces */
+  uint64_t jit_ir_instructions;	/* live IR instructions */
+  uint64_t jit_mcode_bytes;	/* live machine code bytes */
+  uint64_t jit_mcode_alloc;	/* allocated mcode areas */
+  uint64_t jit_abort_count;	/* trace aborts */
+  uint64_t jit_blacklist_count;	/* blacklisted PCs */
+  uint32_t jit_penalty_active;	/* active penalty slots */
+  int32_t current_line;		/* nearest Lua frame line or -1 */
+  char current_source[LUA_IDSIZE];	/* chunk source */
+  char current_short_src[LUA_IDSIZE];	/* shortened source */
+  char current_what[16];	/* "Lua", "main", "C", ... */
+  lua_State *thread;		/* target thread */
+} luaJIT_vmstats;
+
+LUA_API int luaJIT_getvmstats(lua_State *L, luaJIT_vmstats *out);
+
 #error "DO NOT USE luajit_rolling.h -- only include build-generated luajit.h"
 #endif

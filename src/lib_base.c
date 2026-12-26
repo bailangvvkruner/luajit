@@ -30,6 +30,7 @@
 #include "lj_cconv.h"
 #endif
 #include "lj_bc.h"
+#include "lj_introspect.h"
 #include "lj_ff.h"
 #include "lj_dispatch.h"
 #include "lj_char.h"
@@ -45,11 +46,13 @@ LJLIB_ASM(assert)		LJLIB_REC(.)
 {
   lj_lib_checkany(L, 1);
   if (L->top == L->base+1)
-    lj_err_caller(L, LJ_ERR_ASSERT);
+    lj_err_assert(L, err2msg(LJ_ERR_ASSERT));
   else if (tvisstr(L->base+1) || tvisnumber(L->base+1))
-    lj_err_callermsg(L, strdata(lj_lib_checkstr(L, 2)));
-  else
+    lj_err_assert(L, strdata(lj_lib_checkstr(L, 2)));
+  else {
+    lj_assert_dump(L, NULL, lj_typename(L->top-1));
     lj_err_run(L);
+  }
   return FFH_UNREACHABLE;
 }
 

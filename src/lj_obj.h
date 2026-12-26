@@ -638,9 +638,12 @@ typedef struct global_State {
   GCState gc;		/* Garbage collector. */
   GCstr strempty;	/* Empty string. */
   uint8_t stremptyz;	/* Zero terminator of empty string. */
-  uint8_t hookmask;	/* Hook mask. */
+  uint8_t hookmask;	/* Effective hook/dispatch mask. */
+  uint8_t userhookmask;	/* User-visible hook event mask. */
+  uint8_t bpactive;	/* Any breakpoint installed? */
   uint8_t dispatchmode;	/* Dispatch mode. */
   uint8_t vmevmask;	/* VM event mask. */
+  uint32_t bpcount;	/* Number of installed breakpoints. */
   StrInternState str;	/* String interning. */
   volatile int32_t vmstate;  /* VM state or current JIT code trace number. */
   GCRef mainthref;	/* Link to main thread. */

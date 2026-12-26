@@ -537,6 +537,10 @@ typedef struct jit_State {
 
   TValue errinfo;	/* Additional info element for trace errors. */
 
+  uint64_t abortcount;	/* Number of aborted trace compilations. */
+  uint64_t blacklistcount;	/* Number of blacklisted bytecode PCs. */
+  uint32_t diag_suspend;	/* Temporarily suspend tracing (diagnostic hook). */
+
 #if LJ_HASPROFILE
   GCproto *prev_pt;	/* Previous prototype. */
   BCLine prev_line;	/* Previous line. */
