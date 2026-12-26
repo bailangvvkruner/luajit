@@ -257,9 +257,10 @@ local function reject_call(a) return math.abs(a) end
 local function reject_table(a) local t = {1, 2}; return a + #t end
 local function reject_string(a) local s = "xy"; return a + #s end
 local function reject_global(a) return a + XI_TEST_GLOBAL end
-local function reject_upval(a) return a + up end
+local function reject_upval(a) up = a; return a + up end
 local function reject_vararg(...) return 1 end
-local function reject_multi(a, b) return a + b, a - b end
+local function pair(a, b) return a + b, a - b end
+local function reject_multi(a, b) local x, y = pair(a, b); return x, y end
 local reject_for = function(n) local s = 0; for i = 1, n do s = s + i end; return s end
 local function reject_upclosure(a)
   local function inner(x) return x + 1 end
@@ -270,16 +271,16 @@ expect_reject(reject_call, "call")
 expect_reject(reject_table, "table")
 expect_reject(reject_string, "string")
 expect_reject(reject_global, "global")
-expect_reject(reject_upval, "upvalue")
+expect_reject(reject_upval, "upvalue write")
 expect_reject(reject_vararg, "vararg")
-expect_reject(reject_multi, "multiple returns")
+expect_reject(reject_multi, "multiple call results")
 expect_reject(reject_for, "for loop")
 expect_reject(reject_upclosure, "child/closure")
 eq(reject_call(-2), 2)
 eq(reject_table(4), 6)
 eq(reject_string(3), 5)
 eq(reject_global(1), 8)
-eq(reject_upval(1), 4)
+eq(reject_upval(1), 2)
 eq(reject_vararg(9, 8, 7), 1)
 local ma, mb = reject_multi(5, 2); eq(ma, 7); eq(mb, 3)
 eq(reject_for(4), 10)

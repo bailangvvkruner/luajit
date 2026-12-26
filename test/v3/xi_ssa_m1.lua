@@ -228,9 +228,17 @@ do
     eq(r2.x, "pad", "returned table string slot")
     if type(kv[2]) == "table" then eq(r2[kv[1]], kv[2]) end
   end
-  -- twoval has multiple returns: M1 rejects multi-return functions.
-  local w2, e2 = xi.compile(twoval)
-  eq(w2, nil); eq(type(e2), "string")
+  -- twoval has fixed multiple returns: accepted since M2 (single-result
+  -- callers truncate, Lua callers receive both values).
+  local w2 = compiled(twoval)
+  for i = 1, 3 do
+    local a = i * 2
+    local b = "b" .. i
+    local o1, o2 = twoval(a, b)
+    local x1, x2 = w2(a, b)
+    eq(x1, o1); eq(x2, o2)
+  end
+  eq(select("#", w2(1, 2)), 2)
   -- local table with non-number arithmetic result falls back mid-run.
   local function tbl_arith(a, k)
     local t = {}
@@ -461,7 +469,7 @@ local function bad_set_param(t, v) t.x = v; return v end
 local function bad_set_nested(t, v) local x = t; x.y = v; return v end
 local function bad_call(a) return math.abs(a) end
 local function bad_global(a) return a + XI_M1_GLOBAL end
-local function bad_upval(a) return a + upval end
+local function bad_upval(a) upval = a; return a + upval end
 local function bad_method(t) return t:m() end
 local function bad_len(t) return #t end
 local function bad_concat(a, b) return a .. b end
@@ -470,7 +478,7 @@ expect_reject(bad_set_param, "set to input table")
 expect_reject(bad_set_nested, "set through MOV input table")
 expect_reject(bad_call, "call")
 expect_reject(bad_global, "global")
-expect_reject(bad_upval, "upvalue")
+expect_reject(bad_upval, "upvalue write")
 expect_reject(bad_method, "method call")
 expect_reject(bad_len, "length")
 expect_reject(bad_concat, "concat")
