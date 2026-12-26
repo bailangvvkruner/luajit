@@ -3609,13 +3609,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  ins_next
     break;
   case BC_KCDATA:
-    |.if FFI
-    |  ins_AND	// RA = dst, RD = cdata const (~)
+    |  ins_AND	// RA = dst, RD = GC const (~)
     |  mov RD, [KBASE+RD*8]
-    |  settp RD, LJ_TCDATA
+    |  movzx ITYPE, byte [RD+9]	// Get GC type tag from gct byte.
+    |  not ITYPE
+    |  shl ITYPE, 47
+    |  or RD, ITYPE
     |  mov [BASE+RA*8], RD
     |  ins_next
-    |.endif
     break;
   case BC_KSHORT:
     |  ins_AD	// RA = dst, RD = signed int16 literal

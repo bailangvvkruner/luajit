@@ -89,6 +89,8 @@ static void print_usage(void)
   "  -i        Enter interactive mode after executing " LUA_QL("script") ".\n"
   "  -v        Show version information.\n"
   "  -E        Ignore environment variables.\n"
+  "  --global-plus  Enable load-time global/module binding and linter.\n"
+  "  --global-plus-strict  Also reject unknown global reads at load time.\n"
   "  --        Stop handling options.\n"
   "  -         Execute stdin and stop handling options.\n", stderr);
   fflush(stderr);
@@ -413,6 +415,8 @@ static int dobytecode(lua_State *L, char **argv)
 #define FLAGS_EXEC		4
 #define FLAGS_OPTION		8
 #define FLAGS_NOENV		16
+#define FLAGS_GLOBAL_PLUS	32
+#define FLAGS_GLOBAL_STRICT	64
 
 static int collectargs(char **argv, int *flags)
 {
@@ -420,6 +424,18 @@ static int collectargs(char **argv, int *flags)
   for (i = 1; argv[i] != NULL; i++) {
     if (argv[i][0] != '-')  /* Not an option? */
       return i;
+    if (strcmp(argv[i], "--global-plus") == 0 ||
+	strcmp(argv[i], "--global-plus=on") == 0 ||
+	strcmp(argv[i], "--global-plus=1") == 0) {
+      *flags |= FLAGS_GLOBAL_PLUS;
+      continue;
+    }
+    if (strcmp(argv[i], "--global-plus-strict") == 0 ||
+	strcmp(argv[i], "--global-plus=strict") == 0 ||
+	strcmp(argv[i], "--global-plus=2") == 0) {
+      *flags |= FLAGS_GLOBAL_PLUS | FLAGS_GLOBAL_STRICT;
+      continue;
+    }
     switch (argv[i][1]) {  /* Check option. */
     case '-':
       notail(argv[i]);
@@ -502,6 +518,21 @@ static int runargs(lua_State *L, char **argv, int argn)
   return LUA_OK;
 }
 
+static int globalplus_env(void)
+{
+#if LJ_TARGET_CONSOLE
+  return 0;
+#else
+  const char *s = getenv("LUAJIT_GLOBAL_PLUS");
+  if (s == NULL || *s == '\0' || strcmp(s, "0") == 0 ||
+      strcmp(s, "off") == 0 || strcmp(s, "no") == 0)
+    return 0;
+  if (strcmp(s, "strict") == 0 || strcmp(s, "2") == 0)
+    return LUAJIT_GLOBAL_PLUS_STRICT;
+  return LUAJIT_GLOBAL_PLUS_ON;
+#endif
+}
+
 static int handle_luainit(lua_State *L)
 {
 #if LJ_TARGET_CONSOLE
@@ -542,6 +573,13 @@ static int pmain(lua_State *L)
   if ((flags & FLAGS_NOENV)) {
     lua_pushboolean(L, 1);
     lua_setfield(L, LUA_REGISTRYINDEX, "LUA_NOENV");
+  }
+
+  {
+    int gpmode = (flags & FLAGS_GLOBAL_STRICT) ? LUAJIT_GLOBAL_PLUS_STRICT :
+		 (flags & FLAGS_GLOBAL_PLUS) ? LUAJIT_GLOBAL_PLUS_ON :
+		 (flags & FLAGS_NOENV) ? LUAJIT_GLOBAL_PLUS_OFF : globalplus_env();
+    luaJIT_setglobalplus(L, gpmode);
   }
 
   /* Stop collector during library initialization. */

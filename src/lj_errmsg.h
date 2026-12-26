@@ -149,6 +149,10 @@ ERRDEF(XCONSTA,	"attempt to assign to const variable " LUA_QS)
 ERRDEF(XCONSTR,	"attempt to re-declare const variable " LUA_QS)
 ERRDEF(XLINEDIR,	"malformed line number directive")
 
+/* Global+ linter errors. */
+ERRDEF(GPLUSUNK,	"Global+: unknown global " LUA_QS)
+ERRDEF(GPLUSMISS,	"Global+: missing field " LUA_QS)
+
 /* Bytecode reader errors. */
 ERRDEF(BCFMT,	"cannot load incompatible bytecode")
 ERRDEF(BCBAD,	"cannot load malformed bytecode")

@@ -195,6 +195,40 @@ static void bcwrite_ktab(BCWriteCtx *ctx, char *p, const GCtab *t)
   }
 }
 
+/* Check whether all KCDATA constants are safely serializable. */
+static int bcwrite_checksafe_proto(GCproto *pt)
+{
+  MSize i, n = pt->sizebc, nkgc = pt->sizekgc;
+  BCIns *bc = proto_bc(pt);
+  for (i = 0; i < n; i++) {
+    if (bc_op(bc[i]) == BC_KCDATA) {
+      BCReg rc = bc_d(bc[i]);
+      GCobj *o = proto_kgc(pt, ~(ptrdiff_t)rc);
+      if (o->gch.gct == ~LJ_TSTR) {
+        /* Serializable string. */
+#if LJ_HASFFI
+      } else if (o->gch.gct == ~LJ_TCDATA) {
+        CTypeID id = gco2cd(o)->ctypeid;
+        if (id != CTID_INT64 && id != CTID_UINT64 &&
+            id != CTID_COMPLEX_DOUBLE)
+          return 0;
+#endif
+      } else {
+        return 0;
+      }
+    }
+  }
+  if (pt->flags & PROTO_CHILD) {
+    for (i = 0; i < nkgc; i++) {
+      GCobj *o = proto_kgc(pt, ~(ptrdiff_t)i);
+      if (o->gch.gct == ~LJ_TPROTO &&
+          !bcwrite_checksafe_proto(gco2pt(o)))
+        return 0;
+    }
+  }
+  return 1;
+}
+
 /* Write GC constants of a prototype. */
 static void bcwrite_kgc(BCWriteCtx *ctx, GCproto *pt)
 {
@@ -444,6 +478,8 @@ int lj_bcwrite(lua_State *L, GCproto *pt, lua_Writer writer, void *data,
 #ifdef LUA_USE_ASSERT
   ctx.g = G(L);
 #endif
+  if (!bcwrite_checksafe_proto(pt))
+    return 1;
   lj_buf_init(L, &ctx.sb);
   status = lj_vm_cpcall(L, NULL, &ctx, cpwriter);
   if (status == 0) status = ctx.status;

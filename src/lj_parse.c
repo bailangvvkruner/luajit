@@ -28,6 +28,9 @@
 #include "lj_vm.h"
 #include "lj_vmevent.h"
 
+#include <stdio.h>
+#include <stdarg.h>
+
 /* -- Parser structures and definitions ----------------------------------- */
 
 /* Expression kinds. */
@@ -40,6 +43,7 @@ typedef enum {
   VKNUM,	/* nval = number value */
   VKLAST = VKNUM,
   VKCDATA,	/* nval = cdata value, not treated as a constant expression */
+  VKGC,		/* nval = tagged GC value, bound by Global+ */
   /* Non-constant expressions follow: */
   VLOCAL,	/* info = local register, aux = vstack index */
   VUPVAL,	/* info = upvalue index, aux = vstack index */
@@ -50,7 +54,8 @@ typedef enum {
   VNONRELOC,	/* info = result register */
   VCALL,	/* info = instruction PC, aux = base */
   VCALLNAV,	/* info = instruction PC, aux = base */
-  VVOID
+  VVOID,
+  VGPBIND	/* info = index into Global+ bindings */
 } ExpKind;
 
 /* Expression descriptor. */
@@ -60,12 +65,13 @@ typedef struct ExpDesc {
       uint32_t info;	/* Primary info. */
       uint32_t aux;	/* Secondary info. */
     } s;
-    TValue nval;	/* Number value. */
+    TValue nval;	/* Number/GC value. */
     GCstr *sval;	/* String value. */
   } u;
   ExpKind k;
   BCPos t;		/* True condition jump list. */
   BCPos f;		/* False condition jump list. */
+  struct GPPath *gp;	/* Global+ path metadata (parser only). */
 } ExpDesc;
 
 /* Macros for expressions. */
@@ -85,6 +91,7 @@ typedef struct ExpDesc {
 #define EXPR_F_NOCOLON		0x02	/* Disallow colon for method call.*/
 #define EXPR_F_NONAV		0x04	/* Disallow safe navigation. */
 #define EXPR_F_RET1		0x08	/* Return a single expr. */
+#define EXPR_F_LHS		0x10	/* Parse an assignment target. */
 
 static LJ_AINLINE int32_t expr_bitV(ExpDesc *e)
 {
@@ -98,6 +105,7 @@ static LJ_AINLINE void expr_init(ExpDesc *e, ExpKind k, uint32_t info)
   e->k = k;
   e->u.s.info = info;
   e->f = e->t = NO_JMP;
+  e->gp = NULL;
 }
 
 /* Check number constant for +-0. */
@@ -162,6 +170,97 @@ typedef struct FuncState {
   VarIndex uvmap[LJ_MAX_UPVAL];	/* Map from upvalue to variable idx. */
   VarIndex uvtmp[LJ_MAX_UPVAL];	/* Temporary upvalue map. */
 } FuncState;
+
+/* -- Global+ parser state ------------------------------------------------ */
+
+#define GP_MAXVEC		65536
+
+typedef struct GPPath {
+  struct GPPath *next;
+  GCstr *root_name;	/* Global name or alias local name. */
+  uint32_t alias;	/* Require alias index (0-based). */
+  uint32_t root_vidx;	/* VarInfo index for alias root. */
+  uint32_t root_info;	/* Local slot or upvalue index. */
+  uint16_t nkeys;
+  uint8_t root_kind;	/* VGLOBAL, VLOCAL or VUPVAL. */
+  uint8_t pad;
+  MSize capkeys;
+  GCstr **keys;
+  BCLine line;
+} GPPath;
+
+typedef struct GPAlias {
+  GCstr *name;		/* Local variable name. */
+  GCstr *modname;	/* Module name passed to require. */
+  GCtab *modtable;	/* Load-time module table. */
+  VarIndex vidx;	/* VarInfo index of local alias. */
+  BCLine line;
+} GPAlias;
+
+typedef struct GPBind {
+  uint32_t alias_id;	/* Alias index (0-based). */
+  uint32_t root_vidx;	/* VarInfo index for alias root. */
+  uint32_t root_info;	/* Local slot or upvalue index. */
+  uint32_t segofs;	/* Offset into segment pool. */
+  uint32_t nsegs;	/* Root name + path keys. */
+  BCLine line;
+  uint8_t root_kind;	/* VLOCAL or VUPVAL. */
+  uint8_t layout;		/* 0 = none, 1 = single, 2 = jump+fallback. */
+  TValue value;		/* Load-time bound value. */
+  GCproto *pt;		/* Target prototype (set at fs_finish). */
+  FuncState *fs;		/* Owning FuncState during parse. */
+  BCPos pc;		/* Patch position. */
+  BCReg reg;		/* Destination register. */
+  BCIns valid_ins;	/* Patched constant load instruction. */
+  BCIns fallback_ins;	/* Fallback instruction for layout 1. */
+} GPBind;
+
+typedef struct GPDiag {
+  uint32_t segofs;
+  uint16_t nsegs;
+  uint8_t kind;		/* 1 = missing field, 2 = unknown global. */
+  uint8_t is_alias;
+  uint32_t alias_id;
+  BCLine line;
+} GPDiag;
+
+typedef struct GPAssignedPath {
+  uint32_t segofs;
+  uint16_t nsegs;
+  uint8_t is_alias;
+  uint8_t pad;
+  uint32_t alias_id;
+} GPAssignedPath;
+
+typedef struct GPCapture {
+  uint8_t active;
+  uint8_t stage;		/* 0 off, 1 start, 2 require, 3/6 args, 4 fail, 5 ok. */
+  VarIndex vidx;
+  BCLine line;
+  GCstr *modname;
+} GPCapture;
+
+typedef struct GPState {
+  lua_State *L;
+  GCtab *roots;		/* Anchored GC values during parse. */
+  GCtab *assigned;	/* Statically assigned global names. */
+  uint32_t nroots;
+  GCstr *str_require;
+  GCstr *str_loaded;
+  GPAlias *aliases;
+  MSize nalias, sizealias;
+  GPBind *binds;
+  MSize nbind, sizebind;
+  GPDiag *diags;
+  MSize ndiag, sizediag;
+  GPAssignedPath *assigns;
+  MSize nassign, sizeassign;
+  GCstr **segs;
+  MSize nsegs, sizesegs;
+  GPPath *paths;
+  GPCapture cap;
+} GPState;
+
 
 /* Binary and unary operators. ORDER OPR */
 typedef enum BinOpr {
@@ -463,6 +562,12 @@ static BCPos bcemit_INS(FuncState *fs, BCIns ins)
 
 #define bcptr(fs, e)			(&(fs)->bcbase[(e)->u.s.info].ins)
 
+/* Global+ parser hooks (implemented below). */
+struct GPPath;
+static void gp_bind_discharge(FuncState *fs, ExpDesc *e);
+static void gp_path_finalize_read(LexState *ls, ExpDesc *e);
+static void gp_finish_fs(LexState *ls, FuncState *fs, GCproto *pt);
+
 /* -- Bytecode emitter for expressions ------------------------------------ */
 
 /* Discharge non-constant expression to any register. */
@@ -490,6 +595,9 @@ static void expr_discharge(FuncState *fs, ExpDesc *e)
     return;
   } else if (e->k == VLOCAL) {
     e->k = VNONRELOC;
+    return;
+  } else if (e->k == VGPBIND) {
+    gp_bind_discharge(fs, e);
     return;
   } else {
     return;
@@ -561,6 +669,11 @@ static void expr_toreg_nobranch(FuncState *fs, ExpDesc *e, BCReg reg)
     ins = BCINS_AD(BC_KCDATA, reg,
 		   const_gc(fs, obj2gco(cdataV(&e->u.nval)), LJ_TCDATA));
 #endif
+  } else if (e->k == VKGC) {
+    TValue *tv = &e->u.nval;
+    fs->flags |= PROTO_FFI;
+    ins = BCINS_AD(BC_KCDATA, reg,
+		   const_gc(fs, gcV(tv), (uint32_t)itype(tv)));
   } else if (e->k == VRELOCABLE) {
     setbc_a(bcptr(fs, e), reg);
     goto noins;
@@ -1011,7 +1124,7 @@ static void bcemit_unop(FuncState *fs, BCOp op, ExpDesc *e)
     if (e->k == VKNIL || e->k == VKFALSE) {
       e->k = VKTRUE;
       return;
-    } else if (expr_isk(e) || (LJ_HASFFI && e->k == VKCDATA)) {
+    } else if (expr_isk(e) || e->k == VKGC || (LJ_HASFFI && e->k == VKCDATA)) {
       e->k = VKFALSE;
       return;
     } else if (e->k == VJMP) {
@@ -1163,6 +1276,7 @@ static MSize var_new(LexState *ls, BCReg n, GCstr *name)
   /* NOBARRIER: name is anchored in fs->kt and ls->vstack is not a GCobj. */
   setgcref(ls->vstack[vtop].name, obj2gco(name));
   ls->vstack[vtop].info = 0;
+  ls->vstack[vtop].gpalias = 0;
   /* The other VarInfo fields are filled in by var_add and var_remove. */
   fs->varmap[fs->nactvar+n] = (uint16_t)vtop;
   ls->vtop = vtop+1;
@@ -1297,6 +1411,7 @@ static MSize gola_new(LexState *ls, GCstr *name, uint8_t info, BCPos pc)
   ls->vstack[vtop].startpc = pc;
   ls->vstack[vtop].slot = (uint8_t)fs->nactvar;
   ls->vstack[vtop].info = info;
+  ls->vstack[vtop].gpalias = 0;
   ls->vtop = vtop+1;
   return vtop;
 }
@@ -1741,6 +1856,8 @@ static GCproto *fs_finish(LexState *ls)
   fs_fixup_line(fs, pt, (void *)((char *)pt + ofsli), numline);
   fs_fixup_var(ls, pt, (uint8_t *)((char *)pt + ofsdbg), ofsvar);
 
+  gp_finish_fs(ls, fs, pt);
+
   lj_vmevent_send(G(L), BC,
     setprotoV(V, V->top++, pt);
   );
@@ -1819,6 +1936,995 @@ static void expr_index(FuncState *fs, ExpDesc *t, ExpDesc *e)
     }
   }
   t->u.s.aux = expr_toanyreg(fs, e);  /* 0..255: register */
+}
+
+/* -- Global+ implementation ---------------------------------------------- */
+
+static int gp_str_eq(GCstr *s, const char *str, size_t len)
+{
+  return s->len == len && memcmp(strdata(s), str, len) == 0;
+}
+
+static LJ_AINLINE int gp_is_require_tok(LexState *ls)
+{
+  return ls->tok == TK_name && gp_str_eq(strV(&ls->tokval), "require", 7);
+}
+
+static int gp_is_std_global(GCstr *s)
+{
+  static const char *const std[] = {
+    "_G", "_VERSION", "arg", "gcinfo", "assert", "collectgarbage",
+    "dofile", "error", "getfenv", "getmetatable", "ipairs", "load",
+    "loadfile", "loadstring", "module", "next", "newproxy", "pairs",
+    "pcall", "print", "rawequal", "rawget", "rawset", "require",
+    "select", "setfenv", "setmetatable", "tonumber", "tostring", "type",
+    "unpack", "xpcall", "coroutine", "debug", "io", "math", "os",
+    "package", "string", "table", "bit", "jit", "ffi"
+  };
+  MSize i;
+  for (i = 0; i < sizeof(std)/sizeof(std[0]); i++) {
+    const char *p = std[i];
+    if (gp_str_eq(s, p, strlen(p)))
+      return 1;
+  }
+  return 0;
+}
+
+static int gp_tv_isgc(cTValue *tv)
+{
+  return tvisstr(tv) || tvistab(tv) || tvisfunc(tv) || tviscdata(tv) ||
+         tvisudata(tv) || tvisthread(tv) || tvisproto(tv);
+}
+
+/* Anchor a GC TValue in the Global+ root table. */
+static uint32_t gp_anchor_tv(GPState *gp, cTValue *tv)
+{
+  TValue *slot;
+  uint32_t idx;
+  if (!gp_tv_isgc(tv)) return 0;
+  idx = ++gp->nroots;
+  slot = lj_tab_setint(gp->L, gp->roots, (int32_t)idx);
+  copyTV(gp->L, slot, tv);
+  lj_gc_anybarriert(gp->L, gp->roots);
+  return idx;
+}
+
+static void gp_anchor_str(GPState *gp, GCstr *s)
+{
+  TValue tv;
+  setstrV(gp->L, &tv, s);
+  gp_anchor_tv(gp, &tv);
+}
+
+static void gp_anchor_tab(GPState *gp, GCtab *t)
+{
+  TValue tv;
+  settabV(gp->L, &tv, t);
+  gp_anchor_tv(gp, &tv);
+}
+
+/* Lazily create Global+ parser state for this load. */
+static GPState *gp_state(LexState *ls)
+{
+  GPState *gp;
+  lua_State *L = ls->L;
+  GCtab *roots, *assigned;
+  FuncState *rfs;
+  TValue key, tv;
+  TValue *slot;
+  if (!ls->global_plus) return NULL;
+  if (ls->gps) return (GPState *)ls->gps;
+  gp = (GPState *)lj_mem_new(L, (GCSize)sizeof(GPState));
+  memset(gp, 0, sizeof(*gp));
+  gp->L = L;
+  ls->gps = gp;
+  roots = lj_tab_new(L, 0, 8);
+  gp->roots = roots;
+  /* Anchor the root table in the outermost constant table on the stack. */
+  rfs = ls->fs;
+  while (rfs->prev) rfs = rfs->prev;
+  settabV(L, &key, roots);
+  slot = lj_tab_set(L, rfs->kt, &key);
+  setboolV(slot, 1);
+  lj_gc_anybarriert(L, rfs->kt);
+  assigned = lj_tab_new(L, 0, 4);
+  gp->assigned = assigned;
+  settabV(L, &tv, assigned);
+  gp_anchor_tv(gp, &tv);
+  gp->str_require = lj_str_newlit(L, "require");
+  gp->str_loaded = lj_str_newlit(L, "_LOADED");
+  gp_anchor_str(gp, gp->str_require);
+  gp_anchor_str(gp, gp->str_loaded);
+  return gp;
+}
+
+static GPPath *gp_new_path(GPState *gp)
+{
+  GPPath *p = (GPPath *)lj_mem_new(gp->L, (GCSize)sizeof(GPPath));
+  memset(p, 0, sizeof(*p));
+  p->next = gp->paths;
+  gp->paths = p;
+  return p;
+}
+
+static void gp_path_attach(LexState *ls, ExpDesc *e)
+{
+  GPState *gp;
+  GPPath *p;
+  if (!ls->global_plus) return;
+  if (e->k == VGLOBAL) {
+    gp = gp_state(ls);
+  } else if (e->k == VLOCAL || e->k == VUPVAL) {
+    VarInfo *vi = &ls->vstack[e->u.s.aux];
+    if (!ls->gps || vi->gpalias == 0) return;
+    gp = (GPState *)ls->gps;
+  } else {
+    return;
+  }
+  if (!gp) return;
+  p = gp_new_path(gp);
+  p->line = ls->lastline;
+  p->root_kind = (uint8_t)e->k;
+  if (e->k == VGLOBAL) {
+    p->root_name = e->u.sval;
+  } else {
+    VarInfo *vi = &ls->vstack[e->u.s.aux];
+    uint32_t aid = (uint32_t)vi->gpalias - 1;
+    if (aid >= gp->nalias) {
+      e->gp = NULL;
+      return;
+    }
+    p->alias = aid;
+    p->root_name = gp->aliases[aid].name;
+    p->root_vidx = e->u.s.aux;
+    p->root_info = e->u.s.info;
+  }
+  e->gp = p;
+}
+
+static void gp_path_add(LexState *ls, GPPath *p, GCstr *key)
+{
+  GPState *gp = (GPState *)ls->gps;
+  if (p->nkeys >= GP_MAXVEC)
+    lj_lex_error(ls, 0, LJ_ERR_XLIMC, GP_MAXVEC);
+  if (p->nkeys >= p->capkeys) {
+    MSize oldcap = p->capkeys;
+    lj_mem_growvec(gp->L, p->keys, p->capkeys, GP_MAXVEC, GCstr *);
+    UNUSED(oldcap);
+  }
+  p->keys[p->nkeys++] = key;
+}
+
+static MSize gp_append_seg(GPState *gp, GCstr *s)
+{
+  MSize ofs;
+  if (gp->nsegs >= GP_MAXVEC)
+    return gp->nsegs - 1;
+  if (gp->nsegs >= gp->sizesegs)
+    lj_mem_growvec(gp->L, gp->segs, gp->sizesegs, GP_MAXVEC, GCstr *);
+  ofs = gp->nsegs;
+  gp->segs[gp->nsegs++] = s;
+  gp_anchor_str(gp, s);
+  return ofs;
+}
+
+static MSize gp_anchor_path(GPState *gp, GCstr *root, GCstr **keys, MSize nkeys)
+{
+  MSize ofs = gp->nsegs, i;
+  (void)gp_append_seg(gp, root);
+  for (i = 0; i < nkeys; i++)
+    (void)gp_append_seg(gp, keys[i]);
+  return ofs;
+}
+
+static void gp_record_diag(GPState *gp, uint8_t kind, uint8_t is_alias,
+                           uint32_t alias_id, BCLine line,
+                           MSize segofs, MSize nsegs)
+{
+  GPDiag *d;
+  if (gp->ndiag >= GP_MAXVEC)
+    return;
+  if (gp->ndiag >= gp->sizediag)
+    lj_mem_growvec(gp->L, gp->diags, gp->sizediag, GP_MAXVEC, GPDiag);
+  d = &gp->diags[gp->ndiag++];
+  d->segofs = (uint32_t)segofs;
+  d->nsegs = (uint16_t)nsegs;
+  d->kind = kind;
+  d->is_alias = is_alias;
+  d->alias_id = alias_id;
+  d->line = line;
+}
+
+static void gp_record_missing(GPState *gp, GPPath *p, MSize missing_key,
+                              uint8_t is_alias, uint32_t alias_id,
+                              GCstr *root, BCLine line)
+{
+  MSize segofs = gp_anchor_path(gp, root, p->keys, missing_key + 1);
+  gp_record_diag(gp, 1, is_alias, alias_id, line, segofs, missing_key + 2);
+}
+
+static void gp_record_unknown(GPState *gp, GCstr *name, BCLine line)
+{
+  MSize segofs;
+  if (!name) return;
+  segofs = gp_anchor_path(gp, name, NULL, 0);
+  gp_record_diag(gp, 2, 0, 0, line, segofs, 1);
+}
+
+static void gp_mark_assigned_global(GPState *gp, GCstr *name)
+{
+  TValue *slot = lj_tab_setstr(gp->L, gp->assigned, name);
+  setboolV(slot, 1);
+  lj_gc_anybarriert(gp->L, gp->assigned);
+}
+
+static int gp_is_assigned_global(GPState *gp, GCstr *name)
+{
+  cTValue *v = lj_tab_getstr(gp->assigned, name);
+  return v != NULL && !tvisnil(v);
+}
+
+static void gp_record_assigned_path(GPState *gp, GPPath *p,
+                                    uint8_t is_alias, uint32_t alias_id,
+                                    GCstr *root)
+{
+  GPAssignedPath *ap;
+  MSize segofs;
+  if (gp->nassign >= GP_MAXVEC)
+    return;
+  segofs = gp_anchor_path(gp, root, p->keys, p->nkeys);
+  if (gp->nassign >= gp->sizeassign)
+    lj_mem_growvec(gp->L, gp->assigns, gp->sizeassign, GP_MAXVEC,
+                   GPAssignedPath);
+  ap = &gp->assigns[gp->nassign++];
+  ap->segofs = (uint32_t)segofs;
+  ap->nsegs = (uint16_t)(p->nkeys + 1);
+  ap->is_alias = is_alias;
+  ap->alias_id = alias_id;
+}
+
+static int gp_tv_bindable(cTValue *tv)
+{
+  return tvisbool(tv) || tvisstr(tv) || tvisnumber(tv) ||
+         tvistab(tv) || tvisfunc(tv) || tviscdata(tv);
+}
+
+static void gp_exp_set_tv(LexState *ls, ExpDesc *e, cTValue *tv)
+{
+  if (tvistrue(tv)) {
+    expr_init(e, VKTRUE, 0);
+  } else if (tvisfalse(tv)) {
+    expr_init(e, VKFALSE, 0);
+  } else if (tvisstr(tv)) {
+    expr_init(e, VKSTR, 0);
+    e->u.sval = strV(tv);
+  } else if (tvisnumber(tv)) {
+    expr_init(e, VKNUM, 0);
+    copyTV(ls->L, &e->u.nval, tv);
+  } else {
+    expr_init(e, VKGC, 0);
+    copyTV(ls->L, &e->u.nval, tv);
+  }
+  e->gp = NULL;
+}
+
+static BCIns gp_make_const_ins(FuncState *fs, cTValue *tv, BCReg reg)
+{
+  if (tvisfalse(tv))
+    return BCINS_AD(BC_KPRI, reg, VKFALSE);
+  if (tvistrue(tv))
+    return BCINS_AD(BC_KPRI, reg, VKTRUE);
+  if (tvisstr(tv)) {
+    ExpDesc e;
+    expr_init(&e, VKSTR, 0);
+    e.u.sval = strV(tv);
+    return BCINS_AD(BC_KSTR, reg, const_str(fs, &e));
+  }
+  if (tvisnumber(tv)) {
+    ExpDesc e;
+    expr_init(&e, VKNUM, 0);
+    copyTV(fs->L, &e.u.nval, tv);
+#if LJ_DUALNUM
+    if (tvisint(&e.u.nval) && checki16(intV(&e.u.nval)))
+      return BCINS_AD(BC_KSHORT, reg, (BCReg)(uint16_t)intV(&e.u.nval));
+#else
+    {
+      int64_t i64;
+      int32_t k;
+      if (lj_num2int_cond(expr_numberV(&e), i64, k,
+                          checki16((int32_t)i64)))
+        return BCINS_AD(BC_KSHORT, reg, (BCReg)(uint16_t)k);
+    }
+#endif
+    return BCINS_AD(BC_KNUM, reg, const_num(fs, &e));
+  }
+  if (tvistab(tv) || tvisfunc(tv) || tviscdata(tv)) {
+    fs->flags |= PROTO_FFI;
+    return BCINS_AD(BC_KCDATA, reg,
+                    const_gc(fs, gcV(tv), (uint32_t)itype(tv)));
+  }
+  return 0;
+}
+
+static GCtab *gp_env(LexState *ls)
+{
+  GCobj *o = gcref(ls->L->env);
+  if (o == NULL || o->gch.gct != ~LJ_TTAB)
+    return NULL;
+  return gco2tab(o);
+}
+
+static GCtab *gp_loaded_table(GPState *gp)
+{
+  lua_State *L = gp->L;
+  TValue *reg = registry(L);
+  cTValue *tv;
+  if (!tvistab(reg)) return NULL;
+  tv = lj_tab_getstr(tabV(reg), gp->str_loaded);
+  return (tv && tvistab(tv)) ? tabV(tv) : NULL;
+}
+
+static int gp_env_is_module(GPState *gp, GCstr *base, cTValue *tv)
+{
+  GCtab *loaded;
+  cTValue *e;
+  if (!tvistab(tv)) return 0;
+  loaded = gp_loaded_table(gp);
+  if (!loaded) return 0;
+  e = lj_tab_getstr(loaded, base);
+  return e && tvistab(e) && tabV(e) == tabV(tv);
+}
+
+/* Emit a dynamic path chain from the root expression. */
+static void gp_emit_path_chain(LexState *ls, ExpDesc *e, GPPath *p)
+{
+  FuncState *fs = ls->fs;
+  MSize i;
+  for (i = 0; i < p->nkeys; i++) {
+    ExpDesc key;
+    expr_init(&key, VKSTR, 0);
+    key.u.sval = p->keys[i];
+    expr_toanyreg(fs, e);
+    expr_index(fs, e, &key);
+  }
+}
+
+/* Emit a runtime fallback chain for a require alias binding. */
+static void gp_emit_fallback_chain(FuncState *fs, GPState *gp, GPBind *b,
+                                   BCReg reg)
+{
+  MSize nkeys = b->nsegs - 1, ki;
+  BCReg s0, s1, s2, src;
+  bcreg_reserve(fs, 3);
+  s0 = reg+1; s1 = reg+2; s2 = reg+3;
+  if (b->root_kind == VLOCAL) {
+    src = (BCReg)b->root_info;
+  } else {
+    bcemit_AD(fs, BC_UGET, s0, (BCReg)b->root_info);
+    src = s0;
+  }
+  for (ki = 0; ki < nkeys; ki++) {
+    ExpDesc key;
+    BCReg kidx, dst;
+    expr_init(&key, VKSTR, 0);
+    key.u.sval = gp->segs[b->segofs + 1 + ki];
+    kidx = const_str(fs, &key);
+    if (ki+1 == nkeys) {
+      dst = reg;
+    } else {
+      dst = (src != s0) ? s0 : s1;
+    }
+    if (kidx <= BCMAX_C) {
+      bcemit_ABC(fs, BC_TGETS, dst, src, kidx);
+    } else {
+      bcemit_AD(fs, BC_KSTR, s2, kidx);
+      bcemit_ABC(fs, BC_TGETV, dst, src, s2);
+    }
+    src = dst;
+  }
+  fs->freereg -= 3;
+}
+
+/* Materialize a deferred require-alias binding into a register. */
+static void gp_bind_discharge(FuncState *fs, ExpDesc *e)
+{
+  LexState *ls = fs->ls;
+  GPState *gp = (GPState *)ls->gps;
+  GPBind *b;
+  VarInfo *rv;
+  BCReg reg;
+  BCIns valid_ins;
+  if (!gp || e->u.s.info >= gp->nbind) {
+    /* Defensive fallback: should never happen. */
+    reg = fs->freereg;
+    bcreg_reserve(fs, 1);
+    e->u.s.info = reg;
+    e->k = VNONRELOC;
+    return;
+  }
+  b = &gp->binds[e->u.s.info];
+  rv = &ls->vstack[b->root_vidx];
+  reg = fs->freereg;
+  bcreg_reserve(fs, 1);
+  if (rv->info & VSTACK_VAR_RW) {
+    gp_emit_fallback_chain(fs, gp, b, reg);
+    e->u.s.info = reg;
+    e->k = VNONRELOC;
+    e->gp = NULL;
+    return;
+  }
+  valid_ins = gp_make_const_ins(fs, &b->value, reg);
+  if (!valid_ins) {
+    gp_emit_fallback_chain(fs, gp, b, reg);
+    e->u.s.info = reg;
+    e->k = VNONRELOC;
+    e->gp = NULL;
+    return;
+  }
+  b->valid_ins = valid_ins;
+  b->reg = reg;
+  b->fs = fs;
+  b->pt = NULL;
+  if (b->root_kind == VLOCAL && b->nsegs == 2) {
+    ExpDesc key;
+    BCReg kidx;
+    expr_init(&key, VKSTR, 0);
+    key.u.sval = gp->segs[b->segofs + 1];
+    kidx = const_str(fs, &key);
+    if (kidx <= BCMAX_C) {
+      b->fallback_ins = BCINS_ABC(BC_TGETS, reg,
+                                  (BCReg)b->root_info, kidx);
+      b->pc = bcemit_INS(fs, valid_ins);
+      b->layout = 1;
+      e->u.s.info = reg;
+      e->k = VNONRELOC;
+      e->gp = NULL;
+      return;
+    }
+  }
+  {
+    BCPos pc = bcemit_INS(fs, valid_ins);
+    BCPos jmp_pc = bcemit_AJ(fs, BC_JMP, (BCReg)(reg+1), NO_JMP);
+    BCPos after;
+    b->pc = pc;
+    gp_emit_fallback_chain(fs, gp, b, reg);
+    after = fs->pc;
+    jmp_patchins(fs, jmp_pc, after);
+    b->layout = 2;
+  }
+  e->u.s.info = reg;
+  e->k = VNONRELOC;
+  e->gp = NULL;
+}
+
+/* Capture the require argument if it is a single string literal. */
+static void gp_capture_args(LexState *ls, ExpDesc *args, int nargs)
+{
+  GPState *gp = (GPState *)ls->gps;
+  if (!ls->global_plus || !gp || !gp->cap.active || gp->cap.stage != 6)
+    return;
+  if (nargs == 1 && args->k == VKSTR && args->u.sval) {
+    gp->cap.modname = args->u.sval;
+    gp_anchor_str(gp, args->u.sval);
+    gp->cap.stage = 5;
+  } else {
+    gp->cap.stage = 4;
+  }
+}
+
+static int gp_capture_call(LexState *ls)
+{
+  GPState *gp = (GPState *)ls->gps;
+  if (!ls->global_plus || !gp || !gp->cap.active) return 0;
+  if (gp->cap.stage == 2) {
+    gp->cap.stage = 6;
+    return 1;
+  }
+  if (gp->cap.stage == 5)
+    gp->cap.stage = 4;
+  return 0;
+}
+
+static void gp_capture_break(LexState *ls)
+{
+  GPState *gp = (GPState *)ls->gps;
+  if (gp && gp->cap.active &&
+      (gp->cap.stage == 2 || gp->cap.stage == 5))
+    gp->cap.stage = 4;
+}
+
+static void gp_capture_primary(LexState *ls, ExpDesc *v, GCstr *name)
+{
+  GPState *gp = (GPState *)ls->gps;
+  if (!ls->global_plus || !gp || !gp->cap.active) return;
+  if (gp->cap.stage == 1) {
+    if (v->k == VGLOBAL && v->u.sval == name &&
+        gp_str_eq(name, "require", 7))
+      gp->cap.stage = 2;
+    else
+      gp->cap.stage = 4;
+  }
+}
+
+/* Eager load a module during parsing, protected by pcall and _LOADED rollback. */
+typedef struct GPReqGuard {
+  GCstr *modname;
+  void *prev;
+} GPReqGuard;
+
+static int gp_req_active(global_State *g, GCstr *modname)
+{
+  GPReqGuard *grd = (GPReqGuard *)g->gp_reqguard;
+  while (grd) {
+    if (grd->modname == modname ||
+        (grd->modname->len == modname->len &&
+         memcmp(strdata(grd->modname), strdata(modname), modname->len) == 0))
+      return 1;
+    grd = (GPReqGuard *)grd->prev;
+  }
+  return 0;
+}
+
+static GCtab *gp_eager_require(LexState *ls, GPState *gp, GCstr *modname)
+{
+  lua_State *L = ls->L;
+  GCtab *env = gp_env(ls), *loaded;
+  cTValue *fn;
+  TValue oldloaded, res;
+  ptrdiff_t topofs;
+  int status, oldstatus = L->status;
+  if (oldstatus != LUA_OK && oldstatus != LUA_ERRERR)
+    return NULL;
+  if (gp_req_active(G(L), modname))
+    return NULL;
+  env = gp_env(ls);
+  if (!env) return NULL;
+  fn = lj_tab_getstr(env, gp->str_require);
+  if (!fn || !tvisfunc(fn)) return NULL;
+  if (!lua_checkstack(L, 4)) return NULL;
+  loaded = gp_loaded_table(gp);
+  if (loaded) {
+    cTValue *old = lj_tab_getstr(loaded, modname);
+    if (old) copyTV(L, &oldloaded, old); else setnilV(&oldloaded);
+  } else {
+    setnilV(&oldloaded);
+  }
+  gp_anchor_tv(gp, &oldloaded);
+  gp_anchor_str(gp, modname);
+  topofs = savestack(L, L->top);
+  {
+    TValue *top = L->top;
+    copyTV(L, top++, fn);
+    setstrV(L, top++, modname);
+    L->top = top;
+  }
+  {
+    GPReqGuard guard;
+    guard.modname = modname;
+    guard.prev = G(L)->gp_reqguard;
+    G(L)->gp_reqguard = &guard;
+    status = lua_pcall(L, 1, 1, 0);
+    G(L)->gp_reqguard = guard.prev;
+  }
+  if (status == LUA_OK) {
+    res = *(L->top-1);
+    if (tvistab(&res)) {
+      GCtab *mt = tabV(&res);
+      gp_anchor_tab(gp, mt);
+      L->status = oldstatus;
+      L->top = restorestack(L, topofs);
+      return mt;
+    }
+  } else {
+    if (loaded) {
+      TValue *slot = lj_tab_setstr(L, loaded, modname);
+      copyTV(L, slot, &oldloaded);
+      lj_gc_anybarriert(L, loaded);
+    }
+  }
+  L->status = oldstatus;
+  L->top = restorestack(L, topofs);
+  return NULL;
+}
+
+/* Hoist a top-level require alias and return an alias index + 1, or 0. */
+static uint32_t gp_hoist_alias(LexState *ls, GPState *gp, VarIndex vidx,
+                               GCstr *alias_name, GCstr *modname, BCLine line)
+{
+  GCtab *mt;
+  GPAlias *al;
+  uint32_t aid;
+  if (gp->nalias >= 65534) return 0;
+  mt = gp_eager_require(ls, gp, modname);
+  if (!mt) return 0;
+  if (gp->nalias >= gp->sizealias)
+    lj_mem_growvec(gp->L, gp->aliases, gp->sizealias, GP_MAXVEC, GPAlias);
+  aid = (uint32_t)gp->nalias++;
+  al = &gp->aliases[aid];
+  memset(al, 0, sizeof(*al));
+  al->name = alias_name;
+  al->modname = modname;
+  al->modtable = mt;
+  al->vidx = vidx;
+  al->line = line;
+  gp_anchor_str(gp, alias_name);
+  gp_anchor_str(gp, modname);
+  gp_anchor_tab(gp, mt);
+  if (vidx < ls->vtop)
+    ls->vstack[vidx].gpalias = (uint16_t)(aid + 1);
+  return aid + 1;
+}
+
+static int gp_tab_dynamic(GCtab *t)
+{
+  return gcrefu(t->metatable) != 0;
+}
+
+static int gp_skip_missing_path(GPState *gp, GPPath *p, uint8_t is_alias,
+                                uint32_t alias_id)
+{
+  GCstr *first;
+  UNUSED(gp); UNUSED(is_alias); UNUSED(alias_id);
+  if (p->nkeys == 0) return 0;
+  first = p->keys[0];
+  if (gp_str_eq(p->root_name, "package", 7)) {
+    if (gp_str_eq(first, "loaded", 6) || gp_str_eq(first, "preload", 7) ||
+        gp_str_eq(first, "loaders", 7) || gp_str_eq(first, "searchers", 9))
+      return 1;
+  }
+  return 0;
+}
+
+/* Finalize a Global+ read path. */
+static void gp_finalize_alias(LexState *ls, GPState *gp, GPPath *p,
+                              ExpDesc *e)
+{
+  GPAlias *al;
+  VarInfo *rv = &ls->vstack[p->root_vidx];
+  GCtab *tab;
+  cTValue *final = NULL;
+  MSize i;
+  if ((uint32_t)p->alias >= gp->nalias) {
+    gp_emit_path_chain(ls, e, p);
+    return;
+  }
+  al = &gp->aliases[p->alias];
+  if (rv->info & VSTACK_VAR_RW) {
+    gp_emit_path_chain(ls, e, p);
+    return;
+  }
+  if (p->nkeys == 0)
+    return;  /* Bare alias value stays dynamic. */
+  tab = al->modtable;
+  for (i = 0; i < p->nkeys; i++) {
+    cTValue *nt;
+    if (!tab) {
+      gp_emit_path_chain(ls, e, p);
+      return;
+    }
+    nt = lj_tab_getstr(tab, p->keys[i]);
+    if (!nt || tvisnil(nt)) {
+      if (!gp_tab_dynamic(tab) && !gp_skip_missing_path(gp, p, 1, p->alias))
+        gp_record_missing(gp, p, i, 1, p->alias, al->name, p->line);
+      gp_emit_path_chain(ls, e, p);
+      return;
+    }
+    if (i+1 == p->nkeys) {
+      final = nt;
+      break;
+    }
+    if (!tvistab(nt)) {
+      if (!gp_tab_dynamic(tab) && !gp_skip_missing_path(gp, p, 1, p->alias))
+        gp_record_missing(gp, p, i+1, 1, p->alias, al->name, p->line);
+      gp_emit_path_chain(ls, e, p);
+      return;
+    }
+    tab = tabV(nt);
+  }
+  if (final && gp_tv_bindable(final)) {
+    GPBind *b;
+    MSize segofs, idx;
+    if (gp->nbind >= GP_MAXVEC) {
+      gp_emit_path_chain(ls, e, p);
+      return;
+    }
+    segofs = gp_anchor_path(gp, al->name, p->keys, p->nkeys);
+    if (gp->nbind >= gp->sizebind)
+      lj_mem_growvec(gp->L, gp->binds, gp->sizebind, GP_MAXVEC, GPBind);
+    idx = gp->nbind++;
+    b = &gp->binds[idx];
+    memset(b, 0, sizeof(*b));
+    b->alias_id = p->alias;
+    b->root_vidx = p->root_vidx;
+    b->root_info = p->root_info;
+    b->root_kind = p->root_kind;
+    b->segofs = (uint32_t)segofs;
+    b->nsegs = (uint32_t)(p->nkeys + 1);
+    b->line = p->line;
+    copyTV(ls->L, &b->value, final);
+    gp_anchor_tv(gp, &b->value);
+    b->layout = 0;
+    expr_init(e, VGPBIND, (uint32_t)idx);
+    e->gp = NULL;
+    return;
+  }
+  gp_emit_path_chain(ls, e, p);
+}
+
+static void gp_finalize_global(LexState *ls, GPState *gp, GPPath *p,
+                               ExpDesc *e)
+{
+  GCtab *env = gp_env(ls);
+  cTValue *base = env ? lj_tab_getstr(env, p->root_name) : NULL;
+  cTValue *val;
+  MSize i;
+  int ismod;
+  if (!base || tvisnil(base)) {
+    if (env)
+      gp_record_unknown(gp, p->root_name, p->line);
+    gp_emit_path_chain(ls, e, p);
+    return;
+  }
+  if (p->nkeys == 0) {
+    if (gp_tv_bindable(base))
+      gp_exp_set_tv(ls, e, base);
+    return;
+  }
+  ismod = gp_env_is_module(gp, p->root_name, base);
+  val = base;
+  for (i = 0; i < p->nkeys; i++) {
+    cTValue *nt;
+    if (!tvistab(val)) {
+      gp_emit_path_chain(ls, e, p);
+      return;
+    }
+    nt = lj_tab_getstr(tabV(val), p->keys[i]);
+    if (!nt || tvisnil(nt)) {
+      if (ismod && !gp_tab_dynamic(tabV(val)) &&
+          !gp_skip_missing_path(gp, p, 0, 0))
+        gp_record_missing(gp, p, i, 0, 0, p->root_name, p->line);
+      gp_emit_path_chain(ls, e, p);
+      return;
+      }
+    if (i+1 == p->nkeys) {
+      if (gp_tv_bindable(nt)) {
+        gp_exp_set_tv(ls, e, nt);
+        return;
+      }
+      gp_emit_path_chain(ls, e, p);
+      return;
+    }
+    if (!tvistab(nt)) {
+      if (ismod && !gp_tab_dynamic(tabV(val)) &&
+          !gp_skip_missing_path(gp, p, 0, 0))
+        gp_record_missing(gp, p, i+1, 0, 0, p->root_name, p->line);
+      gp_emit_path_chain(ls, e, p);
+      return;
+    }
+    val = nt;
+  }
+  gp_emit_path_chain(ls, e, p);
+}
+
+static void gp_path_finalize_read(LexState *ls, ExpDesc *e)
+{
+  GPState *gp;
+  GPPath *p = e->gp;
+  if (!p) return;
+  e->gp = NULL;
+  if (!ls->global_plus || !ls->gps) return;
+  gp = (GPState *)ls->gps;
+  if (p->root_kind == VGLOBAL) {
+    gp_finalize_global(ls, gp, p, e);
+  } else {
+    gp_finalize_alias(ls, gp, p, e);
+  }
+}
+
+/* Materialize an assignment target path (never bind it). */
+static void gp_materialize_lvalue(LexState *ls, ExpDesc *e)
+{
+  GPState *gp;
+  GPPath *p = e->gp;
+  FuncState *fs = ls->fs;
+  MSize i;
+  if (!p) return;
+  e->gp = NULL;
+  if (!ls->global_plus || !ls->gps) return;
+  gp = (GPState *)ls->gps;
+  if (p->root_kind == VGLOBAL) {
+    if (p->nkeys == 0) {
+      gp_mark_assigned_global(gp, p->root_name);
+      return;
+    }
+    gp_record_assigned_path(gp, p, 0, 0, p->root_name);
+    {
+      GCtab *env = gp_env(ls);
+      cTValue *base = env ? lj_tab_getstr(env, p->root_name) : NULL;
+      if (env && (!base || tvisnil(base)))
+        gp_record_unknown(gp, p->root_name, p->line);
+    }
+  } else if (p->root_kind == VLOCAL || p->root_kind == VUPVAL) {
+    if (p->nkeys > 0) {
+      GPAlias *al = (uint32_t)p->alias < gp->nalias ?
+                    &gp->aliases[p->alias] : NULL;
+      if (al) {
+        gp_record_assigned_path(gp, p, 1, p->alias, al->name);
+        if (p->root_name &&
+            gp_str_eq(p->root_name, "_G", 2)) { /* unreachable for alias */ }
+      }
+    }
+  }
+  if (p->root_kind == VGLOBAL && gp_str_eq(p->root_name, "_G", 2) &&
+      p->nkeys >= 1) {
+    gp_mark_assigned_global(gp, p->keys[0]);
+  }
+  for (i = 0; i < p->nkeys; i++) {
+    ExpDesc key;
+    expr_init(&key, VKSTR, 0);
+    key.u.sval = p->keys[i];
+    expr_toanyreg(fs, e);
+    expr_index(fs, e, &key);
+  }
+}
+
+/* Emit diagnostics and strict errors at the end of a successful main parse. */
+static LJ_NORET void gp_err_lexfmt(LexState *ls, BCLine line, ErrMsg em, ...)
+{
+  va_list argp;
+  va_start(argp, em);
+  lj_err_lex(ls->L, ls->chunkname, NULL, line, em, argp);
+}
+
+static int gp_diag_segmatch(GPState *gp, GPDiag *d)
+{
+  MSize i, j;
+  for (j = 0; j < gp->nassign; j++) {
+    GPAssignedPath *ap = &gp->assigns[j];
+    int match = 1;
+    if (ap->is_alias != d->is_alias) continue;
+    if (d->is_alias && ap->alias_id != d->alias_id) continue;
+    if (ap->nsegs < d->nsegs) continue;
+    for (i = 0; i < d->nsegs; i++) {
+      if (gp->segs[ap->segofs + i] != gp->segs[d->segofs + i]) {
+        match = 0;
+        break;
+      }
+    }
+    if (match) return 1;
+  }
+  return 0;
+}
+
+static void gp_pathbuf(GPState *gp, GPDiag *d, char *buf, size_t sz)
+{
+  size_t pos = 0;
+  MSize i;
+  for (i = 0; i < d->nsegs; i++) {
+    GCstr *s = gp->segs[d->segofs + i];
+    MSize len = s->len;
+    const char *p = strdata(s);
+    if (i != 0 && pos+1 < sz) buf[pos++] = '.';
+    if (len > sz-pos-1) len = (MSize)(sz-pos-1);
+    memcpy(buf+pos, p, len);
+    pos += len;
+  }
+  buf[pos] = '\0';
+}
+
+static int gp_diag_suppressed(LexState *ls, GPState *gp, GPDiag *d)
+{
+  if (d->kind == 2) {
+    GCstr *name = gp->segs[d->segofs];
+    if (gp_is_std_global(name)) return 1;
+    if (gp_is_assigned_global(gp, name)) return 1;
+    return 0;
+  } else {
+    if (d->is_alias && d->alias_id < gp->nalias) {
+      VarInfo *rv = &ls->vstack[gp->aliases[d->alias_id].vidx];
+      if (rv->info & VSTACK_VAR_RW) return 1;
+    }
+    if (gp_diag_segmatch(gp, d)) return 1;
+    return 0;
+  }
+}
+
+static void gp_emit_diags(LexState *ls, GPState *gp)
+{
+  MSize i;
+  char path[1024];
+  for (i = 0; i < gp->ndiag; i++) {
+    GPDiag *d = &gp->diags[i];
+    if (gp_diag_suppressed(ls, gp, d)) continue;
+    if (d->kind == 2) {
+      GCstr *name = gp->segs[d->segofs];
+      if (ls->global_strict)
+        gp_err_lexfmt(ls, d->line, LJ_ERR_GPLUSUNK, strdata(name));
+      if (!ls->global_strict) {
+        char sn[LUA_IDSIZE];
+        lj_debug_shortname(sn, ls->chunkname, d->line);
+        fprintf(stderr, "%s:%u: Global+: unknown global '%s'\n",
+                sn, (unsigned)d->line, strdata(name));
+        fflush(stderr);
+      }
+    } else {
+      gp_pathbuf(gp, d, path, sizeof(path));
+      if (ls->global_strict)
+        gp_err_lexfmt(ls, d->line, LJ_ERR_GPLUSMISS, path);
+      if (!ls->global_strict) {
+        char sn[LUA_IDSIZE];
+        lj_debug_shortname(sn, ls->chunkname, d->line);
+        fprintf(stderr, "%s:%u: Global+: missing field '%s'\n",
+                sn, (unsigned)d->line, path);
+        fflush(stderr);
+      }
+    }
+  }
+}
+
+/* Attach/apply patches and emit diagnostics when a prototype is finished. */
+static void gp_finish_fs(LexState *ls, FuncState *fs, GCproto *pt)
+{
+  GPState *gp;
+  MSize i;
+  if (!ls->global_plus || !ls->gps) return;
+  gp = (GPState *)ls->gps;
+  for (i = 0; i < gp->nbind; i++) {
+    GPBind *b = &gp->binds[i];
+    if (b->fs == fs) {
+      b->pt = pt;
+      b->fs = NULL;
+    }
+  }
+  if (fs->prev == NULL) {
+    for (i = 0; i < gp->nbind; i++) {
+      GPBind *b = &gp->binds[i];
+      VarInfo *rv;
+      int valid;
+      BCIns *bc;
+      if (!b->pt || b->layout == 0) continue;
+      rv = &ls->vstack[b->root_vidx];
+      valid = (rv->info & VSTACK_VAR_RW) == 0;
+      bc = proto_bc(b->pt);
+      if (b->layout == 1) {
+        bc[b->pc] = valid ? b->valid_ins : b->fallback_ins;
+      } else if (b->layout == 2) {
+        if (valid)
+          bc[b->pc] = b->valid_ins;
+        else
+          bc[b->pc] = BCINS_AJ(BC_JMP, (BCReg)(b->reg+1), 1);
+      }
+    }
+    gp_emit_diags(ls, gp);
+  }
+}
+
+/* Cleanup Global+ parser state. */
+void lj_parse_freegps(lua_State *L, void *gps)
+{
+  GPState *gp = (GPState *)gps;
+  GPPath *p;
+  global_State *g = G(L);
+  if (!gp) return;
+  p = gp->paths;
+  while (p) {
+    GPPath *next = p->next;
+    if (p->keys)
+      lj_mem_freevec(g, p->keys, p->capkeys, GCstr *);
+    lj_mem_free(g, p, sizeof(*p));
+    p = next;
+  }
+  if (gp->aliases)
+    lj_mem_freevec(g, gp->aliases, gp->sizealias, GPAlias);
+  if (gp->binds)
+    lj_mem_freevec(g, gp->binds, gp->sizebind, GPBind);
+  if (gp->diags)
+    lj_mem_freevec(g, gp->diags, gp->sizediag, GPDiag);
+  if (gp->assigns)
+    lj_mem_freevec(g, gp->assigns, gp->sizeassign, GPAssignedPath);
+  if (gp->segs)
+    lj_mem_freevec(g, gp->segs, gp->sizesegs, GCstr *);
+  lj_mem_free(g, gp, sizeof(*gp));
 }
 
 /* Parse index expression with named field. */
@@ -2080,12 +3186,12 @@ static BCReg expr_list(LexState *ls, ExpDesc *v)
 }
 
 /* Parse function argument list. */
-static void parse_args(LexState *ls, ExpDesc *e)
+static void parse_args(LexState *ls, ExpDesc *e, int cap_req)
 {
   FuncState *fs = ls->fs;
   ExpDesc args;
   BCIns ins;
-  BCReg base;
+  BCReg base, nargs = 1;
   BCLine line = ls->linenumber;
   if (ls->tok == '(') {
 #if !LJ_52
@@ -2094,9 +3200,10 @@ static void parse_args(LexState *ls, ExpDesc *e)
 #endif
     lj_lex_next(ls);
     if (ls->tok == ')') {  /* f(). */
-      args.k = VVOID;
+      args.k = VVOID; args.t = args.f = NO_JMP; args.gp = NULL;
+      nargs = 0;
     } else {
-      expr_list(ls, &args);
+      nargs = expr_list(ls, &args);
       if (args.k == VCALL)  /* f(a, b, g()) or f(a, b, ...). */
 	setbc_b(bcptr(fs, &args), 0);  /* Pass on multiple results. */
     }
@@ -2111,6 +3218,8 @@ static void parse_args(LexState *ls, ExpDesc *e)
     err_syntax(ls, LJ_ERR_XFUNARG);
     return;  /* Silence compiler. */
   }
+  if (cap_req)
+    gp_capture_args(ls, &args, (int)nargs);
   lj_assertFS(e->k == VNONRELOC, "bad expr type %d", e->k);
   base = e->u.s.info;  /* Base register for call. */
   if (args.k == VCALL) {
@@ -2125,6 +3234,14 @@ static void parse_args(LexState *ls, ExpDesc *e)
   fs->bcbase[fs->pc - 1].line = line;
   bcemit_update_line(fs, line);
   fs->freereg = base+1;  /* Leave one result by default. */
+}
+
+/* Mark an in-progress require capture as failed. */
+static void gp_capture_fail(LexState *ls)
+{
+  GPState *gp = (GPState *)ls->gps;
+  if (ls->global_plus && gp && gp->cap.active && gp->cap.stage <= 2)
+    gp->cap.stage = 4;
 }
 
 /* Parse primary expression with safe navigation. */
@@ -2143,24 +3260,34 @@ static BCPos expr_primary_nav(LexState *ls, ExpDesc *v, int eflags)
     BCLine line = ls->linenumber;
     GCstr *name = lex_str(ls);
     if (!(eflags & EXPR_F_NORES) && ls->tok == TK_arrow) {
+      gp_capture_fail(ls);
       parse_shortfunc(ls, v, name, eflags, line);
       return xpc;
     }
     var_lookup(ls, v, name);
+    if (ls->global_plus) {
+      gp_capture_primary(ls, v, name);
+      gp_path_attach(ls, v);
+    }
   } else {
   err:
     err_syntax(ls, LJ_ERR_XSYMBOL);
   }
   for (;;) {  /* Parse multiple expression suffixes. */
     int nav = 0;
+    int cap_req = 0;
     if (!(eflags & EXPR_F_NONAV) && lex_opt(ls, TK_nav)) {
       nav = 1;
+      gp_capture_break(ls);
+      if (v->gp) gp_path_finalize_read(ls, v);
       expr_toanyreg(fs, v);
       bcemit_INS(fs, BCINS_AD(BC_ISEQP, v->u.s.info, VKNIL));
       jmp_append(fs, &xpc, bcemit_jmp(fs));
     }
     if (ls->tok == '[') {
       ExpDesc key;
+      gp_capture_break(ls);
+      if (v->gp) gp_path_finalize_read(ls, v);
       expr_toanyreg(fs, v);
       expr_bracket(ls, &key);
       expr_index(fs, v, &key);
@@ -2170,6 +3297,8 @@ static BCPos expr_primary_nav(LexState *ls, ExpDesc *v, int eflags)
 	if (nav) goto err;
 	break;
       }
+      gp_capture_break(ls);
+      if (v->gp) gp_path_finalize_read(ls, v);
       lj_lex_next(ls);  /* Skip ':'. */
       expr_str(ls, &key);
       bcemit_method(fs, v, &key);
@@ -2181,17 +3310,27 @@ static BCPos expr_primary_nav(LexState *ls, ExpDesc *v, int eflags)
       }
       goto call;
     } else if (ls->tok == '(' || ls->tok == TK_string || ls->tok == '{') {
+      cap_req = gp_capture_call(ls);
+      if (v->gp) gp_path_finalize_read(ls, v);
       expr_tonextreg(fs, v);
       if (ls->fr2) bcreg_reserve(fs, 1);
     call:
-      parse_args(ls, v);
+      parse_args(ls, v, cap_req);
       /* Keep nav VCALL if no suffix follows. */
       if (nav && !(eflags & EXPR_F_NORES) &&
 	  !(ls->tok == TK_nav || ls->tok == '[' || ls->tok == ':' ||
 	    ls->tok == '(' || ls->tok == TK_string || ls->tok == '{' ||
 	    ls->tok == '.')) break;
     } else if (nav || lex_opt(ls, '.')) {
-      expr_field(ls, v);
+      gp_capture_break(ls);
+      if (!nav && v->gp) {
+	GPPath *p = v->gp;
+	GCstr *key = lex_str(ls);
+	gp_path_add(ls, p, key);
+      } else {
+	if (v->gp) gp_path_finalize_read(ls, v);
+	expr_field(ls, v);
+      }
     } else {
       break;
     }
@@ -2206,6 +3345,8 @@ static BCPos expr_primary_nav(LexState *ls, ExpDesc *v, int eflags)
 static void expr_primary(LexState *ls, ExpDesc *v, int eflags)
 {
   BCPos xpc = expr_primary_nav(ls, v, eflags);
+  if (v->gp && !(eflags & EXPR_F_LHS))
+    gp_path_finalize_read(ls, v);
   if (xpc != NO_JMP) {
     FuncState *fs = ls->fs;
     BCPos around;
@@ -2428,6 +3569,7 @@ static int parse_compound(LexState *ls, ExpDesc *e)
   FuncState *fs;
   ExpDesc estore, v;
   BinOpr opr;
+  if (e->gp) gp_materialize_lvalue(ls, e);
   if (!(e->k >= VLOCAL && e->k <= VINDEXED)) return 0;
   opr = token2binop(ls->tok);
   /* '^=' aka exponentiation assignment is deliberately omitted to avoid
@@ -2524,12 +3666,14 @@ static void assign_adjust(LexState *ls, BCReg nvars, BCReg nexps, ExpDesc *e)
 static void parse_assignment(LexState *ls, LHSVarList *lh, BCReg nvars)
 {
   ExpDesc e;
+  if (lh->v.gp) gp_materialize_lvalue(ls, &lh->v);
   checkcond(ls, VLOCAL <= lh->v.k && lh->v.k <= VINDEXED, LJ_ERR_XSYNTAX);
   var_assign(ls, &lh->v);
   if (lex_opt(ls, ',')) {  /* Collect LHS list and recurse upwards. */
     LHSVarList vl;
     vl.prev = lh;
-    expr_primary(ls, &vl.v, EXPR_F_NONAV);
+    expr_primary(ls, &vl.v, EXPR_F_NONAV | EXPR_F_LHS);
+    if (vl.v.gp) gp_materialize_lvalue(ls, &vl.v);
     if (vl.v.k == VLOCAL)
       assign_hazard(ls, lh, &vl.v);
     checklimit(ls->fs, ls->level + nvars, LJ_MAX_XLEVEL, "variable names");
@@ -2575,6 +3719,7 @@ static void parse_call_assign(LexState *ls)
     lj_assertFS(vl.v.k != VCALLNAV, "unexpected VCALLNAV in statement");
     /* Safe navigation is incompatible with parallel assignment. */
     checkcond(ls, xpc == NO_JMP || ls->tok != ',', LJ_ERR_XSYNTAX);
+    if (vl.v.gp) gp_materialize_lvalue(ls, &vl.v);
     if (!parse_compound(ls, &vl.v)) {
       vl.prev = NULL;
       parse_assignment(ls, &vl, 1);
@@ -2605,6 +3750,9 @@ static void parse_local(LexState *ls, int vinfo)
   } else {  /* Local variable declaration. */
     ExpDesc e;
     BCReg nexps, nvars = 0;
+    MSize first_vidx = 0;
+    GCstr *first_name = NULL;
+    FuncState *fs = ls->fs;
     if (vinfo) {  /* Multiple consts need to be checked against each other. */
       VarIndex vhsave[LJ_VINDEX_HSIZE];
       memcpy(vhsave, ls->vhash, sizeof(vhsave));
@@ -2619,18 +3767,55 @@ static void parse_local(LexState *ls, int vinfo)
       memcpy(ls->vhash, vhsave, sizeof(vhsave));  /* Restore hash anchors. */
     } else {
       do {  /* Collect LHS. */
-	var_new(ls, nvars++, lex_str(ls));
+	GCstr *nm = lex_str(ls);
+	MSize vidx = var_new(ls, nvars++, nm);
+	if (nvars == 1) { first_vidx = vidx; first_name = nm; }
       } while (lex_opt(ls, ','));
     }
     if (lex_opt(ls, '=')) {  /* Optional RHS. */
+      int gp_cap_here = 0;
+      GPState *gp = NULL;
+      if (ls->global_plus && fs->prev == NULL && fs->bl->prev == NULL &&
+	  vinfo == 0 && nvars == 1 && gp_is_require_tok(ls)) {
+	gp = gp_state(ls);
+	if (gp) {
+	  gp->cap.active = 1;
+	  gp->cap.stage = 1;
+	  gp->cap.vidx = (VarIndex)first_vidx;
+	  gp->cap.line = ls->linenumber;
+	  gp->cap.modname = NULL;
+	  gp_cap_here = 1;
+	}
+      }
       nexps = expr_list(ls, &e);
+      if (gp_cap_here) {
+	if (gp->cap.active && gp->cap.stage == 5 && nexps == 1 &&
+	    e.k == VCALL) {
+	  gp_hoist_alias(ls, gp, (VarIndex)first_vidx, first_name,
+			 gp->cap.modname, gp->cap.line);
+	}
+	gp->cap.active = 0;
+	gp->cap.stage = 0;
+	gp->cap.modname = NULL;
+      }
     } else {  /* Or implicitly set to nil. */
-      e.k = VVOID;
+      e.k = VVOID; e.t = e.f = NO_JMP; e.gp = NULL;
       nexps = 0;
     }
     assign_adjust(ls, nvars, nexps, &e);
     var_add(ls, nvars);
   }
+}
+
+/* Emit index code for a function name field without Global+ path metadata. */
+static void parse_func_field(LexState *ls, ExpDesc *v, GCstr *key)
+{
+  FuncState *fs = ls->fs;
+  ExpDesc ke;
+  expr_init(&ke, VKSTR, 0);
+  ke.u.sval = key;
+  expr_toanyreg(fs, v);
+  expr_index(fs, v, &ke);
 }
 
 /* Parse 'function' statement. */
@@ -2641,12 +3826,25 @@ static void parse_func(LexState *ls, BCLine line)
   int needself = 0;
   lj_lex_next(ls);  /* Skip 'function'. */
   var_lookup(ls, &v, lex_str(ls));  /* Parse function name. */
-  while (lex_opt(ls, '.'))  /* Multiple dot-separated fields. */
-    expr_field(ls, &v);
-  if (lex_opt(ls, ':')) {  /* Optional colon to signify method call. */
-    needself = 1;
-    expr_field(ls, &v);
+  if (ls->global_plus)
+    gp_path_attach(ls, &v);
+  while (lex_opt(ls, '.')) {  /* Multiple dot-separated fields. */
+    GCstr *key = lex_str(ls);
+    if (v.gp)
+      gp_path_add(ls, v.gp, key);
+    else
+      parse_func_field(ls, &v, key);
   }
+  if (lex_opt(ls, ':')) {  /* Optional colon to signify method call. */
+    GCstr *key = lex_str(ls);
+    needself = 1;
+    if (v.gp)
+      gp_path_add(ls, v.gp, key);
+    else
+      parse_func_field(ls, &v, key);
+  }
+  if (v.gp)
+    gp_materialize_lvalue(ls, &v);
   var_assign(ls, &v);
   parse_body(ls, &b, needself, line);
   fs = ls->fs;

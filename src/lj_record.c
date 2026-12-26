@@ -2573,11 +2573,11 @@ void lj_record_ins(jit_State *J)
       J->base[ra++] = TREF_NIL;
     if (rc >= J->maxslot) J->maxslot = rc+1;
     break;
-#if LJ_HASFFI
-  case BC_KCDATA:
-    rc = lj_ir_kgc(J, proto_kgc(J->pt, ~(ptrdiff_t)rc), IRT_CDATA);
+  case BC_KCDATA: {
+    GCobj *o = proto_kgc(J->pt, ~(ptrdiff_t)rc);
+    rc = lj_ir_kgc(J, o, (IRType)o->gch.gct);
     break;
-#endif
+  }
 
   /* -- Upvalue and function ops ------------------------------------------ */
 
