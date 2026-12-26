@@ -86,26 +86,37 @@ do
   eq(count_compound, 3); eq(third, true); eq(c, 7)
 end
 -- FFI cdata compound; custom struct metamethod gets third arg true.
+-- Skipped cleanly in no-FFI builds; LL/ULL tokens live only in a loadstring
+-- chunk so a no-FFI lexer never parses them at file load time.
 do
-  local ffi = require "ffi"
-  local a = ffi.new("int64_t", 7); a += 3LL
-  eq(tostring(a), "10LL")
-  a //= 2LL; eq(tostring(a), "5LL")
-  local b = ffi.new("uint64_t", 5); b |= 2ULL; eq(tostring(b), "7ULL")
-  ffi.cdef("struct C3 { int x; };")
-  local S = ffi.metatype("struct C3", {
-    __add = function(x, y, c) return "add:"..tostring(c)..":"..select("#", x, y, c) end,
-    __idiv = function(x, y, c) return "idiv:"..tostring(c) end,
-    __band = function(x, y, c) return "band:"..tostring(c) end,
-    __concat = function(x, y, c) return "concat:"..tostring(c) end,
-  })
-  local s = S(1)
-  local r = s; r += 2; eq(r, "add:true:3")
-  r = s; r //= 2; eq(r, "idiv:true")
-  r = s; r &= 3; eq(r, "band:true")
-  r = s; r ..= "x"; eq(r, "concat:true")
-  -- Normal arithmetic still passes no third arg.
-  local z = s + 2; eq(z, "add:nil:3")
+  local ffi_ok, ffi = pcall(require, "ffi")
+  if not ffi_ok then
+    print("SKIP test_compound3: FFI cdata cases (FFI disabled)")
+  else
+    local run_ffi = assert(loadstring([[
+      return function(ffi, eq)
+        local a = ffi.new("int64_t", 7); a += 3LL
+        eq(tostring(a), "10LL")
+        a //= 2LL; eq(tostring(a), "5LL")
+        local b = ffi.new("uint64_t", 5); b |= 2ULL; eq(tostring(b), "7ULL")
+        ffi.cdef("struct C3 { int x; };")
+        local S = ffi.metatype("struct C3", {
+          __add = function(x, y, c) return "add:"..tostring(c)..":"..select("#", x, y, c) end,
+          __idiv = function(x, y, c) return "idiv:"..tostring(c) end,
+          __band = function(x, y, c) return "band:"..tostring(c) end,
+          __concat = function(x, y, c) return "concat:"..tostring(c) end,
+        })
+        local s = S(1)
+        local r = s; r += 2; eq(r, "add:true:3")
+        r = s; r //= 2; eq(r, "idiv:true")
+        r = s; r &= 3; eq(r, "band:true")
+        r = s; r ..= "x"; eq(r, "concat:true")
+        -- Normal arithmetic still passes no third arg.
+        local z = s + 2; eq(z, "add:nil:3")
+      end
+    ]], "=test_compound3_ffi"))()
+    run_ffi(ffi, eq)
+  end
 end
 -- Safe navigation compound assignment.
 do

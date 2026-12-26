@@ -13,8 +13,13 @@
 #   V3_CHECK_SELFHOST=1    (default 1) selfhost SSA compiler/VM tests
 #   V3_CHECK_BENCH=1       (default 1) six standard benches default + -joff
 #   V3_CHECK_PERF=0        print serial timing for six benches
+#   V3_CHECK_INTERNAL_BENCH=1  run test/v3 internal benchmarks
+#                          (pattern_bench.lua, global_plus_microbench.lua);
+#                          set 0 (or V3_QUICK=1) to skip them cleanly
+#   V3_CHECK_DOCS=1        run v3/scripts/doc_check.sh documentation check
 #   V3_STRICT_EXTERNAL=0   if 1, missing external suites/benches fail
 #   V3_SELFHOST_TIMEOUT=120  per-process timeout for selfhost runner
+#   V3_SELFHOST_WRAP_TIMEOUT=240  wall timeout around selfhost runner
 #
 # Missing external suites/benches are reported as SKIP by default (and fail
 # with V3_STRICT_EXTERNAL=1).  All tests are strictly serial and every
@@ -40,6 +45,11 @@ if [ ! -x "$BIN" ]; then
   exit 2
 fi
 
+INTERNAL_BENCH="${V3_CHECK_INTERNAL_BENCH:-1}"
+case "$INTERNAL_BENCH" in 0|1) ;; *) echo "FAIL invalid V3_CHECK_INTERNAL_BENCH=$INTERNAL_BENCH (use 0 or 1)" >&2; exit 2 ;; esac
+CHECK_DOCS="${V3_CHECK_DOCS:-1}"
+case "$CHECK_DOCS" in 0|1) ;; *) echo "FAIL invalid V3_CHECK_DOCS=$CHECK_DOCS (use 0 or 1)" >&2; exit 2 ;; esac
+
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP="$(mktemp -d "$TMP_BASE/lj3gate.XXXXXX")" || {
   echo "FAIL cannot create temporary directory under $TMP_BASE" >&2
@@ -63,6 +73,7 @@ trap 'on_signal 143' TERM
 
 fail=0
 skipped=0
+internal_skipped=0
 section() { echo; echo "=== $* ==="; }
 norm() { sed -E 's/0x[0-9a-fA-F]+/0xADDR/g'; }
 
@@ -141,9 +152,9 @@ run_bench() { # name expected [mode-args...]
   local out rc t0 t1 ms
   t0=$(date +%s%N)
   if [ "$#" -gt 0 ]; then
-    out="$(timeout 120 "$BIN" "$@" "$bench" 2>"$TMP/err")"; rc=$?
+    out="$(timeout 120 env LUA_PATH= LUA_INIT= "$BIN" "$@" "$bench" 2>"$TMP/err")"; rc=$?
   else
-    out="$(timeout 120 "$BIN" "$bench" 2>"$TMP/err")"; rc=$?
+    out="$(timeout 120 env LUA_PATH= LUA_INIT= "$BIN" "$bench" 2>"$TMP/err")"; rc=$?
   fi
   t1=$(date +%s%N); ms=$(( (t1 - t0) / 1000000 ))
   if [ "$rc" -ne 0 ] || [ "$out" != "$expected" ]; then
@@ -155,13 +166,18 @@ run_bench() { # name expected [mode-args...]
   fi
 }
 
-run_dual_file() { # relative-path base-label
-  local rel="$1" base="$2" mode out rc
+run_dual_file() { # relative-path base-label [compare-output=1]
+  local rel="$1" base="$2" compare="${3:-1}" mode out rc
+  local default_out="" joff_out="" default_rc=1 joff_rc=1
   for mode in "" "-joff"; do
     if [ -n "$mode" ]; then
-      out="$(cd "$ROOT" && timeout 120 "$BIN" "$mode" "$rel" 2>&1)"; rc=$?
+      out="$(cd "$ROOT" && timeout 120 env LUA_PATH= LUA_INIT= \
+        V3_LUAJIT_BIN="$BIN" V3_JIT_MODE=off "$BIN" "$mode" "$rel" 2>&1)"; rc=$?
+      joff_out="$out"; joff_rc=$rc
     else
-      out="$(cd "$ROOT" && timeout 120 "$BIN" "$rel" 2>&1)"; rc=$?
+      out="$(cd "$ROOT" && timeout 120 env LUA_PATH= LUA_INIT= \
+        V3_LUAJIT_BIN="$BIN" V3_JIT_MODE=on "$BIN" "$rel" 2>&1)"; rc=$?
+      default_out="$out"; default_rc=$rc
     fi
     if [ "$rc" -eq 0 ]; then
       echo "PASS $base (${mode:-default})"
@@ -171,11 +187,28 @@ run_dual_file() { # relative-path base-label
       fail=1
     fi
   done
+  if [ "$compare" = 1 ] && [ "$default_rc" -eq 0 ] && [ "$joff_rc" -eq 0 ] &&
+     [ "$default_out" != "$joff_out" ]; then
+    echo "FAIL $base (default vs -joff output differs)"
+    printf '%s\n' "$default_out" >"$TMP/out-default"
+    printf '%s\n' "$joff_out" >"$TMP/out-joff"
+    diff -u "$TMP/out-default" "$TMP/out-joff" | sed -n '1,20p' || true
+    fail=1
+  fi
 }
 
 # ---------------------------------------------------------------------------
 section "smoke/version ($BIN)"
-if timeout 10 "$BIN" -v; then :; else echo "FAIL -v"; fail=1; fi
+if VER_OUT="$(timeout 10 "$BIN" -v 2>&1)"; then
+  printf '%s\n' "$VER_OUT"
+  if printf '%s\n' "$VER_OUT" | grep -q 'ROLLING'; then
+    echo "FAIL -v reports ROLLING version (unexpanded .relver)"
+    fail=1
+  fi
+else
+  echo "FAIL -v"
+  fail=1
+fi
 
 # ---------------------------------------------------------------------------
 if [ "${V3_CHECK_LJ3:-1}" = 1 ]; then
@@ -230,7 +263,8 @@ if [ -d "$ROOT/v3/tests" ]; then
   for t in "$ROOT"/v3/tests/jit_*.lua; do
     [ -e "$t" ] || continue
     base="$(basename -- "$t")"
-    run_dual_file "v3/tests/$base" "$base"
+    # jit_syntax_record/jit_telemetry intentionally print mode-specific summaries.
+    run_dual_file "v3/tests/$base" "$base" 0
   done
 fi
 
@@ -241,7 +275,7 @@ if [ "${V3_CHECK_SELFHOST:-1}" = 1 ]; then
     echo "FAIL selfhost runner missing: $ROOT/v3/selfhost/run_tests.sh"
     fail=1
   else
-    out="$(LUAJIT="$BIN" TIMEOUT="${V3_SELFHOST_TIMEOUT:-120}" timeout 240 sh "$ROOT/v3/selfhost/run_tests.sh" 2>&1)"; rc=$?
+    out="$(LUAJIT="$BIN" TIMEOUT="${V3_SELFHOST_TIMEOUT:-120}" LUA_PATH= LUA_INIT= timeout "${V3_SELFHOST_WRAP_TIMEOUT:-240}" sh "$ROOT/v3/selfhost/run_tests.sh" 2>&1)"; rc=$?
     printf '%s\n' "$out" | tail -4
     if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -q "ALL SELFHOST TESTS PASSED"; then
       echo "FAIL selfhost tests"; fail=1
@@ -297,7 +331,23 @@ if [ -d "$ROOT/test/v3" ]; then
   for t in "$ROOT"/test/v3/*.lua; do
     [ -e "$t" ] || continue
     base="$(basename -- "$t")"
-    run_dual_file "test/v3/$base" "$base"
+    case "$base" in
+      pattern_bench.lua|global_plus_microbench.lua)
+        if [ "$INTERNAL_BENCH" != 1 ]; then
+          echo "SKIP test/v3/$base (internal benchmark; V3_CHECK_INTERNAL_BENCH=0)"
+          internal_skipped=$((internal_skipped + 1))
+          continue
+        fi
+        ;;
+    esac
+    compare=1
+    case "$base" in
+      pattern_bench.lua|global_plus_microbench.lua|pattern_redos.lua)
+        # These print elapsed times, so default and -joff stdout legitimately differ.
+        compare=0
+        ;;
+    esac
+    run_dual_file "test/v3/$base" "$base" "$compare"
   done
 fi
 
@@ -328,9 +378,25 @@ if [ "${V3_CHECK_PERF:-0}" = 1 ]; then
 fi
 
 # ---------------------------------------------------------------------------
+if [ "$CHECK_DOCS" = 1 ]; then
+  section "documentation consistency (v3/scripts/doc_check.sh)"
+  if bash "$ROOT/v3/scripts/doc_check.sh"; then
+    echo "PASS doc_check"
+  else
+    echo "FAIL doc_check (stale/inconsistent documentation; see above)"
+    fail=1
+  fi
+else
+  echo "SKIP doc_check (V3_CHECK_DOCS=0)"
+fi
+
+# ---------------------------------------------------------------------------
 section "summary"
 if [ "$skipped" -gt 0 ]; then
   echo "NOTE: $skipped external check(s) skipped"
+fi
+if [ "$internal_skipped" -gt 0 ]; then
+  echo "NOTE: $internal_skipped internal benchmark(s) skipped (V3_CHECK_INTERNAL_BENCH=0)"
 fi
 if [ "$fail" -eq 0 ]; then
   echo "ALL GATE CHECKS PASSED"

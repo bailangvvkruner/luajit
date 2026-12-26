@@ -1,42 +1,96 @@
 # LuaJIT v3 Gate / CI / Cross-architecture Guide
 
-This document describes the portable gate (`v3/scripts/gate.sh`), CI
-entrypoint (`v3/scripts/ci.sh`), sanitizer runner (`v3/scripts/asan.sh`),
-cross-architecture validation (`v3/scripts/crossbuild.sh`), and the GitHub
-Actions template (`.github/workflows/v3.yml`). Existing test semantics and
-the default `V3_CHECK_*` gate behavior are unchanged; missing external
-arena suites/benches are reported as `SKIP` instead of causing false errors.
+This document describes the tooling scripts in `v3/scripts/`: gate
+(`gate.sh`), CI entrypoint (`ci.sh`), sanitizer runner (`asan.sh`),
+cross-architecture validation (`crossbuild.sh`), build-variant matrix
+(`matrix.sh`), documentation checker (`doc_check.sh`), and the GitHub Actions
+template (`.github/workflows/v3.yml`).
 
-## 1. What the gate checks
+All scripts are portable shell entrypoints that use the repository plus an
+optional external arena. Tests/benchmarks are strictly serial and wrapped with
+coreutils `timeout`; only compilation may use `make -j`. The scripts target
+Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-`v3/scripts/gate.sh [path-to-luajit]` runs serially and wraps every case
-with `timeout`:
+## 1. Build/version reproducibility
+
+`.relver` in a plain checkout is the git-archive template `$Format:%ct$`;
+`src/Makefile` normally derives the numeric commit epoch from `.git` via
+`git show -s --format=%ct`. Isolated source copies that exclude `.git` used to
+leave the template in place and silently produce `ROLLING`.
+
+- `asan.sh`, `crossbuild.sh`, and `matrix.sh` now materialize `.relver` in
+  every isolated copy from (in order): numeric `SOURCE_DATE_EPOCH`, `git show
+  -s --format=%ct` in the original checkout, or an already-numeric `.relver`
+  (e.g. from `git archive`). If none is available they fail clearly.
+- Build logs are checked for the `ROLLING`/`$Format`/genversion warnings, and
+  built binaries are checked for `2.1.<commit-epoch>` (not `ROLLING`).
+- `src/host/genversion.lua` now rejects a literal unexpanded `.relver`
+  template (or a previous `ROLLING` marker) unless `LUAJIT_ALLOW_ROLLING=1`
+  is explicitly set; fallback remains available for legacy non-reproducible
+  builds.
+- `src/Makefile` also lists `host/genversion.lua` as a dependency of
+  `luajit.h`, and `dynasm/dynasm.lua` plus `dynasm/dasm_*.h` as dependencies of
+  `host/buildvm_arch.h`. `src/Makefile.dep` was manually updated with the
+  missing direct includes (`lib_jit.o`: `lj_ff.h`/`lj_ffdef.h`, `lj_gc.o`:
+  `lj_ccallback.h`, `lj_ir.o`: `lj_func.h`, `lj_trace.o`: `lj_ffdef.h`);
+  `make depend` is still not run by these scripts.
+- ARM32 has a compile-time assertion in `src/lj_dispatch.h` under
+  `LJ_TARGET_ARM` verifying that the `DISPATCH_GL(strempty/tmpbuf/tmptv)`
+  distances remain encodable as ARM rotated 8-bit immediates.
+
+## 2. `gate.sh`
+
+`v3/scripts/gate.sh [path-to-luajit]` runs the checks below serially:
 
 | Order | Check | Default | Pass criterion | Missing external behavior |
 |---|---|---|---|---|
-| 1 | smoke/version | always | `luajit -v` exits 0 within 10s | binary required (exit 2 if missing) |
-| 2 | arena `luajit3_test/test.lua` | `V3_CHECK_LJ3=1` | rc 0 and output contains `11 passed, 0 failed` | `SKIP` |
-| 3 | six benches default JIT | `V3_CHECK_BENCH=1` | exact stdout per bench (list below), timeout 120s | `SKIP` |
+| 1 | smoke/version | always | `luajit -v` rc 0 within 10s and not `ROLLING` | binary required (exit 2 if missing) |
+| 2 | arena `luajit3_test/test.lua` | `V3_CHECK_LJ3=1` | rc 0 and `11 passed, 0 failed` | `SKIP` |
+| 3 | six benches default JIT | `V3_CHECK_BENCH=1` | exact stdout per bench, timeout 120s | `SKIP` |
 | 4 | six benches `-joff` | `V3_CHECK_BENCH=1` | exact stdout per bench, timeout 120s | `SKIP` |
 | 5 | `v3/tests/jit_*.lua` | always if present | rc 0 in default and `-joff`, timeout 120s | internal (repo) |
-| 6 | selfhost SSA/VM tests | `V3_CHECK_SELFHOST=1` | rc 0 and output contains `ALL SELFHOST TESTS PASSED` | internal (repo) |
+| 6 | selfhost SSA/VM tests | `V3_CHECK_SELFHOST=1` | rc 0 and `ALL SELFHOST TESTS PASSED` | internal (repo) |
 | 7 | lua5.1 official suite | `V3_CHECK_51=0` | rc 0 and `final OK !!!`, timeout 180s | `SKIP` |
 | 8 | luajit2 suite | `V3_CHECK_LJ2=0` | rc 0, timeout 180s | `SKIP` |
-| 9 | `test/v3/*.lua` | always if present | rc 0 in default and `-joff`, timeout 120s | internal (repo) |
-| 10 | perf rough timings | `V3_CHECK_PERF=0` | prints serial ms per bench/mode, timeout 120s | `SKIP` |
+| 9 | `test/v3/*.lua` | always if present | rc 0 in default and `-joff`; deterministic stdout must match byte-for-byte; timeout 120s | internal (repo) |
+| 10 | perf rough timings | `V3_CHECK_PERF=0` | prints serial ms per bench/mode | `SKIP` |
+| 11 | docs consistency | `V3_CHECK_DOCS=1` | `v3/scripts/doc_check.sh` exits 0 | internal (repo) |
 
-Exact benchmark stdout:
+Benchmark expected stdout: spectral-norm `0.361967397`, n-body
+`-0.169075164 -0.169092782`, mandelbrot `571628`, fannkuch-redux
+`38 73196`, binary-trees `32767 163830`, nsieve `98610`.
 
-| Bench | Expected stdout |
-|---|---|
-| `spectral-norm` | `0.361967397` |
-| `n-body` | `-0.169075164 -0.169092782` |
-| `mandelbrot` | `571628` |
-| `fannkuch-redux` | `38 73196` |
-| `binary-trees` | `32767 163830` |
-| `nsieve` | `98610` |
+### Gate environment variables
 
-External layout:
+| Variable | Default | Meaning |
+|---|---|---|
+| `V3_CHECK_LJ3` | `1` | arena `luajit3_test/test.lua` |
+| `V3_CHECK_BENCH` | `1` | six standard external benches, default and `-joff` |
+| `V3_CHECK_SELFHOST` | `1` | `v3/selfhost/run_tests.sh` |
+| `V3_CHECK_51` | `0` | lua5.1 suite (`final OK !!!`; known baseline failure in this env) |
+| `V3_CHECK_LJ2` | `0` | luajit2 suite (rc=0) |
+| `V3_CHECK_PERF` | `0` | print one serial rough ms timing per bench/mode |
+| `V3_CHECK_INTERNAL_BENCH` | `1` | run repo `test/v3/pattern_bench.lua` and `global_plus_microbench.lua`; `0` skips them with `SKIP` lines |
+| `V3_CHECK_DOCS` | `1` | run `v3/scripts/doc_check.sh` |
+| `V3_STRICT_EXTERNAL` | `0` | missing external suites/benches become failures |
+| `V3_SELFHOST_TIMEOUT` | `120` | per-process timeout passed to selfhost runner |
+| `V3_SELFHOST_WRAP_TIMEOUT` | `240` | outer wall timeout around selfhost runner |
+
+`V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
+the two internal microbenchmarks (they print timing-dependent output, so they
+are excluded from default-vs-`-joff` stdout equality together with
+`pattern_redos.lua`). Full gate defaults keep all 39 `test/v3/*.lua` scripts
+running for now. All deterministic `test/v3/*.lua` tests must produce identical
+stdout/stderr in default and `-joff` modes; mismatches fail the gate.
+
+Every repo test is launched with `LUA_PATH=`, `LUA_INIT=`,
+`V3_LUAJIT_BIN=<tested binary>`, and `V3_JIT_MODE=on|off`. Tests that re-exec
+or spawn children (`global_plus_*`, `fix_global_plus.lua`, `instr_assertdump.lua`)
+propagate `-joff`/`V3_JIT_MODE` and assert the spawned child actually observes
+the expected JIT state. `find_exe` uses `V3_LUAJIT_BIN` / `arg[-1]` instead of
+requiring the executable name to contain `luajit`.
+
+Benchmarks and suites use external data when available:
 
 ```
 $LUAJIT_ARENA/
@@ -49,83 +103,40 @@ $LUAJIT_ARENA/
       lua5.1_test/all.lua              # V3_CHECK_51=1
 ```
 
-Resolution order for external data (no hardcoded path is required):
+Resolution order: explicit `V3_BENCH_DIR` / `V3_TESTS_DIR`, then
+`LUAJIT_ARENA` (`<arena>/bench`, `<arena>/bench/tests`), then auto-probe
+`$ROOT/../luajit-arena`, `$ROOT/../../luajit-arena`, `$ROOT/../../../luajit-arena`,
+`$HOME/luajit-arena`. Nonexistent explicit paths print `NOTE` and disable that
+source. With `V3_STRICT_EXTERNAL=0` missing external items are `SKIP`; with
+`V3_STRICT_EXTERNAL=1` they fail.
 
-1. `V3_BENCH_DIR` (benchmark `.lua` directory) and `V3_TESTS_DIR` (tests
-   root containing `luajit3_test/` etc.) if set. If set to a nonexistent
-   path, a `NOTE` is printed and that external source is disabled.
-2. `LUAJIT_ARENA` root (`<arena>/bench`, `<arena>/bench/tests`).
-3. Auto-probe: `$ROOT/../luajit-arena`, `$ROOT/../../luajit-arena`,
-   `$ROOT/../../../luajit-arena`, `$HOME/luajit-arena`.
+## 3. `ci.sh`
 
-With `V3_STRICT_EXTERNAL=0` (default), unset/missing inline files produce
-`SKIP ...` lines and a summary note, and the gate can pass portably without
-an arena. With `V3_STRICT_EXTERNAL=1`, missing external suites/benches count
-as failures. A present suite/bench that fails still fails regardless.
+`v3/scripts/ci.sh [--quick]`:
 
-The gate uses `mktemp -d "${TMPDIR:-/tmp}/lj3gate.XXXXXX"`, treats temporary
-error/output files carefully, and cleans up on exit or HUP/INT/TERM. It
-requires Bash, coreutils `timeout`, and `date +%s%N` (normal Linux).
-
-## 2. `ci.sh`: one-command local/CI flow
-
-`v3/scripts/ci.sh` is a small wrapper that:
-
-1. Optionally cleans and builds the repository (`make clean && make -j2` by
-   default; `V3_CLEAN` controls clean, `V3_JOBS` controls jobs).
-2. Invokes `gate.sh` with `./src/luajit` (or `V3_BIN`), inheriting all
-   `V3_CHECK_*`, `LUAJIT_ARENA`, `V3_BENCH_DIR`, `V3_TESTS_DIR` and
-   `V3_STRICT_EXTERNAL` variables.
+1. Optionally cleans and builds (`make clean && make -j2` by default;
+   `V3_CLEAN` controls clean, `V3_JOBS` controls jobs, `V3_BUILD=0` reuses
+   `V3_BIN`, `V3_BUILD_TIMEOUT` bounds build/clean).
+2. Invokes `gate.sh` with `./src/luajit` (or `V3_BIN`) and inherited
+   `V3_CHECK_*`, `LUAJIT_ARENA`, `V3_BENCH_DIR`, `V3_TESTS_DIR`,
+   `V3_STRICT_EXTERNAL`.
 
 Modes:
 
-- Full (default): clean build; gate runs smoke, six benches, v3 JIT tests,
-  selfhost, test/v3 dual mode, and arena luajit3 if available. External
-  missing items are SKIP.
-- `V3_QUICK=1`: skips clean (`V3_CLEAN` default 0), and skips selfhost,
-  benches, perf unless those `V3_CHECK_*` variables were explicitly set. Still
-  runs smoke, `v3/tests/jit_*.lua`, arena luajit3 (if available), and all
+- Full (default): clean build; gate runs smoke, six external benches,
+  `v3/tests/jit_*.lua`, selfhost, `test/v3/*.lua` including internal
+  benchmarks, and docs check. Missing external items are `SKIP`.
+- Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
+  `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
+  `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and all deterministic
   `test/v3/*.lua` in default + `-joff`.
-- `V3_BUILD=0`: no make; binary must already exist or `V3_BIN` must point to
-  it.
 
-Only the repository and an optional external arena are used; there is no
-container path dependency.
+## 4. `asan.sh`
 
-## 3. Docker / no-host-compiler usage
-
-On a host without `gcc`/`make`, run inside a Linux builder container with the
-worktree mounted. Example using this workspace's minimal Docker helper:
-
-```sh
-node /workspace/luajit3/dkrun.js -w /workspace/luajit3/wt_feat_tooling -- \
-  bash -c 'V3_BUILD=0 ./v3/scripts/gate.sh ./src/luajit'
-```
-
-For a full gate including external arena:
-
-```sh
-node /workspace/luajit3/dkrun.js \
-  -w /workspace/luajit3/wt_feat_tooling \
-  -e LUAJIT_ARENA=/workspace/luajit-arena -- \
-  bash -c 'V3_CHECK_SELFHOST=0 V3_CHECK_LJ2=0 ./v3/scripts/gate.sh ./src/luajit'
-```
-
-Notes:
-
-- `dkrun.js` mounts `/workspace`; `/tmp` is per-container scratch, so files
-  under `/tmp` do not persist between separate invocations. Scripts clean
-  their own temporary copies within one run.
-- The builder image (`owbuild-builder:bookworm`) observed in this workspace
-  contains `gcc 12.2`, `clang 14`, `make`, `gcc -m32`, `qemu-aarch64-static`
-  and `qemu-arm-static`; it does not contain `zig` or GCC cross toolchains for
-  arm64/ppc/mips/mips64. The scripts detect this and SKIP full cross builds,
-  falling back to static VM generation validation.
-
-## 4. `asan.sh`: ASan + UBSan validation
-
-`v3/scripts/asan.sh` copies the worktree sources to an independent temporary
-(or `V3_ASAN_BUILD_DIR`) directory, cleans `src`, and builds:
+`v3/scripts/asan.sh` copies sources to an independent temporary (or
+`V3_ASAN_BUILD_DIR`) directory, materializes `.relver`, cleans `src`, and
+builds static with:
 
 ```sh
 make BUILDMODE=static \
@@ -133,193 +144,140 @@ make BUILDMODE=static \
   LDFLAGS='-fsanitize=address,undefined'
 ```
 
-Design points:
+Notes:
 
-- `BUILDMODE=static` avoids building a sanitizer-instrumented shared library
-  and keeps the binary self-contained.
-- `LDFLAGS` is required because upstream `TARGET_ALDFLAGS` uses `LDFLAGS`,
-  not `XCFLAGS`.
-- Host `minilua`/`buildvm` are also built with sanitizer flags. Buildvm is a
-  one-shot tool that intentionally leaks allocations, so the build is run
-  with `ASAN_OPTIONS=detect_leaks=0`; this is not a test failure.
-- A pre-build probe compiles/links a trivial program with the sanitizer flags
-  to detect an unsupported compiler/runtime early and print the compiler log.
-- Key `test/v3` tests: pattern (`pattern_*.lua`, `fix_pattern_*.lua`,
-  excluding the benchmark), GC (`gc_*.lua`), FFI (`ffi_*.lua`,
-  `fix_ffi_*.lua`), syntax (`test_audit_subset.lua`, `test_compound3.lua`,
-  `test_idiv_bitmm.lua`, `test_namedvararg.lua`, `test_syntax_edges.lua`),
-  each under default JIT and `-joff`; then `v3/selfhost/run_tests.sh`.
-- A nonzero test `rc`, any `AddressSanitizer`/`LeakSanitizer` output, or (when
-  `V3_ASAN_STRICT_UB=1`) any UBSan `runtime error:` fails the script.
-- By default UBSan runs in recover mode and diagnostics are counted/reported.
-  Current core LuaJIT (not new pattern code) emits pre-existing UBSan warnings
-  such as left shifts in `lj_buf.c`, misaligned loads in `lib_jit.c`, and
-  union member accesses in `lj_parse.c`; these were observed both in default
-  JIT and `-joff`. The script prints the count and a note; use
-  `V3_ASAN_STRICT_UB=1` if a strict zero-UBSan job is desired.
+- `LDFLAGS` carries the sanitizer runtime to link (`XCFLAGS` alone is not in
+  `TARGET_ALDFLAGS`). Host `minilua`/`buildvm` are sanitized too; the build
+  uses `ASAN_OPTIONS=detect_leaks=0` because one-shot `buildvm` intentionally
+  does not free everything.
+- Build log version warnings and the built binary version are checked before
+  tests; isolated copies report numeric `2.1.<commit-epoch>`.
+- Selected coverage runs from the copied build root and includes:
+  `pattern_*.lua` / `fix_pattern_*.lua` (excluding `pattern_bench.lua`),
+  `gc_*.lua` / `fix_gc_*.lua`, `ffi_*.lua` / `fix_ffi_*.lua`,
+  `global_plus_*.lua` / `fix_global_plus.lua` (excluding
+  `global_plus_microbench.lua`, and excluding `global_plus_cli.lua` /
+  `global_plus_linter.lua` whose exact captured child stdio would be
+  contaminated by recover-mode UBSan stderr), `instr_*.lua` /
+  `fix_instr_*.lua`,
+  `serializer_*.lua`, `test_*` syntax files, `ctfe_core.lua`,
+  `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, each in default JIT and
+  `-joff`; then `v3/selfhost/run_tests.sh` (including host-only tests).
+- Any nonzero test rc or `AddressSanitizer`/`LeakSanitizer` diagnostic fails
+  the script. Runtime `ASAN_OPTIONS` defaults to `detect_leaks=0`;
+  `ASAN_DETECT_LEAKS=1` enables LeakSanitizer (default `0` because existing
+  one-shot/prototype paths intentionally retain allocations, avoiding false
+  leak failures). The script prints `leak_check=on|off`.
+- UBSan runs in recover mode by default and diagnostics are counted; existing
+  core LuaJIT diagnostics are tolerated unless `V3_ASAN_STRICT_UB=1`.
 
-Local Docker verification in this workspace: the ASan/UBSan static build and
-all selected `test/v3` cases passed in default and `-joff` with zero ASan
-errors; selfhost passed under ASan in about 80 seconds (zero ASan errors,
-recoverable UBSan diagnostics counted). `V3_ASAN_SKIP_SELFHOST=1` is available
-for faster local iterations, but CI runs it by default.
+## 5. `matrix.sh`
 
-## 5. Cross-architecture validation (`crossbuild.sh`)
+`v3/scripts/matrix.sh` builds and smokes separate source copies for native
+x64 configurations:
 
-### 5.1 Upstream Makefile cross facts
+| Variant | `XCFLAGS` | Runtime assertion |
+|---|---|---|
+| `default` | (none) | ffi available, gc64=1 |
+| `noffi` | `-DLUAJIT_DISABLE_FFI` | `require("ffi")` fails, build.ffi=0 |
+| `gc64` | `-DLUAJIT_ENABLE_GC64` | build.gc64=1 |
 
-- `src/Makefile` detects `TARGET_LJARCH` by preprocessing `lj_arch.h` with
-  `TARGET_CC` and matching `LJ_TARGET_*` / `LJ_ARCH_BITS` macros
-  (`TARGET_TESTARCH`). Setting `TARGET_LJARCH=...` alone is not a complete
-  cross configuration; use a target compiler (or `TARGET_CC` command).
-- `CROSS=<prefix>` prefixes target `gcc`, `ar`, `strip`, etc.
-  `STATIC_CC=$(CROSS)$(CC)`, `TARGET_LD=$(CROSS)$(CC)`.
-- Host `minilua` and `buildvm` are compiled from target-independent-ish
-  sources but with target arch flags; `buildvm` emits target VM code. Host
-  and target pointer sizes must match. For 32-bit targets on a 64-bit host,
-  build the host part 32-bit (`HOST_CC="gcc -m32"` or a runnable 32-bit
-  compiler); for 64-bit targets a 64-bit host is required.
-- `buildvm_arch.h` is generated from `vm_<DASM_ARCH>.dasc` by `dynasm.lua`
-  under host `minilua`; `buildvm` then generates `lj_vm.S` and the
-  `lj_*def.h` / `jit/vmdef.lua` headers. An `undefined opcode` error from
-  `buildvm` means the target `.dasc` backend is missing a bytecode case.
-- Upstream cross examples (`doc/install.html`):
+For this source tree x64 defaults to GC64 enabled; `LUAJIT_DISABLE_GC64`
+disables it, while `LUAJIT_ENABLE_GC64` is accepted as an explicit request and
+verified through `jit.util.vmstats().build.gc64`. `V3_MATRIX_VARIANTS` selects a
+subset (`default noffi gc64` by default). Each variant checks the build
+log/binary version, runs a runtime build-flags + FFI smoke, runs focused
+`test/v3` tests (including FFI-guarded `test_idiv_bitmm.lua`,
+`test_compound3.lua`, `test_syntax_edges.lua`, pattern/gc/global+/instr/
+serializer/ctfe) in default and `-joff`, and runs the arena luajit3 suite when
+available (otherwise reports `SKIP`). `V3_MATRIX_KEEP_BUILD=1` keeps copies;
+`V3_MATRIX_BUILD_TIME`/`V3_MATRIX_TEST_TIME` bound commands.
 
-```sh
-# ARM64 (64-bit host)
-make -j2 CROSS=aarch64-linux-gnu-
-# ARM hard-float (32-bit host part on x64)
-make -j2 HOST_CC="gcc -m32" CROSS=arm-linux-gnueabihf-
-# x86 32-bit (multilib)
-make -j2 CC="gcc -m32" HOST_CC="gcc -m32"
-# PPC 32-bit
-make -j2 HOST_CC="gcc -m32" CROSS=powerpc-linux-gnu-
-# MIPS32 big-endian
-make -j2 HOST_CC="gcc -m32" CROSS=mips-linux-gnu-
-# MIPS64 big-endian
-make -j2 CROSS=mips64-linux-gnuabi64-
-# or: make -j2 CROSS=mips-linux- TARGET_CFLAGS="-mips64r2 -mabi=64"
-```
+no-FFI-safe tests: `test_idiv_bitmm.lua`, `test_compound3.lua`, and
+`test_syntax_edges.lua` load their FFI `LL`/`ULL` cases via `loadstring` only
+when `pcall(require, "ffi")` succeeds, print a clear `SKIP ... FFI disabled`
+message otherwise, and retain full FFI semantics when FFI is enabled.
 
-Run under QEMU example:
+## 6. `crossbuild.sh`
 
-```sh
-QEMU_LD_PREFIX=/usr/aarch64-linux-gnu qemu-aarch64-static ./src/luajit -v
-# or: qemu-aarch64-static -L /usr/aarch64-linux-gnu ./src/luajit -v
-```
+Targets: `x64 arm64 arm x86 ppc mips mips64` (positional args or
+`V3_CROSS_TARGETS`; default all). `V3_CROSS_MODE=auto` does a full native build
+for the host target, a full cross build + qemu smoke when a cross toolchain is
+detected, and otherwise explicitly `SKIP`s the full build and runs static VM
+generation validation. `V3_CROSS_MODE=static` runs only static validation.
 
-### 5.2 Target matrix and dependencies
+Key facts:
 
-| Target | Bits | clang target triple | Debian/Ubuntu cross packages / examples | QEMU names | Notes |
-|---|---|---|---|---|---|
-| `x64` | 64 | `x86_64-linux-gnu` | native `gcc`/`clang`; `x86_64-linux-gnu-gcc` | `qemu-x86_64[-static]` | native complete build on x86_64 |
-| `arm64` | 64 | `aarch64-linux-gnu` | `gcc-aarch64-linux-gnu` (`CROSS=aarch64-linux-gnu-`), zig `aarch64-linux-musl` | `qemu-aarch64[-static]` | 64-bit host -> 64-bit target; full cross + QEMU supported |
-| `arm` | 32 | `arm-linux-gnueabihf` | `gcc-arm-linux-gnueabihf` + `gcc-multilib` (`HOST_CC="gcc -m32"`), zig `arm-linux-musleabihf` | `qemu-arm[-static]` | requires runnable 32-bit host part; `TARGET_CFLAGS` can select CPU/float ABI |
-| `x86` | 32 | `i686-linux-gnu` | `gcc-multilib` (`CC="gcc -m32" HOST_CC="gcc -m32"`), `gcc-i686-linux-gnu` | `qemu-i386[-static]` | 32-bit binary also runs natively on x86_64 Linux when 32-bit runtime present |
-| `ppc` | 32 | `powerpc-linux-gnu` | `gcc-powerpc-linux-gnu` + `gcc-multilib` | `qemu-ppc[-static]` | only PPC32 supported; PPC64 is rejected by `lj_arch.h` (`#error "No support for PPC64"`) |
-| `mips` | 32 | `mips-linux-gnu` | `gcc-mips-linux-gnu` + `gcc-multilib` (or `mipsel-linux-gnu-gcc`) | `qemu-mips[-static]` | big-endian default; little-endian via `mipsel` compiler defines |
-| `mips64` | 64 | `mips64-linux-gnuabi64` | `gcc-mips64-linux-gnuabi64` (or `mips-linux-gnu-` with `TARGET_CFLAGS="-mips64r2 -mabi=64"`) | `qemu-mips64[-static]` | big-endian default; `mips64el` variant not auto-tried |
+- `CROSS=<prefix>` prefixes target tools; `HOST_CC` builds host
+  `minilua`/`buildvm` and must match target pointer size (32-bit targets on
+  x64 need a runnable `gcc -m32`/`clang -m32` or explicit
+  `V3_CROSS_HOST_CC_32`).
+- Every copy has numeric `.relver` materialized; build logs and smoke `-v`
+  outputs are checked for the expected commit epoch and absence of `ROLLING`.
+- Static target preprocessing accepts clang `-target <triplet>` or a validated
+  host-gcc fallback. The fallback now passes correct ABI defines:
+  `-U_LP64` for ppc32, `_MIPS_SIM=1/_MIPS_SIM_ABI32=1` for mips32,
+  `_MIPS_SIM=3/_MIPS_SIM_ABI64=3` for mips64, `__ARM_EABI__`/VFP/ARCH defines
+  for arm, and explicit `LUAJIT_TARGET` for all. Each candidate is accepted
+  only after verifying exact `LJ_ARCH_NAME`, `LJ_ARCH_BITS`,
+  `LJ_ARCH_ENDIAN`, `LJ_GC64`, and `LJ_HASFFI` macro values. If neither clang
+  nor a validated gcc fallback is available, the target prints `SKIP` honestly.
+- Static validation generates `vm_<arch>.dasc -> host/buildvm_arch.h` and then
+  buildvm + `lj_vm.S` + `lj_*def.h`/`jit/vmdef.lua` with a pointer-size-
+  compatible host compiler; real dasc/buildvm errors are `FAIL`, missing
+  toolchain/host compiler/QEMU are `SKIP`.
+- Full cross/QEMU execution remains environment-dependent; build success and
+  tiny smoke are not a replacement for the architecture runtime test matrix.
 
-`crossbuild.sh` also accepts explicit overrides:
-`V3_CROSS_PREFIX_<ARCH>=<prefix>` (for example
-`V3_CROSS_PREFIX_ARM64=aarch64-linux-gnu-`), or `CROSS=<prefix>` when a
-single target is selected. `zig cc` is probed automatically when available
-with musl triples from the table above, `BUILDMODE=static`, and
-`TARGET_LDFLAGS=-static`. The zig path is implemented but untested in the
-current workspace because zig is not installed there.
+## 7. `doc_check.sh`
 
-### 5.3 Script behavior and honesty of results
+`v3/scripts/doc_check.sh` verifies required V3 docs exist and greps V3 markdown
+for known stale claims: obsolete base commit references, unpushed/no-push
+wording, obsolete selfhost size/test/line counts, unmerged/before-merge
+wording, obsolete error-location prefix claims, nonexistent audit-report
+references, and obsolete prototype/JIT-fallback flag claims (removal/historical
+notes are allowed).
+It prints `PASS`/`FAIL` per category with `file:line:content` for matches and
+exits nonzero on any failure. It is wired into `gate.sh` with
+`V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). It may fail on
+documents owned by a later docs pass; those failures are reported explicitly,
+not hidden.
 
-For each selected target (serial):
-
-1. **Native target** (`target == uname -m`): clean copy, full `make` build,
-   then `luajit -v` and a tiny Lua smoke.
-2. **Cross target with detected toolchain**: clean copy, full Makefile cross
-   build with `BUILDMODE=static TARGET_SYS=Linux`, then `-v` + Lua smoke via
-   QEMU (with `-L /usr/<triplet>` when that sysroot directory exists). Missing
-   QEMU only SKIPs the run step; build failure is FAIL. Native x86 multilib
-   runs directly.
-3. **Cross target without full toolchain**: prints
-   `SKIP full cross build <arch>: <reason>`, then runs static validation:
-   - DynASM: `vm_<arch>.dasc -> host/buildvm_arch.h` using host `minilua` +
-     `dynasm.lua` with a target preprocessor (`clang -target <triple>` if
-     available, otherwise best-effort host `gcc -DLUAJIT_TARGET=LUAJIT_ARCH_<arch>`).
-   - buildvm: compiles `host/buildvm` with a pointer-size-compatible host
-     compiler and generates `lj_vm.S`, `lj_bcdef.h`/`lj_ffdef.h`/
-     `lj_libdef.h`/`lj_recdef.h`/`lj_folddef.h`, `jit/vmdef.lua`.
-   `FAIL` is recorded for any real compile/dasc/buildvm error. `SKIP` is
-   recorded only when the preprocessor or pointer-size-compatible host
-   compiler is unavailable, or when QEMU is absent for the smoke run. Thus
-   `SKIP` with exit 0 never hides a source error.
-
-Current observed status on this worktree base (`626c3ea`, before
-`v3/fix-core-arch` is merged):
-
-- `V3_CROSS_TARGETS=x64 ./v3/scripts/crossbuild.sh`: native x64 full build
-  and smoke pass.
-- Non-x64 validation detects real source failures on this base (full cross
-  toolchains are absent except x86 multilib):
-  - `arm64`/`mips64` (clang target, 64-bit host, full build SKIP): dasc
-    generation passes, then `buildvm` fails
-    `Error: undefined opcode BC_IDIV`.
-  - `arm`/`mips` (clang target + `HOST_CC="gcc -m32"`, full build SKIP):
-    dasc generation passes, then the same `undefined opcode BC_IDIV`.
-  - `x86`: `gcc -m32` multilib is detected as a full cross build (no static
-    fallback) and the build fails with `undefined opcode BC_IDIV`.
-  - `ppc` (clang target + `HOST_CC="gcc -m32"`, full build SKIP): DynASM
-    fails at `vm_ppc.dasc:4480: error: cannot use r0 in displacement:
-    lbz TMP2, 9(TMP0)`.
-- These are known unmerged core-arch issues recorded in
-  `/workspace/luajit3/coord/audit_core.md`; after `v3/fix-core-arch` lands in
-  `v3-integ`, rerun the same commands. No tooling script fakes a pass here.
-
-## 6. GitHub Actions workflow template
+## 8. GitHub Actions workflow
 
 `.github/workflows/v3.yml`:
 
-- Triggers: push to `v3-integ` / `v3/**`, PR to `v3-integ`, manual dispatch.
-- `permissions: contents: read`; `actions/checkout@v4` uses
-  `persist-credentials: false`; no secrets, tokens, or private repositories are
-  referenced. No cache action is used (if cache is added later, restrict it to
-  public safe paths such as build tool caches, never credentials or arena
-  checkouts).
-- Jobs:
-  - `x86_64-gate`: apt `build-essential`; shell syntax checks; full
-    `ci.sh` clean build + gate (`V3_STRICT_EXTERNAL=0` so missing arena
-    SKIPs); then a self-test that `V3_QUICK=1 V3_BUILD=0` works and
-    `V3_STRICT_EXTERNAL=1` fails clearly when no arena exists.
-  - `arena-bench`: builds and runs gate benches/luajit3 only if the public
-    repository variable `LUAJIT_ARENA` points to an existing arena checkout;
-    otherwise prints SKIP and succeeds. No secrets are used.
-  - `cross-arch`: matrix `x64 arm64 arm x86 ppc mips mips64` on
-    `ubuntu-latest`; installs the matching public apt cross/QEMU packages and
-    runs `V3_CROSS_TARGETS=<target> crossbuild.sh`.
-  - `sanitizer`: `bash v3/scripts/asan.sh` on `ubuntu-latest`.
-- Concurrency cancels stale runs on the same ref; all jobs have
-  `timeout-minutes: 30`.
+- `x86_64-gate`: shell syntax checks (including new scripts), full `ci.sh`,
+  plus quick-mode and strict-external self-tests.
+- `arena-bench`: optional external arena/benches via repository variable
+  `LUAJIT_ARENA`.
+- `cross-arch`: matrix `x64 arm64 arm x86 ppc mips mips64` with matching
+  cross/QEMU packages and `crossbuild.sh`.
+- `build-matrix`: runs `v3/scripts/matrix.sh` (default/no-FFI/GC64).
+- `sanitizer`: runs `v3/scripts/asan.sh` (ASan/UBSan, default leak off).
 
-This workflow cannot be executed in the current environment (no GitHub
-Actions runner / no network assumption). It was reviewed for YAML logic and
-locally approximated with `bash -n`, `gate.sh`, `ci.sh`, `asan.sh`, and
-`crossbuild.sh`; see the workspace coordination notes for exact logs.
+Permissions are `contents: read`; checkout uses `persist-credentials: false`;
+no secrets/caches are used. CI relies on apt/network access for toolchains,
+so offline use requires a prebuilt image containing the same packages.
 
-## 7. Known limitations
+## 9. Known limitations
 
-- External arena/suites/benches are not vendored in the repository. On a
-  clean runner they SKIP; benchmarks are only meaningful when `LUAJIT_ARENA`,
-  `V3_BENCH_DIR`, and/or `V3_TESTS_DIR` point to a populated arena.
-- lua5.1 `all.lua` has an existing baseline failure in `gc.lua` finalizer
-  assertions in this environment; `V3_CHECK_51=1` is optional and reports the
-  baseline failure honestly.
-- ASan/UBSan: LeakSanitizer is disabled for buildvm's intentional one-shot
-  leaks and by default at runtime; UBSan recover-mode warnings from existing
-  core LuaJIT are counted and tolerated unless `V3_ASAN_STRICT_UB=1`.
-  Sanitized JIT-generated machine code is not instrumented by ASan.
-- Cross-build full/QEMU and zig paths could not be executed in this workspace
-  because only x64 native, clang target preprocessing, `gcc -m32`, and the
-  static dasc/buildvm checks are available. 32-bit targets need a runnable
-  32-bit host compiler; PPC64 is unsupported by the source.
-- Current `v3-integ` base has the non-x64 dasc issues described in section
-  5.3; crossbuild reports them as failures until `v3/fix-core-arch` is merged.
-- Caches: the workflow intentionally uses no cache. If enabled later, only
-  public build-tool paths should be cached, with no secrets/arena data.
+- External arena is not vendored; clean CI runners `SKIP` external suites and
+  benches unless configured.
+- Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
+  can only validate static preprocessing/DynASM/buildvm generation without the
+  corresponding toolchains. PPC64 is unsupported by this source (PPC32 only).
+- The native x64 build matrix covers GC64 variants (`default`/`noffi`/`gc64`)
+  only; `LUAJIT_DISABLE_GC64` uses the legacy x86 VM backend (`vm_x86.dasc`)
+  and is outside this tooling pass (bit-operator metamethod dispatch there is
+  left for the core-architecture work).
+- ASan/UBSan: LeakSanitizer is disabled for one-shot buildvm and off by default
+  at runtime (`ASAN_DETECT_LEAKS=1` enables it); UBSan recover-mode diagnostics
+  from existing core LuaJIT are counted/tolerated unless
+  `V3_ASAN_STRICT_UB=1`; `global_plus_cli.lua`/`global_plus_linter.lua` are
+  excluded because their exact child-stdio assertions would be contaminated;
+  JIT-generated machine code is not instrumented by ASan.
+- lua5.1 `all.lua` has an existing baseline `gc.lua` failure in this
+  environment; `V3_CHECK_51=1` reports it honestly.
+- The documentation checker intentionally fails while stale claims remain in
+  non-tooling docs; see `doc_check.sh` output for the exact files/lines.

@@ -6,22 +6,40 @@ local function shquote(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
+local function jit_is_on() return jit.status() and true or false end
+local function expect_jit_mode()
+  local m = os.getenv("V3_JIT_MODE")
+  if m == "off" then assert(not jit_is_on(), "V3_JIT_MODE=off but JIT is on")
+  elseif m == "on" then assert(jit_is_on(), "V3_JIT_MODE=on but JIT is off") end
+end
 local function find_exe()
-  local i
-  for i = -1, -12, -1 do
-    local a = arg[i]
-    if a and not a:match("^%-") and a:match("luajit") then return a end
+  local env = os.getenv("V3_LUAJIT_BIN")
+  if env and env ~= "" then return env end
+  if arg then
+    for i = -1, -12, -1 do
+      local a = arg[i]
+      if not a then break end
+      if not a:match("^%-") then return a end
+    end
   end
   return "./src/luajit"
 end
+expect_jit_mode()
 local exe = find_exe()
 
 local function run_child(code, flags, env)
-  local cmd = ""
+  local jit_on = jit_is_on()
+  local mode = jit_on and "on" or "off"
+  local guard = jit_on and
+    "assert(jit.status() == true, 'child JIT expected on'); " or
+    "assert(jit.status() == false, 'child JIT expected off'); "
+  code = guard .. code
+  local cmd = "V3_JIT_MODE=" .. mode .. " "
   if env ~= nil then
-    cmd = "LUAJIT_GLOBAL_PLUS=" .. shquote(env) .. " "
+    cmd = cmd .. "LUAJIT_GLOBAL_PLUS=" .. shquote(env) .. " "
   end
-  cmd = cmd .. shquote(exe) .. " " .. (flags or "") .. " -e " .. shquote(code)
+  cmd = cmd .. shquote(exe) .. (jit_on and "" or " -joff") .. " " ..
+        (flags or "") .. " -e " .. shquote(code)
   cmd = cmd .. " 2>&1; printf '\\n__STATUS:%d__' $?"
   local p = io.popen(cmd, "r")
   local out = p:read("*a") or ""
@@ -133,8 +151,17 @@ check_unknown_strict(st, out, "normal then strict")
 st, out = run_child(reference, "--global-plus-strict --global-plus=off")
 check_dynamic(st, out, "strict then off")
 
+-- Verify a spawned child really observes the parent's JIT mode.
+if not jit_is_on() then
+  local cst, cout = run_child("print(jit.status() == false)")
+  assert(cst == 0 and cout == "true\n", "child lost -joff: " .. cst .. " " .. cout)
+else
+  local cst, cout = run_child("print(jit.status() == true)")
+  assert(cst == 0 and cout == "true\n", "child lost default JIT: " .. cst .. " " .. cout)
+end
+
 -- Usage text mentions the switches.
-local p = io.popen(shquote(exe) .. " -h 2>&1; true", "r")
+local p = io.popen(shquote(exe) .. (jit_is_on() and "" or " -joff") .. " -h 2>&1; true", "r")
 local help = p:read("*a") or ""
 p:close()
 assert(help:match("%-%-global%-plus") and help:match("%-%-global%-plus%-strict"),

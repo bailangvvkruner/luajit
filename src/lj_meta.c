@@ -329,6 +329,7 @@ static TValue *meta_bitop_aux(lua_State *L, TValue *ra, cTValue *rb,
 	b = (uint32_t)lj_num2bit(numV(b1));
 	goto donum;
       }
+      goto mm;
     } else if ((b1 = str2num(rb, &tempb)) != NULL &&
 	       (c1 = str2num(rc, &tempc)) != NULL) {
       b = (uint32_t)lj_num2bit(numV(b1));

@@ -56,9 +56,18 @@ end
 
 -- Compound with cdata RHS, globals, upvalues, const and evaluation order.
 do
-  local ffi = require "ffi"
-  local n = 1; n += 2LL; eq(tostring(n), tostring(3LL))
-  local u = 5; u &= 3ULL; eq(tostring(u), tostring(1ULL))
+  local ffi_ok, ffi = pcall(require, "ffi")
+  if not ffi_ok then
+    print("SKIP test_syntax_edges: FFI cdata compound cases (FFI disabled)")
+  else
+    local run_ffi = assert(loadstring([[
+      return function(ffi, eq)
+        local n = 1; n += 2LL; eq(tostring(n), tostring(3LL))
+        local u = 5; u &= 3ULL; eq(tostring(u), tostring(1ULL))
+      end
+    ]], "=test_syntax_edges_ffi"))()
+    run_ffi(ffi, eq)
+  end
 
   G_COMPOUND_V3 = 2; G_COMPOUND_V3 += 3; eq(G_COMPOUND_V3, 5)
   local upv = 2

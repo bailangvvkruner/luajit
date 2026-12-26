@@ -16,24 +16,28 @@ local src = debug.getinfo(1, "S").source:sub(1, 1) == "@" and
 local root = src:match("^(.*)v3/tests/jit_stats_multistate%.lua$") or "./"
 if root == "" then root = "./" end
 
-local cc_ok = okstatus(os.execute("command -v cc >/dev/null 2>&1"))
+local cc = os.getenv("V3_TEST_CC") or os.getenv("CC") or "cc"
+local cflags = os.getenv("V3_TEST_CFLAGS") or ""
+local cc_ok = okstatus(os.execute(shquote(cc) .. " --version >/dev/null 2>&1"))
 if not cc_ok then
   print("SKIP jit_stats_multistate: no C compiler")
   return
 end
 
-local tmp = "/tmp/luajit_jit_stats_multistate_" ..
-            tostring(os.time()) .. "_" .. tostring(math.random(1000000))
 math.randomseed(os.time())
+local tmpdir = os.getenv("TMPDIR") or "/tmp"
+local tmp = tmpdir .. "/luajit_jit_stats_multistate_" ..
+            tostring(os.time()) .. "_" .. tostring(math.random(1000000))
 local exe = tmp
 local log = tmp .. ".log"
 os.remove(exe)
 os.remove(log)
 
 local cmd = string.format(
-  "cd %s && cc -O0 -g -I src %s src/libluajit.a -lm -ldl -o %s " ..
+  "cd %s && %s -O0 -g %s -I src %s src/libluajit.a -lm -ldl -o %s " ..
   "&& timeout 30 %s >%s 2>&1",
-  shquote(root), shquote(root .. "v3/tests/jit_stats_multistate.c"),
+  shquote(root), shquote(cc), cflags,
+  shquote(root .. "v3/tests/jit_stats_multistate.c"),
   shquote(exe), shquote(exe), shquote(log))
 local rc = os.execute(cmd)
 local out = ""

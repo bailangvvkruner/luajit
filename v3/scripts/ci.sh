@@ -7,8 +7,9 @@
 #   V3_BUILD=1        (default 1) build before running gate; 0 reuses binary
 #   V3_CLEAN=1        clean before build (default: 1 full, 0 with V3_QUICK=1)
 #   V3_JOBS=2         make parallelism for the build only
-#   V3_QUICK=1        skip clean, benches and selfhost by default; override
-#                     individual V3_CHECK_* variables explicitly if desired
+#   V3_QUICK=1        skip clean, internal/external benches and selfhost by
+#                     default; override individual V3_CHECK_* variables if
+#                     desired (also accepted as --quick)
 #   V3_BIN=path       binary passed to gate (default $ROOT/src/luajit)
 #   V3_BUILD_TIMEOUT=600
 #   LUAJIT_ARENA / V3_BENCH_DIR / V3_TESTS_DIR / V3_CHECK_* / V3_STRICT_EXTERNAL
@@ -21,19 +22,27 @@ set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 
+CLI_QUICK=0
 case "${1:-}" in
   -h|--help)
     sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
+  --quick)
+    if [ "$#" -gt 1 ]; then
+      echo "usage: $0 [--quick] (remaining options via environment variables)" >&2
+      exit 2
+    fi
+    CLI_QUICK=1
+    ;;
   "") ;;
   *)
-    echo "usage: $0 (no arguments; use environment variables)" >&2
+    echo "usage: $0 [--quick] (remaining options via environment variables)" >&2
     exit 2
     ;;
 esac
 
-QUICK="${V3_QUICK:-0}"
+QUICK="${V3_QUICK:-$CLI_QUICK}"
 BUILD="${V3_BUILD:-1}"
 JOBS="${V3_JOBS:-2}"
 BIN="${V3_BIN:-$ROOT/src/luajit}"
@@ -93,7 +102,8 @@ if [ "$QUICK" = 1 ]; then
   if [ -z "${V3_CHECK_SELFHOST+x}" ]; then export V3_CHECK_SELFHOST=0; fi
   if [ -z "${V3_CHECK_BENCH+x}" ]; then export V3_CHECK_BENCH=0; fi
   if [ -z "${V3_CHECK_PERF+x}" ]; then export V3_CHECK_PERF=0; fi
-  echo "ci: quick mode (selfhost/benches/clean skipped by default; explicit overrides respected)"
+  if [ -z "${V3_CHECK_INTERNAL_BENCH+x}" ]; then export V3_CHECK_INTERNAL_BENCH=0; fi
+  echo "ci: quick mode (selfhost/benches/internal benches/clean skipped by default; explicit overrides respected)"
 fi
 
 exec bash "$ROOT/v3/scripts/gate.sh" "$BIN"

@@ -13,7 +13,8 @@
 #   V3_ASAN_SELFHOST_WRAP_TIME=420  wall timeout around selfhost runner
 #   V3_ASAN_SKIP_SELFHOST=1  optional skip of the slow selfhost suite
 #   V3_ASAN_STRICT_UB=1      fail if any recoverable UBSan runtime error appears
-#   ASAN_OPTIONS/UBSAN_OPTIONS runtime overrides (default ASan leak check off)
+#   ASAN_DETECT_LEAKS=1      enable runtime LeakSanitizer (default 0: leak off)
+#   ASAN_OPTIONS/UBSAN_OPTIONS runtime overrides (default detect_leaks=$ASAN_DETECT_LEAKS)
 #
 # Builds in an independent copy (never touches the worktree build):
 #   BUILDMODE=static
@@ -26,6 +27,7 @@ set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 JOBS="${V3_JOBS:-2}"
+DETECT_LEAKS="${ASAN_DETECT_LEAKS:-0}"
 SAN_CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
 SAN_LDFLAGS="-fsanitize=address,undefined"
 TEST_TIMEOUT="${V3_ASAN_TIME:-120}"
@@ -38,6 +40,7 @@ case "$JOBS" in ''|*[!0-9]*) echo "FAIL invalid V3_JOBS=$JOBS" >&2; exit 2 ;; es
 if [ "$JOBS" -lt 1 ]; then echo "FAIL invalid V3_JOBS=$JOBS" >&2; exit 2; fi
 case "$STRICT_UB" in 0|1) ;; *) echo "FAIL invalid V3_ASAN_STRICT_UB=$STRICT_UB" >&2; exit 2 ;; esac
 case "$SKIP_SELFHOST" in 0|1) ;; *) echo "FAIL invalid V3_ASAN_SKIP_SELFHOST=$SKIP_SELFHOST" >&2; exit 2 ;; esac
+case "$DETECT_LEAKS" in 0|1) ;; *) echo "FAIL invalid ASAN_DETECT_LEAKS=$DETECT_LEAKS (use 0 or 1)" >&2; exit 2 ;; esac
 
 if ! command -v make >/dev/null 2>&1; then
   echo "FAIL sanitizer build/make not available: make not found" >&2
@@ -125,6 +128,41 @@ report_build_failure() {
   if [ "$KEEP_BUILD" = 1 ]; then echo "asan: kept build dir: $BUILD_DIR"; fi
 }
 
+resolve_source_relver() {
+  local rel="" raw=""
+  if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+    case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*)
+      echo "FAIL invalid SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH (must be numeric)" >&2
+      return 1 ;;
+    esac
+    rel="$SOURCE_DATE_EPOCH"
+  fi
+  if [ -z "$rel" ] && command -v git >/dev/null 2>&1; then
+    rel="$(git -C "$ROOT" show -s --format=%ct 2>/dev/null || true)"
+  fi
+  if [ -z "$rel" ] && [ -f "$ROOT/.relver" ]; then
+    raw="$(tr -d '[:space:]' < "$ROOT/.relver" 2>/dev/null || true)"
+    case "$raw" in ''|*[!0-9]*) ;; *) rel="$raw" ;; esac
+  fi
+  case "$rel" in ''|*[!0-9]*)
+    echo "FAIL cannot determine numeric source relver (git unavailable and .relver is not numeric)" >&2
+    return 1 ;;
+  esac
+  printf '%s\n' "$rel"
+}
+
+check_version_log() { # log label
+  local log="$1" label="$2"
+  if grep -qE 'WARNING Cannot determine rolling release version|ERROR \.relver contains|LUAJIT 2\.1\.ROLLING|^ROLLING$' "$log" 2>/dev/null; then
+    echo "FAIL $label build log indicates ROLLING/unexpanded version"
+    grep -nE 'WARNING Cannot determine rolling release version|ERROR \.relver|ROLLING' "$log" | head -5
+    return 1
+  fi
+  return 0
+}
+
+SOURCE_RELVER="$(resolve_source_relver)" || exit 2
+
 # Probe sanitizer support before copying/building so unsupported toolchains get
 # an accurate reason instead of a partially built tree.
 PROBE_C="$BUILD_DIR/sanprobe.c"
@@ -149,6 +187,10 @@ for item in Makefile .relver src dynasm v3 test; do
     fi
   fi
 done
+printf '%s\n' "$SOURCE_RELVER" > "$BUILD_DIR/.relver" || {
+  echo "FAIL cannot write $BUILD_DIR/.relver" >&2
+  exit 2
+}
 if [ ! -f "$BUILD_DIR/test/v3/pattern_semantics.lua" ]; then
   echo "FAIL test/v3 is missing in worktree or copy; cannot run sanitizer tests" >&2
   exit 2
@@ -174,39 +216,74 @@ if [ ! -x "$BIN" ]; then
   tail -20 "$BUILD_LOG"
   exit 1
 fi
-echo "PASS ASan/UBSan build ($((BUILD_T1 - BUILD_T0))s)"
+if ! check_version_log "$BUILD_LOG" "ASan/UBSan"; then
+  exit 1
+fi
+VER_OUT="$(timeout 10 "$BIN" -v 2>&1 || true)"
+case "$VER_OUT" in
+  *ROLLING*|*'$Format'*)
+    echo "FAIL ASan/UBSan binary reports ROLLING/unexpanded version: $VER_OUT"
+    exit 1 ;;
+esac
+if ! printf '%s\n' "$VER_OUT" | grep -Fq "2.1.$SOURCE_RELVER"; then
+  echo "FAIL ASan/UBSan binary version does not contain commit epoch 2.1.$SOURCE_RELVER: $VER_OUT"
+  exit 1
+fi
+echo "PASS ASan/UBSan build ($((BUILD_T1 - BUILD_T0))s; version=$SOURCE_RELVER)"
 
-RUN_ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
+if [ -n "${ASAN_OPTIONS:-}" ]; then
+  RUN_ASAN_OPTIONS="$ASAN_OPTIONS"
+else
+  RUN_ASAN_OPTIONS="detect_leaks=$DETECT_LEAKS"
+fi
 RUN_UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=0}"
-echo "asan: runtime ASAN_OPTIONS=$RUN_ASAN_OPTIONS UBSAN_OPTIONS=$RUN_UBSAN_OPTIONS"
+LEAK_STATE=off
+if printf '%s' "$RUN_ASAN_OPTIONS" | grep -q 'detect_leaks=1'; then LEAK_STATE=on; fi
+echo "asan: runtime ASAN_OPTIONS=$RUN_ASAN_OPTIONS UBSAN_OPTIONS=$RUN_UBSAN_OPTIONS leak_check=$LEAK_STATE (ASAN_DETECT_LEAKS=$DETECT_LEAKS)"
 
 # ---------------------------------------------------------------------------
-section "key test/v3 tests (pattern/gc/ffi/syntax, default + -joff)"
+section "key test/v3 tests (pattern/gc/ffi/global+/instr/serializer/ctfe/syntax, default + -joff)"
 FILES=()
 add_glob() {
-  local f
+  local f existing seen
   for f in "$@"; do
     [ -f "$f" ] || continue
     case "$(basename -- "$f")" in
-      pattern_bench.lua) continue ;;  # benchmark, not a correctness test
+      pattern_bench.lua|global_plus_microbench.lua) continue ;;  # benchmarks
+      # These assert exact captured child stdout/stderr; recover-mode UBSan
+      # diagnostics from existing core LuaJIT would contaminate the capture.
+      global_plus_cli.lua|global_plus_linter.lua) continue ;;
     esac
-    FILES+=("$f")
+    seen=0
+    for existing in "${FILES[@]}"; do
+      if [ "$existing" = "$f" ]; then seen=1; break; fi
+    done
+    [ "$seen" = 0 ] && FILES+=("$f")
   done
 }
 add_glob "$BUILD_DIR"/test/v3/pattern_*.lua
 add_glob "$BUILD_DIR"/test/v3/fix_pattern_*.lua
 add_glob "$BUILD_DIR"/test/v3/gc_*.lua
+add_glob "$BUILD_DIR"/test/v3/fix_gc_*.lua
 add_glob "$BUILD_DIR"/test/v3/ffi_*.lua
 add_glob "$BUILD_DIR"/test/v3/fix_ffi_*.lua
+add_glob "$BUILD_DIR"/test/v3/global_plus_*.lua
+add_glob "$BUILD_DIR"/test/v3/fix_global_plus.lua
+add_glob "$BUILD_DIR"/test/v3/instr_*.lua
+add_glob "$BUILD_DIR"/test/v3/fix_instr_*.lua
+add_glob "$BUILD_DIR"/test/v3/serializer_*.lua
 for name in test_audit_subset.lua test_compound3.lua test_idiv_bitmm.lua \
-            test_namedvararg.lua test_syntax_edges.lua; do
+            test_namedvararg.lua test_syntax_edges.lua ctfe_core.lua \
+            run_gc_tests.lua; do
   [ -f "$BUILD_DIR/test/v3/$name" ] && FILES+=("$BUILD_DIR/test/v3/$name")
 done
+add_glob "$BUILD_DIR"/v3/tests/jit_*.lua
 if [ "${#FILES[@]}" -eq 0 ]; then
   echo "FAIL no key test/v3 files selected"
   exit 1
 fi
-echo "asan: selected ${#FILES[@]} test/v3 files x 2 modes"
+echo "asan: selected ${#FILES[@]} test files x 2 modes"
+for f in "${FILES[@]}"; do echo "asan: selected $(basename -- "$f")"; done
 
 idx=0
 for f in "${FILES[@]}"; do
@@ -217,14 +294,18 @@ for f in "${FILES[@]}"; do
     tag="$(printf '%s_%s_%d' "$base" "${mode#-}" "$idx" | tr -c 'A-Za-z0-9_.-' '_')"
     log="$BUILD_DIR/test-${tag}.log"
     if [ -n "$mode" ]; then
-      timeout "$TEST_TIMEOUT" env \
+      (cd "$BUILD_DIR" && timeout "$TEST_TIMEOUT" env \
         ASAN_OPTIONS="$RUN_ASAN_OPTIONS" UBSAN_OPTIONS="$RUN_UBSAN_OPTIONS" \
-        "$BIN" "$mode" "$f" >"$log" 2>&1
+        LUA_PATH= LUA_INIT= V3_LUAJIT_BIN="$BIN" V3_JIT_MODE=off \
+        V3_TEST_CC="$CC_BIN" V3_TEST_CFLAGS="$SAN_CFLAGS" \
+        "$BIN" "$mode" "$f") >"$log" 2>&1
       rc=$?
     else
-      timeout "$TEST_TIMEOUT" env \
+      (cd "$BUILD_DIR" && timeout "$TEST_TIMEOUT" env \
         ASAN_OPTIONS="$RUN_ASAN_OPTIONS" UBSAN_OPTIONS="$RUN_UBSAN_OPTIONS" \
-        "$BIN" "$f" >"$log" 2>&1
+        LUA_PATH= LUA_INIT= V3_LUAJIT_BIN="$BIN" V3_JIT_MODE=on \
+        V3_TEST_CC="$CC_BIN" V3_TEST_CFLAGS="$SAN_CFLAGS" \
+        "$BIN" "$f") >"$log" 2>&1
       rc=$?
     fi
     asan_hits=$(grep -cE 'AddressSanitizer|LeakSanitizer' "$log" || true)
@@ -249,7 +330,7 @@ if [ "$SKIP_SELFHOST" != 1 ]; then
   section "selfhost SSA compiler/VM tests (ASan/UBSan)"
   SH_LOG="$BUILD_DIR/selfhost.log"
   timeout "$SELFHOST_WRAP_TIMEOUT" env \
-    LUAJIT="$BIN" TIMEOUT="$SELFHOST_TIMEOUT" \
+    LUAJIT="$BIN" TIMEOUT="$SELFHOST_TIMEOUT" LUA_PATH= LUA_INIT= \
     ASAN_OPTIONS="$RUN_ASAN_OPTIONS" UBSAN_OPTIONS="$RUN_UBSAN_OPTIONS" \
     sh "$BUILD_DIR/v3/selfhost/run_tests.sh" >"$SH_LOG" 2>&1
   SH_RC=$?
