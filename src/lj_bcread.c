@@ -236,8 +236,8 @@ static void bcread_kgc(LexState *ls, GCproto *pt, MSize sizekgc)
       setgcref(*kr, obj2gco(lj_str_new(ls->L, p, len)));
     } else if (tp == BCDUMP_KGC_TAB) {
       setgcref(*kr, obj2gco(bcread_ktab(ls)));
-#if LJ_HASFFI
     } else if (tp != BCDUMP_KGC_CHILD) {
+#if LJ_HASFFI
       CTypeID id = tp == BCDUMP_KGC_COMPLEX ? CTID_COMPLEX_DOUBLE :
 		   tp == BCDUMP_KGC_I64 ? CTID_INT64 : CTID_UINT64;
       CTSize sz = tp == BCDUMP_KGC_COMPLEX ? 16 : 8;
@@ -250,14 +250,24 @@ static void bcread_kgc(LexState *ls, GCproto *pt, MSize sizekgc)
 	p[1].u32.lo = bcread_uleb128(ls);
 	p[1].u32.hi = bcread_uleb128(ls);
       }
+#else
+      /* FFI cdata constants cannot be materialized in a no-FFI build. */
+      bcread_error(ls, LJ_ERR_BCBAD);
 #endif
     } else {
       lua_State *L = ls->L;
+      GCproto *child;
       lj_assertLS(tp == BCDUMP_KGC_CHILD, "bad constant type %d", tp);
       if (L->top <= bcread_oldtop(L, ls))  /* Stack underflow? */
 	bcread_error(ls, LJ_ERR_BCBAD);
       L->top--;
-      setgcref(*kr, obj2gco(protoV(L->top)));
+      child = protoV(L->top);
+      setgcref(*kr, obj2gco(child));
+      /* Propagate persistent child flags to the parent, including old dumps
+      ** which did not record NOJIT on enclosing prototypes.
+      */
+      pt->flags |= (uint8_t)(child->flags &
+			     (PROTO_FFI|PROTO_NOJIT|PROTO_BITOP));
     }
   }
 }
@@ -294,15 +304,23 @@ static void bcread_bytecode(LexState *ls, GCproto *pt, MSize sizebc)
     MSize i;
     for (i = 1; i < sizebc; i++) bc[i] = lj_bswap(bc[i]);
   }
-  /* Disable JIT for prototypes using appended opcodes (not persisted). */
-  if (bcread_flags(ls) & BCDUMP_F_EXT) {
+  /* Validate opcodes and require the extended-dump flag for appended ops.
+  ** Prototypes containing appended ops always run in the interpreter.
+  */
+  {
     MSize i;
+    int has_ext = 0;
     for (i = 1; i < sizebc; i++) {
       BCOp bop = bc_op(bc[i]);
-      if (bop == BC_IDIV || bop == BC_COMPOUND || bop == BC_VARGT) {
-	pt->flags |= PROTO_NOJIT;
-	break;
-      }
+      if ((unsigned)bop >= (unsigned)BC__MAX)
+	bcread_error(ls, LJ_ERR_BCBAD);
+      if (bop == BC_IDIV || bop == BC_COMPOUND || bop == BC_VARGT)
+	has_ext = 1;
+    }
+    if (has_ext) {
+      if (!(bcread_flags(ls) & BCDUMP_F_EXT))
+	bcread_error(ls, LJ_ERR_BCBAD);
+      pt->flags |= PROTO_NOJIT;
     }
   }
 }
@@ -333,6 +351,8 @@ GCproto *lj_bcread_proto(LexState *ls)
 
   /* Read prototype header. */
   flags = bcread_byte(ls);
+  if (flags & ~(MSize)PROTO_DUMP_MASK)
+    bcread_error(ls, LJ_ERR_BCBAD);
   numparams = bcread_byte(ls);
   framesize = bcread_byte(ls);
   sizeuv = bcread_byte(ls);
@@ -412,14 +432,12 @@ static int bcread_header(LexState *ls)
   bcread_flags(ls) = flags = bcread_uleb128(ls);
   if ((flags & ~(BCDUMP_F_KNOWN)) != 0) return 0;
   if ((flags & BCDUMP_F_FR2) != (uint32_t)ls->fr2*BCDUMP_F_FR2) return 0;
-  if ((flags & BCDUMP_F_FFI)) {
 #if LJ_HASFFI
+  if ((flags & BCDUMP_F_FFI)) {
     lua_State *L = ls->L;
     ctype_loadffi(L);
-#else
-    return 0;
-#endif
   }
+#endif
   if ((flags & BCDUMP_F_STRIP)) {
     ls->chunkname = lj_str_newz(ls->L, *ls->chunkarg == BCDUMP_HEAD1 ? "=?" : ls->chunkarg);
   } else {

@@ -4,6 +4,10 @@
 |
 |.arch ppc
 |.section code_op, code_sub
+
+|// Offset of GCHeader.gct: sizeof(GCRef) + sizeof(marked).
+|// GCRef is 8 bytes under LJ_GC64 -> 8+1 = 9; otherwise 4 bytes -> 4+1 = 5.
+|// See the .if GC64 selectors in the BC_KCDATA cases below.
 |
 |.actionlist build_actionlist
 |.globals GLOB_
@@ -1248,6 +1252,16 @@ static void build_subroutines(BuildCtx *ctx)
   |  addi PC, TMP1, FRAME_CONT
   |   mr BASE, CRET1
   |  li NARGS8:RC, 16			// 2 args for func(o1, o2).
+  |  b ->vm_call_dispatch
+  |
+  |->vmeta_binop3:
+  |  // BASE = old base, CRET1 = new base, stack = cont/func/o1/o2/true
+  |  sub TMP1, CRET1, BASE
+  |   stw PC, -16(CRET1)		// [cont|PC]
+  |   mr TMP2, BASE
+  |  addi PC, TMP1, FRAME_CONT
+  |   mr BASE, CRET1
+  |  li NARGS8:RC, 24			// 3 args for func(o1, o2, true).
   |  b ->vm_call_dispatch
   |
   |->vmeta_len:
@@ -3076,12 +3090,17 @@ static void build_subroutines(BuildCtx *ctx)
   |   decode_RA8 RA, INS
   |  lpx TMP0, DISPATCH, TMP1
   |  mtctr TMP0
-  |  cmplwi TMP1, BC_FUNCF*4		// Function header?
-  |  bge >2
+  |  cmplwi TMP1, BC_FUNCF*4	// Function header?
+  |  bge >4
   |   decode_RB8 RB, INS
   |   decode_RD8 RD, INS
   |   decode_RC8 RC, INS
   |  bctr
+  |4:
+  |  cmplwi TMP1, BC_IDIV*4	// Function header?
+  |  blt >3
+  |  cmplwi TMP1, BC__MAX*4	// Appended normal op?
+  |  blt >6
   |2:
   |  cmplwi TMP1, (BC_FUNCC+2)*4	// Fast function?
   |  blt >3
@@ -3099,6 +3118,11 @@ static void build_subroutines(BuildCtx *ctx)
   |3:
   |   subi RC, MULTRES, 8
   |   add RA, RA, BASE
+  |  bctr
+  |6:  // Appended normal instruction dispatch.
+  |   decode_RB8 RB, INS
+  |   decode_RD8 RD, INS
+  |   decode_RC8 RC, INS
   |  bctr
   |
   |5:  // Dispatch to static entry of original ins replaced by BC_JLOOP.
@@ -4314,6 +4338,23 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_DIVVN: case BC_DIVNV: case BC_DIVVV:
     |  ins_arithfp fdiv
     break;
+  case BC_IDIV:
+    |  ins_arithpre
+    |.if FPU
+    |  fdiv FARG1, f14, f15
+    |  blex floor
+    |  ins_next1
+    |  stfdx FARG1, BASE, RA
+    |  ins_next2
+    |.else
+    |  blex __divdf3
+    |  blex floor
+    |  ins_next1
+    |  stwux CRET1, RA, BASE
+    |  stw CRET2, 4(RA)
+    |  ins_next2
+    |.endif
+    break;
   case BC_MODVN:
     |  ins_arith intmod, fpmod, sfpmod
     break;
@@ -4346,6 +4387,32 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  stw CARG2, 4(RA)
     |.endif
     |  ins_next2
+    break;
+
+  case BC_COMPOUND:
+    |  // RA = dst/left*8, RB = right*8, RC = subop*8.
+    |  srwi CARG4, RC, 3
+    |   add CARG3, BASE, RB
+    |  add CARG2, BASE, RA
+    |   mr CARG1, L
+    |  stp BASE, L->base
+    |   stw PC, SAVE_PC
+    |  bl extern lj_meta_compound  // (lua_State *L, TValue *ra, cTValue *rb, BCReg op)
+    |  cmplwi CRET1, 0
+    |   lp BASE, L->base
+    |  beq ->cont_nop
+    |  b ->vmeta_binop3
+    break;
+  case BC_VARGT:
+    |  // RA = dst*8, RD = fixed numparams*8.
+    |  srwi CARG3, RD, 3
+    |   add CARG2, BASE, RA
+    |  mr CARG1, L
+    |   stp BASE, L->base
+    |  stw PC, SAVE_PC
+    |  bl extern lj_meta_vargt     // (lua_State *L, TValue *dst, BCReg numparams)
+    |  lp BASE, L->base
+    |  ins_next
     break;
 
   case BC_CAT:
@@ -4471,18 +4538,21 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  ins_next2
     break;
   case BC_KCDATA:
-    |.if FFI
-    |  // RA = dst*8, RD = cdata_const*8 (~)
+    |  // RA = dst*8, RD = GC const*8 (~)
     |  srwi TMP1, RD, 1
     |  subfic TMP1, TMP1, -4
     |  ins_next1
-    |  lwzx TMP0, KBASE, TMP1		// KBASE-4-cdata_const*4
-    |  lbz TMP2, 9(TMP0)
+    |  lwzx TMP0, KBASE, TMP1		// KBASE-4-GC_const*4
+    |  mr TMP1, TMP0
+    |.if GC64
+    |  lbz TMP2, 9(TMP1)
+    |.else
+    |  lbz TMP2, 5(TMP1)
+    |.endif
     |  not TMP2, TMP2
     |  stwux TMP2, RA, BASE
     |  stw TMP0, 4(RA)
     |  ins_next2
-    |.endif
     break;
   case BC_KSHORT:
     |  // RA = dst*8, RD = int16_literal*8

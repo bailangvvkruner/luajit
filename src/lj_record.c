@@ -800,7 +800,7 @@ static TRef rec_call_specialize(jit_State *J, GCfunc *fn, TRef tr)
   if (isluafunc(fn)) {
     GCproto *pt = funcproto(fn);
     /* Too many closures created? Probably not a monomorphic function. */
-    if (pt->flags >= PROTO_CLC_POLY) {  /* Specialize to prototype instead. */
+    if ((pt->flags & PROTO_CLC_MASK) >= PROTO_CLC_POLY) {  /* Specialize to prototype instead. */
       TRef trpt = emitir(IRT(IR_FLOAD, IRT_PGC), tr, IRFL_FUNC_PC);
       emitir(IRTG(IR_EQ, IRT_PGC), trpt, lj_ir_kptr(J, proto_bc(pt)));
       (void)lj_ir_kgc(J, obj2gco(pt), IRT_PROTO);  /* Prevent GC of proto. */
@@ -1793,7 +1793,7 @@ static TRef rec_upvalue(jit_State *J, uint32_t uv, TRef val)
     TRef tr, kfunc;
     lj_assertJ(val == 0, "bad usage");
     if (!tref_isk(fn)) {  /* Late specialization of current function. */
-      if (J->pt->flags >= PROTO_CLC_POLY)
+      if ((J->pt->flags & PROTO_CLC_MASK) >= PROTO_CLC_POLY)
 	goto noconstify;
       kfunc = lj_ir_kfunc(J, J->fn);
       emitir(IRTG(IR_EQ, IRT_FUNC), fn, kfunc);
@@ -2218,6 +2218,26 @@ static void rec_comp_fixup(jit_State *J, const BCIns *pc, int cond)
 }
 
 /* Record the next bytecode instruction (_before_ it's executed). */
+/* Map GC object type tag to the corresponding IR type. BC_KCDATA may
+** refer to arbitrary GC constants after the Global+ VKGC extension; do not
+** blindly cast gct to IRType. Abort the trace for unsupported object types.
+*/
+static IRType rec_gct2irt(jit_State *J, GCobj *o)
+{
+  switch (o->gch.gct) {
+  case ~LJ_TSTR: return IRT_STR;
+  case ~LJ_TTHREAD: return IRT_THREAD;
+  case ~LJ_TPROTO: return IRT_PROTO;
+  case ~LJ_TFUNC: return IRT_FUNC;
+  case ~LJ_TCDATA: return IRT_CDATA;
+  case ~LJ_TTAB: return IRT_TAB;
+  case ~LJ_TUDATA: return IRT_UDATA;
+  default:
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+    return IRT_NIL;  /* Unreachable. */
+  }
+}
+
 void lj_record_ins(jit_State *J)
 {
   cTValue *lbase;
@@ -2575,7 +2595,7 @@ void lj_record_ins(jit_State *J)
     break;
   case BC_KCDATA: {
     GCobj *o = proto_kgc(J->pt, ~(ptrdiff_t)rc);
-    rc = lj_ir_kgc(J, o, (IRType)o->gch.gct);
+    rc = lj_ir_kgc(J, o, rec_gct2irt(J, o));
     break;
   }
 

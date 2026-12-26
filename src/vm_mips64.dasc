@@ -7,6 +7,10 @@
 |
 |.arch mips64
 |.section code_op, code_sub
+
+|// Offset of GCHeader.gct: sizeof(GCRef) + sizeof(marked).
+|// GCRef is 8 bytes under LJ_GC64 -> 8+1 = 9; otherwise 4 bytes -> 4+1 = 5.
+|// See the .if GC64 selectors in the BC_KCDATA cases below.
 |
 |.actionlist build_actionlist
 |.globals GLOB_
@@ -1006,6 +1010,16 @@ static void build_subroutines(BuildCtx *ctx)
   |   move BASE, CRET1
   |  b ->vm_call_dispatch
   |.  li NARGS8:RC, 16			// 2 args for func(o1, o2).
+  |
+  |->vmeta_binop3:
+  |  // BASE = old base, CRET1 = new base, stack = cont/func/o1/o2/true
+  |  dsubu TMP1, CRET1, BASE
+  |   sd PC, -24(CRET1)			// [cont|PC]
+  |   move TMP2, BASE
+  |  daddiu PC, TMP1, FRAME_CONT
+  |   move BASE, CRET1
+  |  b ->vm_call_dispatch
+  |.  li NARGS8:RC, 24			// 3 args for func(o1, o2, true).
   |
   |->vmeta_len:
   |  // CARG2 already set by BC_LEN.
@@ -2617,15 +2631,23 @@ static void build_subroutines(BuildCtx *ctx)
   |    sltiu TMP2, TMP1, BC_FUNCF*8
   |  ld AT, 0(TMP0)
   |   decode_RA8a RA, INS
-  |    beqz TMP2, >2
+  |    beqz TMP2, >4
   |.  decode_RA8b RA
   |  ld KBASE, PC2PROTO(k)(TMP3)
   |  jr AT
   |.  decode_RD8b RD
-  |2:
-  |  sltiu TMP2, TMP1, (BC_FUNCC+2)*8	// Fast function?
+  |4:
+  |  sltiu TMP2, TMP1, BC_IDIV*8	// Function header?
   |  bnez TMP2, >3
-  |.  ld TMP1, FRAME_PC(BASE)
+  |.  nop
+  |  sltiu TMP2, TMP1, BC__MAX*8	// Appended normal op?
+  |  beqz TMP2, >2
+  |.  nop
+  |  ld KBASE, PC2PROTO(k)(TMP3)
+  |  jr AT
+  |.  decode_RD8b RD
+  |2:  // Check frame below fast function.
+  |  ld TMP1, FRAME_PC(BASE)
   |  // Check frame below fast function.
   |  andi TMP0, TMP1, FRAME_TYPE
   |  bnez TMP0, >3			// Trace stitching continuation?
@@ -4072,6 +4094,37 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_DIVNV: case BC_DIVVV:
     |  ins_arithpre ->BC_DIVVN_Z
     break;
+  case BC_IDIV:
+    |  ins_arithpre none
+    |  ld CARG1, 0(RB)
+    |   ld CARG2, 0(RC)
+    |  gettp TMP0, CARG1
+    |   gettp TMP1, CARG2
+    |  sltu AT, TMP0, TISNUM
+    |   sltu TMP0, TMP1, TISNUM
+    |  and AT, AT, TMP0
+    |  beqz AT, ->vmeta_arith
+    |.  daddu RA, BASE, RA
+    |.if FPU
+    |  ldc1 FARG1, 0(RB)
+    |   ldc1 FARG2, 0(RC)
+    |  bal ->vm_floor
+    |.  div.d FARG1, FARG1, FARG2
+    |  ins_next1
+    |  sdc1 FRET1, 0(RA)
+    |  ins_next2
+    |.else
+    |  load_got __divdf3
+    |  call_extern
+    |.  nop
+    |  load_got floor
+    |  call_extern
+    |.  move CARG1, CRET1
+    |  ins_next1
+    |  sd CRET1, 0(RA)
+    |  ins_next2
+    |.endif
+    break;
   case BC_MODVN:
     |  ins_arith modi, fpmod, sfpmod, ->BC_MODVN_Z
     break;
@@ -4103,6 +4156,37 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  sd CRET1, 0(RA)
     |.endif
     |  ins_next2
+    break;
+
+  case BC_COMPOUND:
+    |  decode_RB8a RB, INS
+    |   decode_RB8b RB
+    |  srl CARG4, INS, 16
+    |   andi CARG4, CARG4, 0xff
+    |  // RA = dst/left*8, RB = right*8, CARG4 = subop.
+    |  daddu CARG3, BASE, RB
+    |   daddu CARG2, BASE, RA
+    |  sd BASE, L->base
+    |   sd PC, SAVE_PC
+    |  load_got lj_meta_compound
+    |  call_intern lj_meta_compound
+    |.  move CARG1, L
+    |  beqz CRET1, ->cont_nop
+    |.  ld BASE, L->base
+    |  b ->vmeta_binop3
+    |.  nop
+    break;
+  case BC_VARGT:
+    |  // RA = dst*8, INS = instruction (D = fixed numparams).
+    |  daddu CARG2, BASE, RA
+    |   srl CARG3, INS, 16
+    |  sd BASE, L->base
+    |   sd PC, SAVE_PC
+    |  load_got lj_meta_vargt
+    |  call_intern lj_meta_vargt
+    |.  move CARG1, L
+    |  ld BASE, L->base
+    |  ins_next
     break;
 
   case BC_CAT:
@@ -4204,18 +4288,20 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  ins_next2
     break;
   case BC_KCDATA:
-    |.if FFI
-    |  // RA = dst*8, RD = cdata_const*8 (~)
+    |  // RA = dst*8, RD = GC const*8 (~)
     |  dsubu TMP1, KBASE, RD
     |  ins_next1
-    |  ld TMP0, -8(TMP1)		// KBASE-8-cdata_const*8
+    |  ld TMP0, -8(TMP1)		// KBASE-8-GC_const*8
+    |.if GC64
     |   lbu TMP2, 9(TMP0)
+    |.else
+    |   lbu TMP2, 5(TMP0)
+    |.endif
     |   nor TMP2, r0, TMP2
     |  daddu RA, BASE, RA
     |   settp TMP0, TMP2
     |  sd TMP0, 0(RA)
     |  ins_next2
-    |.endif
     break;
   case BC_KSHORT:
     |  // RA = dst*8, RD = int16_literal*8

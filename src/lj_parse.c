@@ -672,7 +672,7 @@ static void expr_toreg_nobranch(FuncState *fs, ExpDesc *e, BCReg reg)
 #endif
   } else if (e->k == VKGC) {
     TValue *tv = &e->u.nval;
-    fs->flags |= PROTO_FFI;
+    if (tviscdata(tv)) fs->flags |= PROTO_FFI;
     ins = BCINS_AD(BC_KCDATA, reg,
 		   const_gc(fs, gcV(tv), (uint32_t)itype(tv)));
   } else if (e->k == VRELOCABLE) {
@@ -2246,7 +2246,7 @@ static BCIns gp_make_const_ins(FuncState *fs, cTValue *tv, BCReg reg)
     return BCINS_AD(BC_KNUM, reg, const_num(fs, &e));
   }
   if (tvistab(tv) || tvisfunc(tv) || tviscdata(tv)) {
-    fs->flags |= PROTO_FFI;
+    if (tviscdata(tv)) fs->flags |= PROTO_FFI;
     return BCINS_AD(BC_KCDATA, reg,
                     const_gc(fs, gcV(tv), (uint32_t)itype(tv)));
   }
@@ -3146,7 +3146,7 @@ static void proto_begin(FuncState *fs, BCLine line, BCReg nparams)
 /* Finish a function prototype. */
 static void proto_finish(LexState *ls, ExpDesc *e, ptrdiff_t oldbase)
 {
-  MSize flags = (ls->fs->flags & (PROTO_FFI|PROTO_BITOP));
+  MSize flags = (ls->fs->flags & (PROTO_FFI|PROTO_BITOP|PROTO_NOJIT));
   GCproto *pt;
   FuncState *pfs;
   ls->lastline = ls->linenumber;

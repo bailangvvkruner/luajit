@@ -402,13 +402,22 @@ typedef struct GCproto {
 #define PROTO_NOJIT		0x08	/* JIT disabled for this function. */
 #define PROTO_ILOOP		0x10	/* Patched bytecode with ILOOP etc. */
 #define PROTO_BITOP		0x80	/* Uses bit operator bytecodes. */
-/* Only used during parsing. */
+/* Only used during parsing. They share bits with the closure counter and
+** are always cleared before a prototype is finalized or loaded from a dump.
+*/
 #define PROTO_HAS_RETURN	0x20	/* Already emitted a return. */
 #define PROTO_FIXUP_RETURN	0x40	/* Need to fixup emitted returns. */
-/* Top bits used for counting created closures. */
-#define PROTO_CLCOUNT		0x20	/* Base of saturating 3 bit counter. */
-#define PROTO_CLC_BITS		3
-#define PROTO_CLC_POLY		(3*PROTO_CLCOUNT)  /* Polymorphic threshold. */
+/* Two bits used for a saturating closure counter (0..3, one step per closure).
+** PROTO_BITOP occupies bit 0x80 independently, so all closure-counter code
+** must mask with PROTO_CLC_MASK instead of comparing the full flags byte.
+*/
+#define PROTO_CLCOUNT		0x20	/* One step of the 2 bit counter. */
+#define PROTO_CLC_BITS		2	/* Number of counter bits (0x20 and 0x40). */
+#define PROTO_CLC_MASK		(3*PROTO_CLCOUNT)  /* Both counter bits. */
+#define PROTO_CLC_POLY		(3*PROTO_CLCOUNT)  /* Polymorphic threshold (count 3). */
+/* Persistent flags serialized in the bytecode dump phead flags byte. */
+#define PROTO_DUMP_MASK \
+  (PROTO_CHILD|PROTO_VARARG|PROTO_FFI|PROTO_NOJIT|PROTO_BITOP)
 
 #define PROTO_UV_LOCAL		0x8000	/* Upvalue for local slot. */
 #define PROTO_UV_IMMUTABLE	0x4000	/* Immutable upvalue. */
