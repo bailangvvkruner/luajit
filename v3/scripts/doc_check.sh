@@ -33,6 +33,8 @@ v3/docs/CTFE_PROTOTYPE.md
 v3/docs/SERIALIZER_ENVELOPE.md
 v3/docs/XI_SSA_M0.md
 v3/docs/XI_SSA_PROOF.md
+v3/docs/XI_SSA_M1.md
+v3/docs/XI_SSA_M1_PROOF.md
 v3/docs/PATTERN_REWRITE.md
 v3/docs/FFI_V3.md
 v3/docs/GLOBAL_PLUS.md

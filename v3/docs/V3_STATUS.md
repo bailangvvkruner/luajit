@@ -51,7 +51,8 @@
 | `v3/docs-final-sync` | `9c27068` (merge `b79704e`) | 文档同步：新增 `v3/README.md`、修正过期声明/计数，`doc_check.sh` 0 failures |
 | `v3/enhance-selfhost-tco` | `110cf84` (merge `0ff2f0a`) | selfhost `TAILCALL` 帧复用 TCO、全局 `host_depth`/`max_reentry=256` 重入预算与错误恢复、内部 chunk 路径过滤修正、`19_stack_tco.lua` |
 | `v3/core-xi-ssa` | `97537b0`,`daf508f`,`07c30e8`,`eaf2d59`,`87ed571` (merge `2e097d4`,`9af9291`) | **核心 XI-SSA M0**：bytecode→CFG-SSA／PHI/verifier、无字节码 C 解释器、`require("jit.xi").compile`、标量数值/布尔子集、独立 12207 检查差分 harness、UBSan null-memset 修复 |
-| `v3-integ` | `9af9291` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0 核心切片**；远程构建/test/v3/luajit2/luajit3/独立 harness 已验证（见 §2.11 与 §3） |
+| `v3/core-xi-m1` / `v3/core-xi-m1-verify` | `4f74207`,`6a78100`,`5c306e6`,`3d6b80a`,`cbb6bf5` (merge `89d0bba`,`54b0b74`) | **核心 XI-SSA M1**：真实 `TValue`、字符串常量（proto KGc 索引）、局部表 `TNEW/TDUP`、原始表读写、入口/运行时 guard、安全 mid-run 回退、写屏障/GC；独立 M1 8273 checks + 扩展 M0 13285 checks，H11–H18 全 PASS |
+| `v3-integ` | `54b0b74` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1 核心切片**；远程 clean build/test/v3 50×2、luajit2/luajit3、matrix、ASan、独立 harness 已验证（见 §2.11/§2.12 与 §3） |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
 `v3/selfhost/README.md`、`v3/ctfe/README.md`、`v3/serializer/README.md`、
@@ -283,6 +284,34 @@
   无 trace recorder/JIT 统一；`stats` 为进程全局；`GCproto` 增加一个 MRef 字段（不改变
   dump 线格式）。详见 `v3/docs/XI_SSA_M0.md` 与 `v3/docs/XI_SSA_PROOF.md`。
 
+### 2.12 核心进展：XI-SSA M1 真实值/字符串/局部表/守卫回退（`v3/core-xi-m1`）
+
+> M1 是 M0 之上的第二个可执行垂直切片：**不是完整 XI-SSA/JIT/VM 实现**。
+
+- **一般值**：`PARAM`/`MOV`/PHI/`RET1` 可承载任意合法 Lua `TValue`（值仍在 Lua 栈
+  `TValue` 槽，IR 不持有 GC 指针）。字符串常量 `XI_C_STR` 只保存 proto KGc 索引；
+  `XI_C_NUM/NIL/BOOL` 保持标量。
+- **表语义**：`TNEW`/`TDUP` 分配局部表（TDUP 模板表仅存 proto KGc 索引 + `lj_tab_dup`，
+  支持 `{1,2}` 等常量表字面量；作为明确文档化的 M1 扩展）；原始表读
+  `TGETV/TGETS/TGETB` 与写 `TSETV/TSETS/TSETB`；不使用 `__index/__newindex`，
+  输入/加载表读要求 `metatable == NULL`，否则回退；写操作仅允许对本函数 TNEW/TDUP
+  局部表（跨 MOV/PHI 的局部性分析，写输入/加载表干净拒绝）。每次写入执行
+  `lj_gc_barriert`；`TNEW/TDUP` 前执行 `lj_gc_check_fixtop` 并按栈顶重建 `vals`。
+- **守卫/回退**：函数入口参数 guard 元数据（`XI_PREQ_NUM`/`XI_PREQ_TAB`）在 verifier
+  中重新推导并交叉校验；M0 数字必需参数的“回退前 0 XI 指令/原参数调用”行为保持。
+  mid-run guard（算术/有序比较非数值、非原始 equality、非法表基/键/metatable）
+  返回安全回退标记，wrapper 恢复栈顶按原参数重调原函数；因接受子集对外无副作用
+  （只读输入表 + 只写不可逃逸局部表），重启安全。`fallbacks/midfallbacks/deopts/
+  executed/xi_insns` 语义在 `XI_SSA_M1.md` 文档化。
+- **拒绝范围**：calls/globals/upvalues/varargs/闭包/多返回/元方法执行/FFI/coroutine/
+  `^`/`//`/位运算/for/LEN/CAT/SETLIST/TSETM/输入表写/模板表以外 GC 常量等仍干净拒绝
+  `nil, err`；原函数可用、dump 字节不变、sidecar 不序列化。
+- **验证**：M1 远程 clean build `LuaJIT 2.1.1798310321`/合并头 `2.1.1798312431`（0 warning）；
+  `xi_ssa_m1.lua`/`xi_ssa_m0.lua` PASS 双模式；独立 M1 diff **8273 checks** 与扩展 M0 diff
+  **13285 checks** default/`-joff` 全 PASS；全 `test/v3/run.sh` **50×2=100 次调用 RC=0**；
+  独立审查 H11–H18 全 PASS（TDUP 经主代理合同修订为接受扩展后重跑通过）；无 `lj_xi*`
+  ASan/UBSan 诊断。详见 `v3/docs/XI_SSA_M1.md` 与 `v3/docs/XI_SSA_M1_PROOF.md`。
+
 ### 2.10 工程化 / 可移植 CI / 交叉架构验证
 - `v3/scripts/gate.sh` 去除硬编码 arena，支持 `LUAJIT_ARENA`、自动探测、显式
   `V3_BENCH_DIR`/`V3_TESTS_DIR`；缺失外部套件明确 SKIP（`V3_STRICT_EXTERNAL=1` 失败）；
@@ -309,13 +338,17 @@
   `/workspace/luajit3/{gate_final2,matrix_final2,crossbuild_final2,asan_final2}.log`）：
   - `crossbuild.sh` all targets **pass=14 skip=5 fail=0**（x64/x86 全量+smoke；
     arm64/arm/ppc/mips/mips64 静态 dasc/buildvm/`lj_vm.S` 生成通过，缺交叉工具链项明确 SKIP）。
-  - `matrix.sh` **pass=60 skip=3 fail=0**（default/noffi/gc64；arena smoke SKIP）。
+  - `matrix.sh` **pass=60 skip=3 fail=0**（default/noffi/gc64；arena smoke SKIP；M1 合并后重跑）。
   - `asan.sh`（`ASAN_DETECT_LEAKS=0`，CI 口径 `V3_ASAN_SKIP_SELFHOST=1`）：
-    历史 46 脚本树 95 个 PASS、1467 行既有 recover-mode UBSan；**当前 XI 树
-    `9af9291` 扩展选择器后 49 文件×2 模式 = 99 PASS、1624 行既有 core
-    recover-mode UBSan、`lj_xi*` 0 条**，均无 ASan/LSan 错误，
+    历史 46 脚本树 95 个 PASS、1467 行既有 recover-mode UBSan；M0 树 49 文件×2 =
+    99 PASS；**当前 M1 树 `54b0b74` 51 文件×2 模式 = 103 PASS、1752 行既有 core
+    recover-mode UBSan、4 个 xi 测试日志 `lj_xi*` 0 条**，无 ASan/LSan 错误，
     **ASAN/UBSAN CHECKS PASSED**；排除 2 个 exact child-stdio 测试
     （`global_plus_cli.lua`/`global_plus_linter.lua`）。
+  - **M1 当前树最终远程验证**（`54b0b74`，`LuaJIT 2.1.1798312431`）：clean build 0
+    warning；`xi_ssa_m0/m1/diff/m1_diff` 双模式全 PASS；`test/v3/run.sh` 100 次调用
+    RC=0/0 FAIL；`luajit2_test` 508、`luajit3_test` 11/11；`doc_check` 0 failures；
+    ASan 见上；matrix 见上。
 
 ## 3. 验证与测试计数（final integration tree）
 
@@ -328,14 +361,14 @@
   输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：48 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 2）。其中 `pattern_bench.lua`、
+- **`test/v3/*.lua`：50 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 4：`xi_ssa_m0`、`xi_ssa_m1`、
+  `xi_ssa_diff`、`xi_ssa_m1_diff`）。其中 `pattern_bench.lua`、
   `global_plus_microbench.lua` 是 2 个内部计时基准；`run_gc_tests.lua` 是包装器。
-  默认 gate 运行 48×default/`-joff` = **96 次调用**；`V3_CHECK_INTERNAL_BENCH=0`/
-  quick 跳过 2 个基准后 46×2 = **92 次调用**。确定性测试默认/`-joff` 输出逐字节
-  相等，排除 `pattern_redos.lua` 与 2 个计时基准。最终集成树远程全量实测
-  **48×2=96 次调用 RC=0**（含 `xi_ssa_m0`/`xi_ssa_diff`）；另 matrix 在
-  default/noffi/gc64 三变体 60 PASS（历史树）。
+  默认 gate 运行 50×default/`-joff` = **100 次调用**；`V3_CHECK_INTERNAL_BENCH=0`/
+  quick 跳过 2 个基准后 48×2 = **96 次调用**。确定性测试默认/`-joff` 输出逐字节
+  相等，排除 `pattern_redos.lua` 与 2 个计时基准。当前 M1 集成树远程全量实测
+  **50×2=100 次调用 RC=0、0 FAIL**（含四个 xi 测试）；matrix 当前树 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、
@@ -367,11 +400,13 @@
 
 ## 4. 与 #1092 的差距 / 诚实边界
 
-- **完整 XI-SSA 统一 C 引擎/替换官方 VM**：仅完成 M0 垂直切片（`src/lj_xi*`：
-  可选 GCproto 字节码→CFG-SSA/PHI/verifier + 标量数值/布尔 C 解释器、精确回退、
-  独立 12207 检查差分测试）；完整统一 IR 所有层级、序列化、JIT/VM 替换与 selfhost
-  独立 bootstrap 仍未完成。已有纯 Lua selfhost SSA IR 与官方 trace JIT fallback
-  改进；不声称已替换官方 C 解释器/JIT。
+- **完整 XI-SSA 统一 C 引擎/替换官方 VM**：完成 M0 标量切片 + M1 真实值/字符串/
+  局部表 TNEW/TDUP/原始表读写/guard/安全回退切片（`src/lj_xi*`；独立 13285 + 8273
+  checks 差分验证、H11–H18 全 PASS，M0 性能 probe ~3.7x `-joff`、~28x trace JIT）；
+  仍未完成完整统一 IR 所有层级、calls/upvalues/globals/varargs/多返回/元方法执行/
+  FFI/coroutine/输入表写/deopt 快照/XI 序列化/JIT/VM 替换与 selfhost 独立 bootstrap。
+  已有纯 Lua selfhost SSA IR 与官方 trace JIT fallback 改进；不声称已替换官方 C
+  解释器/JIT。
 - **自托管淘汰手写 `*.dasc`**：未完成；原型运行在宿主 LuaJIT 上（host `loadfile`/io/os/
   arg、lib primitives、VM0 为宿主 Lua），无 standalone ELF/C seed/独立 IR loader；全模块
   固定点只证明 C0/C1/C2 对同一源生成相同确定性 IR dump + verifier 通过，codec smoke 的

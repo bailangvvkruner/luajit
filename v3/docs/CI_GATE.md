@@ -93,18 +93,18 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The current tree has **48 scripts**:
+`pattern_redos.lua`). The current tree has **50 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 + `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
 `global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
-`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 2
-(`xi_ssa_m0`, `xi_ssa_diff`).
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 4
+(`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_diff`, `xi_ssa_m1_diff`).
 The two internal benchmarks are `pattern_bench.lua` and
-`global_plus_microbench.lua`; default gate runs all 48 in both modes
-(96 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 46 in both
-modes (92 invocations) and prints `SKIP` lines for the two benchmarks.
+`global_plus_microbench.lua`; default gate runs all 50 in both modes
+(100 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 48 in both
+modes (96 invocations) and prints `SKIP` lines for the two benchmarks.
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
 default and `-joff` modes; mismatches fail the gate. `v3/tests/jit_*.lua` has
 **9 tests** at base (see section 2 order 5): they run in default and `-joff`
@@ -156,7 +156,7 @@ Modes:
 - Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
   `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
   `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
-  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 46 non-benchmark
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 48 non-benchmark
   `test/v3/*.lua` scripts in default + `-joff` (internal benchmarks print
   `SKIP`).
 
@@ -195,8 +195,8 @@ Notes:
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 49 files x 2 modes (including
-  `xi_ssa_*.lua`); `ctfe_memory.lua`,
+  the slow ~469s suite). This resolves to 51 files x 2 modes (including
+  the four `xi_ssa_*.lua` files); `ctfe_memory.lua`,
   `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and `dump_compat.lua`
   are covered by the normal gate but are not in the current ASan selector
   (`asan.sh` was last expanded by the tooling pass).
