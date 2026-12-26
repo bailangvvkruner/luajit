@@ -408,6 +408,13 @@ typedef struct GCproto {
 #define PROTO_CLCOUNT		0x20	/* Base of saturating 3 bit counter. */
 #define PROTO_CLC_BITS		3
 #define PROTO_CLC_POLY		(3*PROTO_CLCOUNT)  /* Polymorphic threshold. */
+/* Persistent flags serialized in the bytecode dump phead flags byte.
+** Bit 0x80 was PROTO_BITOP in older dumps; it is accepted on load but
+** stripped, since the closure counter now owns the full top 3 bits.
+*/
+#define PROTO_DUMP_MASK \
+  (PROTO_CHILD|PROTO_VARARG|PROTO_FFI|PROTO_NOJIT)
+#define PROTO_DUMP_LEGACY_BITOP	0x80
 
 #define PROTO_UV_LOCAL		0x8000	/* Upvalue for local slot. */
 #define PROTO_UV_IMMUTABLE	0x4000	/* Immutable upvalue. */

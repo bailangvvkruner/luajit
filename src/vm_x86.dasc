@@ -8,6 +8,10 @@
 |.arch x86
 |.endif
 |.section code_op, code_sub
+
+|// Offset of GCHeader.gct: sizeof(GCRef) + sizeof(marked).
+|// GCRef is 8 bytes under LJ_GC64 -> 8+1 = 9; otherwise 4 bytes -> 4+1 = 5.
+|// See the .if GC64 selectors in the BC_KCDATA cases below.
 |
 |.actionlist build_actionlist
 |.globals GLOB_
@@ -1317,6 +1321,15 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov [RA-12], PC			// [cont|PC]
   |  lea PC, [RC+FRAME_CONT]
   |  mov NARGS:RD, 2+1			// 2 args for func(o1, o2).
+  |  jmp ->vm_call_dispatch
+  |
+  |->vmeta_binop3:
+  |  // BASE = base, RC = new base, stack = cont/func/o1/o2/true
+  |  mov RA, RC
+  |  sub RC, BASE
+  |  mov [RA-12], PC			// [cont|PC]
+  |  lea PC, [RC+FRAME_CONT]
+  |  mov NARGS:RD, 3+1			// 3 args for func(o1, o2, true).
   |  jmp ->vm_call_dispatch
   |
   |->vmeta_len:
@@ -2973,6 +2986,11 @@ static void build_subroutines(BuildCtx *ctx)
   |  je >5
   |  cmp OP, BC_FUNCF			// Function header?
   |  jb >3
+  |  cmp OP, BC_IDIV			// Appended normal op?
+  |  jb >6
+  |  cmp OP, BC__MAX
+  |  jb >3
+  |6:
   |  cmp OP, BC_FUNCC+2			// Fast function?
   |  jae >4
   |2:
@@ -4116,6 +4134,20 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_DIVVN: case BC_DIVNV: case BC_DIVVV:
     |  ins_arith divsd
     break;
+  case BC_IDIV:
+    |  ins_ABC
+    |  checknum RB, ->vmeta_arith_vv
+    |  checknum RC, ->vmeta_arith_vv
+    |  movsd xmm0, qword [BASE+RB*8]
+    |  divsd xmm0, qword [BASE+RC*8]
+    |.if X64
+    |  call ->vm_floor
+    |.else
+    |  call ->vm_floor_sse
+    |.endif
+    |  ins_arithpost
+    |  ins_next
+    break;
   case BC_MODVN:
     |  ins_arithpre movsd, xmm1
     |->BC_MODVN_Z:
@@ -4142,6 +4174,67 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |.else
     |  fstp qword [BASE+RA*8]
     |.endif
+    |  ins_next
+    break;
+
+  case BC_COMPOUND:
+    |  ins_ABC	// RA = dst/left, RB = right, RC = subop.
+    |  lea RA, [BASE+RA*8]
+    |  lea RB, [BASE+RB*8]
+    |.if X64WIN
+    |  mov CARG3d, RB
+    |  mov CARG4d, RC
+    |  mov L:RB, SAVE_L
+    |  mov L:RB->base, BASE		// Caveat: CARG2d == BASE.
+    |  mov CARG2d, RA
+    |  mov CARG1d, L:RB			// Caveat: CARG1d == RA.
+    |.elif X64
+    |  mov CARG2d, RA
+    |  mov CARG4d, RC			// Caveat: CARG4d == RA.
+    |  mov L:CARG1d, SAVE_L
+    |  mov L:CARG1d->base, BASE		// Caveat: CARG3d == BASE.
+    |  mov CARG3d, RB
+    |  mov L:RB, L:CARG1d
+    |.else
+    |  mov ARG3, RB
+    |  mov L:RB, SAVE_L
+    |  mov ARG4, RC
+    |  mov ARG2, RA
+    |  mov ARG1, L:RB
+    |  mov L:RB->base, BASE
+    |.endif
+    |  mov SAVE_PC, PC
+    |  call extern lj_meta_compound	// (lua_State *L, TValue *ra, cTValue *rb, BCReg op)
+    |  mov BASE, L:RB->base
+    |  test RC, RC
+    |  jz ->cont_nop
+    |  jmp ->vmeta_binop3
+    break;
+  case BC_VARGT:
+    |  ins_AD	// RA = dst slot, RD = fixed numparams.
+    |  lea RA, [BASE+RA*8]
+    |.if X64WIN
+    |  mov CARG3d, RC
+    |  mov L:RB, SAVE_L
+    |  mov L:RB->base, BASE		// Caveat: CARG2d == BASE.
+    |  mov CARG2d, RA
+    |  mov CARG1d, L:RB			// Caveat: CARG1d == RA.
+    |.elif X64
+    |  mov L:CARG1d, SAVE_L
+    |  mov L:CARG1d->base, BASE		// Caveat: CARG3d == BASE.
+    |  mov CARG2d, RA
+    |  mov CARG3d, RC
+    |  mov L:RB, L:CARG1d
+    |.else
+    |  mov ARG2, RA
+    |  mov ARG3, RC
+    |  mov L:RB, SAVE_L
+    |  mov L:RB->base, BASE
+    |  mov ARG1, L:RB
+    |.endif
+    |  mov SAVE_PC, PC
+    |  call extern lj_meta_vargt	// (lua_State *L, TValue *dst, BCReg numparams)
+    |  mov BASE, L:RB->base
     |  ins_next
     break;
 
@@ -4278,15 +4371,17 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  ins_next
     break;
   case BC_KCDATA:
-    |.if FFI
-    |  ins_AND	// RA = dst, RD = cdata const (~)
+    |  ins_AND	// RA = dst, RD = GC const (~)
     |  mov RD, [KBASE+RD*4]
     |  mov [BASE+RA*8], RD
+    |.if GC64
     |  movzx RD, byte [RD+9]
+    |.else
+    |  movzx RD, byte [RD+5]
+    |.endif
     |  not RD
     |  mov dword [BASE+RA*8+4], RD
     |  ins_next
-    |.endif
     break;
   case BC_KSHORT:
     |  ins_AD	// RA = dst, RD = signed int16 literal

@@ -4,6 +4,10 @@
 |
 |.arch x64
 |.section code_op, code_sub
+
+|// Offset of GCHeader.gct: sizeof(GCRef) + sizeof(marked).
+|// GCRef is 8 bytes under LJ_GC64 -> 8+1 = 9; otherwise 4 bytes -> 4+1 = 5.
+|// See the .if GC64 selectors in the BC_KCDATA cases below.
 |
 |.actionlist build_actionlist
 |.globals GLOB_
@@ -3684,7 +3688,12 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_KCDATA:
     |  ins_AND	// RA = dst, RD = GC const (~)
     |  mov RD, [KBASE+RD*8]
-    |  movzx ITYPE, byte [RD+9]	// Get GC type tag from gct byte.
+    |  // Get GC type tag from gct byte.
+    |.if GC64
+    |  movzx ITYPE, byte [RD+9]
+    |.else
+    |  movzx ITYPE, byte [RD+5]
+    |.endif
     |  not ITYPE
     |  shl ITYPE, 47
     |  or RD, ITYPE

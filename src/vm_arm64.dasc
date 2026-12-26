@@ -4,6 +4,10 @@
 |
 |.arch arm64
 |.section code_op, code_sub
+
+|// Offset of GCHeader.gct: sizeof(GCRef) + sizeof(marked).
+|// GCRef is 8 bytes under LJ_GC64 -> 8+1 = 9; otherwise 4 bytes -> 4+1 = 5.
+|// See the .if GC64 selectors in the BC_KCDATA cases below.
 |
 |.actionlist build_actionlist
 |.globals GLOB_
@@ -901,6 +905,15 @@ static void build_subroutines(BuildCtx *ctx)
   |  add PC, TMP1, #FRAME_CONT
   |  mov BASE, CRET1
   |   mov NARGS8:RC, #16		// 2 args for func(o1, o2).
+  |  b ->vm_call_dispatch
+  |
+  |->vmeta_binop3:
+  |  // BASE = old base, CRET1 = new base, stack = cont/func/o1/o2/true
+  |  sub TMP1, CRET1, BASE
+  |   str PC, [CRET1, #-24]		// [cont|PC]
+  |  add PC, TMP1, #FRAME_CONT
+  |  mov BASE, CRET1
+  |   mov NARGS8:RC, #24		// 3 args for func(o1, o2, true).
   |  b ->vm_call_dispatch
   |
   |->vmeta_len:
@@ -2106,22 +2119,30 @@ static void build_subroutines(BuildCtx *ctx)
   |    st_vmstate CARG4w
   |  cmn CARG1w, #17			// Static dispatch?
   |  beq >5
+  |  cmp RBw, #BC_FUNCF			// Function header?
+  |  blo >6
+  |  cmp RBw, #BC_IDIV			// Appended normal op?
+  |  blo >2
+  |  cmp RBw, #BC__MAX
+  |  blo >6
   |  cmp RBw, #BC_FUNCC+2		// Fast function?
-  |   add TMP1, GL, INS, uxtb #3
   |  bhs >4
   |2:
-  |  cmp RBw, #BC_FUNCF			// Function header?
   |  add TMP0, GL, RB, uxtb #3
   |  ldr RB, [TMP0, #GG_G2DISP]
   |   decode_RA RA, INS
-  |   lsr TMP0, INS, #16
-  |   csel RC, TMP0, RC, lo
-  |   blo >3
   |   ldr CARG3, [BASE, FRAME_FUNC]
   |   sub RC, RC, #8
   |   add RA, BASE, RA, lsl #3	// Yes: RA = BASE+framesize*8, RC = nargs*8
   |   and LFUNC:CARG3, CARG3, #LJ_GCVMASK
   |3:
+  |  br_auth RB
+  |
+  |6:  // Normal instruction dispatch.
+  |  add TMP0, GL, RB, uxtb #3
+  |  ldr RB, [TMP0, #GG_G2DISP]
+  |   decode_RA RA, INS
+  |   decode_RD RC, INS
   |  br_auth RB
   |
   |4:  // Check frame below fast function.
@@ -2868,12 +2889,49 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_DIVVN: case BC_DIVNV: case BC_DIVVV:
     |  ins_arithfp fdiv
     break;
+  case BC_IDIV:
+    |  ins_arithhead
+    |  ins_arithload CARG1, CARG2
+    |  ins_arithload FARG1, FARG2
+    |  ins_arithfallback ins_arithcheck_num
+    |  fdiv FARG1, FARG1, FARG2
+    |  frintm FARG1, FARG1		// Floor towards -infinity.
+    |  str FARG1, [BASE, RA, lsl #3]
+    |  ins_next
+    break;
   case BC_MODVN: case BC_MODNV: case BC_MODVV:
     |  ins_arithdn ins_arithmodi, ins_arithmod
     break;
   case BC_POW:
     |  // NYI: (partial) integer arithmetic.
     |  ins_arithfp fpow
+    break;
+
+  case BC_COMPOUND:
+    |  decode_RB RB, INS
+    |   and RC, RC, #255
+    |  // RA = dst/left, RB = right, RC = subop.
+    |  add CARG2, BASE, RA, lsl #3
+    |   add CARG3, BASE, RB, lsl #3
+    |  mov CARG4, RC
+    |   mov CARG1, L
+    |  str BASE, L->base
+    |   str PC, SAVE_PC
+    |  bl extern lj_meta_compound  // (lua_State *L, TValue *ra, cTValue *rb, BCReg op)
+    |  ldr BASE, L->base
+    |  cbz CRET1, ->cont_nop
+    |  b ->vmeta_binop3
+    break;
+  case BC_VARGT:
+    |  // RA = dst slot, RC = fixed numparams.
+    |  add CARG2, BASE, RA, lsl #3
+    |   mov CARG3, RC
+    |  mov CARG1, L
+    |   str BASE, L->base
+    |  str PC, SAVE_PC
+    |  bl extern lj_meta_vargt     // (lua_State *L, TValue *dst, BCReg numparams)
+    |  ldr BASE, L->base
+    |  ins_next
     break;
 
   case BC_CAT:
@@ -2954,16 +3012,18 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  ins_next
     break;
   case BC_KCDATA:
-    |.if FFI
-    |  // RA = dst, RC = cdata_const (~)
+    |  // RA = dst, RC = GC const (~)
     |  mvn RC, RC
     |  ldr TMP0, [KBASE, RC, lsl #3]
+    |.if GC64
     |   ldrb TMP1w, [TMP0, #9]
+    |.else
+    |   ldrb TMP1w, [TMP0, #5]
+    |.endif
     |   mvn TMP1w, TMP1w
     |  add TMP0, TMP0, TMP1, lsl #47
     |  str TMP0, [BASE, RA, lsl #3]
     |  ins_next
-    |.endif
     break;
   case BC_KSHORT:
     |  // RA = dst, RC = int16_literal

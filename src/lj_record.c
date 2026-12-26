@@ -2268,6 +2268,26 @@ static void rec_comp_fixup(jit_State *J, const BCIns *pc, int cond)
 }
 
 /* Record the next bytecode instruction (_before_ it's executed). */
+/* Map GC object type tag to the corresponding IR type. BC_KCDATA may
+** refer to arbitrary GC constants after the Global+ VKGC extension; do not
+** blindly cast gct to IRType. Abort the trace for unsupported object types.
+*/
+static IRType rec_gct2irt(jit_State *J, GCobj *o)
+{
+  switch (o->gch.gct) {
+  case ~LJ_TSTR: return IRT_STR;
+  case ~LJ_TTHREAD: return IRT_THREAD;
+  case ~LJ_TPROTO: return IRT_PROTO;
+  case ~LJ_TFUNC: return IRT_FUNC;
+  case ~LJ_TCDATA: return IRT_CDATA;
+  case ~LJ_TTAB: return IRT_TAB;
+  case ~LJ_TUDATA: return IRT_UDATA;
+  default:
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+    return IRT_NIL;  /* Unreachable. */
+  }
+}
+
 void lj_record_ins(jit_State *J)
 {
   cTValue *lbase;
@@ -2677,7 +2697,7 @@ void lj_record_ins(jit_State *J)
     break;
   case BC_KCDATA: {
     GCobj *o = proto_kgc(J->pt, ~(ptrdiff_t)rc);
-    rc = lj_ir_kgc(J, o, (IRType)o->gch.gct);
+    rc = lj_ir_kgc(J, o, rec_gct2irt(J, o));
     break;
   }
 
