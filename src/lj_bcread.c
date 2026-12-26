@@ -294,6 +294,17 @@ static void bcread_bytecode(LexState *ls, GCproto *pt, MSize sizebc)
     MSize i;
     for (i = 1; i < sizebc; i++) bc[i] = lj_bswap(bc[i]);
   }
+  /* Disable JIT for prototypes using appended opcodes (not persisted). */
+  if (bcread_flags(ls) & BCDUMP_F_EXT) {
+    MSize i;
+    for (i = 1; i < sizebc; i++) {
+      BCOp bop = bc_op(bc[i]);
+      if (bop == BC_IDIV || bop == BC_COMPOUND || bop == BC_VARGT) {
+	pt->flags |= PROTO_NOJIT;
+	break;
+      }
+    }
+  }
 }
 
 /* Read upvalue refs. */

@@ -466,6 +466,32 @@ TValue *lj_meta_compound(lua_State *L, TValue *ra, cTValue *rb, BCReg op)
   }
 }
 
+/* Build named vararg table: array [1..n] = varargs, key "n" = count. */
+void lj_meta_vargt(lua_State *L, TValue *dst, BCReg numparams)
+{
+  TValue *base = L->base;
+  TValue *f = base - 1;
+  TValue *oldframe, *oldbase, *first;
+  uint32_t nargs, nvar, i;
+  GCtab *t;
+  GCstr *nk;
+  if (curr_funcisL(L)) L->top = curr_topL(L);
+  lj_assertL(frame_isvarg(f), "expected vararg frame");
+  oldframe = (TValue *)((char *)f - frame_sized(f));
+  oldbase = oldframe + 1;
+  nargs = (uint32_t)(((char *)base - (char *)oldbase) / sizeof(TValue)) -
+	  (1 + LJ_FR2);
+  nvar = nargs > numparams ? nargs - numparams : 0;
+  first = oldbase + numparams;
+  t = lj_tab_new_ah(L, nvar, 1);
+  settabV(L, dst, t);
+  for (i = 0; i < nvar; i++)
+    copyTV(L, lj_tab_setint(L, t, (int32_t)(i+1)), &first[i]);
+  nk = lj_str_newlit(L, "n");
+  setintV(lj_tab_setstr(L, t, nk), (int32_t)nvar);
+  lj_gc_anybarriert(L, t);
+}
+
 /* Helper for CAT. Coercion, iterative concat, __concat metamethod. */
 TValue *lj_meta_cat(lua_State *L, TValue *top, int left)
 {

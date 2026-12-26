@@ -3547,6 +3547,25 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  jmp ->vmeta_binop3
     break;
   case BC_VARGT:
+    |  ins_AD	// RA = dst slot, RD = fixed numparams.
+    |  lea TMPR, [BASE+RA*8]
+    |.if X64WIN
+    |  mov CARG3d, RDd
+    |  mov L:RB, SAVE_L
+    |  mov L:RB->base, BASE
+    |  mov CARG2, TMPR
+    |  mov CARG1, L:RB
+    |.else
+    |  mov CARG2, TMPR
+    |  mov L:CARG1, SAVE_L
+    |  mov L:CARG1->base, BASE
+    |  mov CARG3d, RDd
+    |  mov L:RB, L:CARG1
+    |.endif
+    |  mov SAVE_PC, PC
+    |  call extern lj_meta_vargt // (lua_State *L, TValue *dst, BCReg numparams)
+    |  mov BASE, L:RB->base
+    |  ins_next
     break;
 
   case BC_CAT:

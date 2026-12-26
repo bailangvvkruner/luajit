@@ -1964,10 +1964,13 @@ static void expr_table(LexState *ls, ExpDesc *e)
 
 /* Parse function parameters. */
 static BCReg parse_params(LexState *ls, int needself,
-			  LexToken before, LexToken after)
+			  LexToken before, LexToken after,
+			  int *pnamedvararg)
 {
   FuncState *fs = ls->fs;
   BCReg nparams = 0;
+  int nlocal = 0;
+  *pnamedvararg = 0;
   lex_check(ls, before);
   if (needself)
     var_new_lit(ls, nparams++, "self");
@@ -1978,15 +1981,22 @@ static BCReg parse_params(LexState *ls, int needself,
       } else if (ls->tok == TK_dots) {
 	lj_lex_next(ls);
 	fs->flags |= PROTO_VARARG;
+	if (lex_isname(ls->tok)) {
+	  GCstr *name = lex_str(ls);
+	  MSize vidx = var_new(ls, nparams, name);
+	  ls->vstack[vidx].info = VSTACK_CONST;
+	  nlocal = 1;
+	  *pnamedvararg = 1;
+	}
 	break;
       } else {
 	err_syntax(ls, LJ_ERR_XPARAM);
       }
     } while (lex_opt(ls, ','));
   }
-  var_add(ls, nparams);
-  lj_assertFS(fs->nactvar == nparams, "bad regalloc");
-  bcreg_reserve(fs, nparams);
+  var_add(ls, nparams + nlocal);
+  lj_assertFS(fs->nactvar == nparams + nlocal, "bad regalloc");
+  bcreg_reserve(fs, nparams + nlocal);
   lex_check(ls, after);
   return nparams;
 }
@@ -2035,9 +2045,14 @@ static void parse_body(LexState *ls, ExpDesc *e, int needself, BCLine line)
   ptrdiff_t oldbase = ls->fs->bcbase - ls->bcstack;
   FuncState fs;
   FuncScope bl;
+  int namedvararg;
   fs_init(ls, &fs);
   fscope_begin(&fs, &bl, 0);
-  proto_begin(&fs, line, parse_params(ls, needself, '(', ')'));
+  proto_begin(&fs, line, parse_params(ls, needself, '(', ')', &namedvararg));
+  if (namedvararg) {
+    fs.flags |= PROTO_NOJIT;
+    bcemit_AD(&fs, BC_VARGT, fs.numparams, fs.numparams);
+  }
   parse_chunk(ls);
   if (ls->tok != TK_end) lex_match(ls, TK_end, TK_function, line);
   proto_finish(ls, e, oldbase);
@@ -2052,6 +2067,7 @@ static void parse_shortfunc(LexState *ls, ExpDesc *e, GCstr *name,
   FuncState fs;
   FuncScope bl;
   BCReg nparams = 0;
+  int namedvararg = 0;
   fs_init(ls, &fs);
   fscope_begin(&fs, &bl, 0);
   if (name != NULL) {
@@ -2060,10 +2076,14 @@ static void parse_shortfunc(LexState *ls, ExpDesc *e, GCstr *name,
     var_add(ls, nparams);
     bcreg_reserve(&fs, 1);
   } else if (!lex_opt(ls, TK_or_)) {
-    nparams = parse_params(ls, 0, '|', '|');
+    nparams = parse_params(ls, 0, '|', '|', &namedvararg);
   }
   lex_check(ls, TK_arrow);
   proto_begin(&fs, line, nparams);
+  if (namedvararg) {
+    fs.flags |= PROTO_NOJIT;
+    bcemit_AD(&fs, BC_VARGT, fs.numparams, fs.numparams);
+  }
   if (lex_opt(ls, TK_do)) {
     parse_chunk(ls);
     if (!lex_opt(ls, TK_end)) lex_match(ls, TK_end, TK_do, line);
