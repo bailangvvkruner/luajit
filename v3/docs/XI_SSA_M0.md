@@ -71,10 +71,14 @@ compiled prototype reuses its immutable IR (counted as `reused`).
 
 Arithmetic uses `lj_vm_foldarith` (the same helper as VM/parser numeric
 operations) for `add/sub/mul/div/mod`, including floor-modulo semantics for
-negative operands and `-0`/NaN/Inf. Unary minus and ordered/equality comparisons
-use scalar Lua number semantics; constants retain raw IEEE-754 values in the
-sidecar (no GC pointers are stored). `-0`, NaN, infinities, negative modulo,
-and large values are covered by differential tests.
+negative operands and `-0`/NaN/Inf. Unary minus and equality comparisons use
+scalar Lua number semantics. Ordered branch predicates match LuaJIT's
+paired-JMP bytecode semantics: `ISLT` branches on `x < y`, `ISLE` on `x <= y`,
+and `ISGE`/`ISGT` on `!(x < y)` / `!(x <= y)` (branches on unordered/NaN), which
+is required for inverted parser conditions such as `while i < n`. Constants
+retain raw IEEE-754 values in the sidecar (no GC pointers are stored). `-0`,
+NaN, infinities, negative modulo, and large values are covered by differential
+tests.
 
 ## Verification
 
@@ -92,7 +96,7 @@ duplicates/dominance/PHI arity/target/dominance/types/constants.
 ## Build and test
 
 ```sh
-make -j8
+make clean && make -j8
 ./src/luajit test/v3/xi_ssa_m0.lua
 ./src/luajit -joff test/v3/xi_ssa_m0.lua
 ```
@@ -103,7 +107,12 @@ Existing regression tests can be run alongside, e.g.:
 ./src/luajit test/v3/test_idiv_bitmm.lua
 ./src/luajit test/v3/test_syntax_edges.lua
 ./src/luajit test/v3/dump_compat.lua
+V3_QUICK=1 ./test/v3/run.sh
 ```
+
+Validation status: clean remote build with no compiler warnings, M0 test passes
+under default JIT and `-joff`, targeted regressions pass, and the quick v3
+regression suite (`run.sh`) exits 0 with both JIT modes.
 
 ## Explicit non-goals
 
