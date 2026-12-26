@@ -231,7 +231,7 @@ Results:
 | Targeted `test_syntax_edges` default / `-joff` | PASS | `test_syntax_edges ok`. |
 | Targeted `dump_compat` default / `-joff` | PASS | `dump_compat: PASS`. |
 | Full `sh test/v3/run.sh` | FAIL (D1 only) | rc=1; 103 `==` entries reached: all 51 non-D1 files x 2 modes = 102 PASS entries; `xi_ssa_m2_diff (JIT)` entry 103 fails with the 13 D1 checks and `set -e` stops before its `-joff` entry (run separately above, same 13 failures). |
-| `bash v3/scripts/doc_check.sh` | PASS | Will be recorded in the final report section after this proof is overlaid. |
+| `bash v3/scripts/doc_check.sh` | PASS | rc=0, `doc_check: failures=0`, `DOC CHECK PASSED` (run on candidate overlay with this proof + M0/M1 amendments). |
 | ASan/UBSan selected suite (`V3_ASAN_SKIP_SELFHOST=1`) | Build PASS; assertion FAIL only D1 | Build `PASS ASan/UBSan build (20s; version=1798315649)`; 53 test files x 2 modes; all XI tests pass except `xi_ssa_m2_diff` rc=1 assertion (13 D1 checks); `AddressSanitizer`/`LeakSanitizer` hits = 0 for all 12 XI logs; UBSan recover-mode counts: diff 56/8, m0 41/5, m1 43/5, m1_diff 57/8, m2 43/6, m2_diff 57/8; zero `lj_xi*`/`lj_xi_lower` source refs (legacy core files only). Script summary `ASAN/UBSAN CHECKS FAILED` is caused solely by the D1 test assertion rc. |
 
 ## 6. Transparent harness/proof amendments
