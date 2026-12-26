@@ -471,11 +471,35 @@ LJLIB_CF(gcinfo)
 LJLIB_CF(collectgarbage)
 {
   int opt = lj_lib_checkopt(L, 1, LUA_GCCOLLECT,  /* ORDER LUA_GC* */
-    "\4stop\7restart\7collect\5count\1\377\4step\10setpause\12setstepmul\1\377\11isrunning");
-  int32_t data = lj_lib_optint(L, 2, 0);
+    "\4stop\7restart\7collect\5count\1\377\4step\10setpause\12setstepmul\1\377\11isrunning"
+    "\21setallocatorlimit\21getallocatorlimit\11allocated\7meminfo\12memprofile");
   if (opt == LUA_GCCOUNT) {
     setnumV(L->top, (lua_Number)G(L)->gc.total/1024.0);
+  } else if (opt == LUA_GCSETALLOCATORLIMIT) {
+    uint64_t lim = 0;
+    TValue *o = L->base+1;
+    if (o < L->top && !tvisnil(o)) {
+      lua_Number n = lj_lib_checknum(L, 2);
+#if LJ_GC64
+      if (!(n >= 0) || n > 9007199254740992.0 ||
+	  (lua_Number)(uint64_t)n != n)
+#else
+      if (!(n >= 0) || n > (lua_Number)LJ_MAX_MEM ||
+	  (lua_Number)(uint64_t)n != n)
+#endif
+	lj_err_arg(L, 2, LJ_ERR_NUMRNG);
+      lim = (uint64_t)n;
+    }
+    setnumV(L->top, (lua_Number)lua_gc_setallocatorlimit(L, (size_t)lim));
+  } else if (opt == LUA_GCGETALLOCATORLIMIT) {
+    setnumV(L->top, (lua_Number)lua_gc_getallocatorlimit(L));
+  } else if (opt == LUA_GCALLOCATED) {
+    setnumV(L->top, (lua_Number)lua_gc_allocated(L));
+  } else if (opt == LUA_GCMEMINFO || opt == LUA_GCMEMPROFILE) {
+    lua_gc_meminfo(L);
+    return 1;
   } else {
+    int32_t data = lj_lib_optint(L, 2, 0);
     int res = lua_gc(L, opt, data);
     if (opt == LUA_GCSTEP || opt == LUA_GCISRUNNING)
       setboolV(L->top, res);

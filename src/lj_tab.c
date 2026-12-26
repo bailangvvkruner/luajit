@@ -120,8 +120,12 @@ static GCtab *newtab(lua_State *L, uint32_t asize, uint32_t hbits)
       t->asize = asize;
     }
   }
-  if (hbits)
+  if (hbits) {
+    /* The array slots must be valid if newhpart triggers an emergency GC. */
+    if (asize > 0)
+      clearapart(t);
     newhpart(L, t, hbits);
+  }
   return t;
 }
 
@@ -147,6 +151,8 @@ GCtab *lj_tab_new(lua_State *L, uint32_t asize, uint32_t hbits)
 /* The API of this function conforms to lua_createtable(). */
 GCtab *lj_tab_new_ah(lua_State *L, uint32_t a, uint32_t h)
 {
+  if (LJ_UNLIKELY(a >= LJ_MAX_ASIZE))
+    lj_err_msg(L, LJ_ERR_TABOV);
   return lj_tab_new(L, a ? a+1 : 0, hsize2hbits(h));
 }
 

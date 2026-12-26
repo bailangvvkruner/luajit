@@ -87,7 +87,11 @@ LJLIB_ASM(string_sub)		LJLIB_REC(string_range 1)
 LJLIB_CF(string_rep)		LJLIB_REC(.)
 {
   GCstr *s = lj_lib_checkstr(L, 1);
-  int32_t rep = lj_lib_checkint(L, 2);
+  lua_Number rn = lj_lib_checknum(L, 2);
+  int32_t rep;
+  if (!(rn >= -2147483648.0 && rn <= 2147483647.0))
+    lj_err_arg(L, 2, LJ_ERR_NUMRNG);
+  rep = lj_num2int(rn);
   GCstr *sep = lj_lib_optstr(L, 3);
   SBuf *sb = lj_buf_tmp_(L);
   if (sep && rep > 1) {

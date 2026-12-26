@@ -301,15 +301,20 @@ static void callback_mcode_new(CTState *cts)
   void *p, *pe;
   if (CALLBACK_MAX_SLOT == 0)
     lj_err_caller(cts->L, LJ_ERR_FFI_CBACKOV);
+#if LJ_TARGET_WINDOWS || LJ_TARGET_POSIX
+  lj_gc_mem_ensure(cts->L, (GCSize)sz);
+#endif
 #if LJ_TARGET_WINDOWS
   p = LJ_WIN_VALLOC(NULL, sz, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
   if (!p)
     lj_err_caller(cts->L, LJ_ERR_FFI_CBACKOV);
+  lj_gc_mem_account(cts->g, (GCSize)sz);
 #elif LJ_TARGET_POSIX
   p = mmap(NULL, sz, PROT_READ|PROT_WRITE|CCPROT_CREATE,
 	   MAP_PRIVATE|MAP_ANONYMOUS|CCMAP_CREATE, -1, 0);
   if (p == MAP_FAILED)
     lj_err_caller(cts->L, LJ_ERR_FFI_CBACKOV);
+  lj_gc_mem_account(cts->g, (GCSize)sz);
 #if CCMAP_CREATE
   pthread_jit_write_protect_np(0);
 #endif
@@ -345,12 +350,18 @@ void lj_ccallback_mcode_free(CTState *cts)
   if (p == NULL) return;
 #if LJ_TARGET_WINDOWS
   VirtualFree(p, 0, MEM_RELEASE);
-  UNUSED(sz);
+  lj_gc_mem_unaccount(cts->g, (GCSize)sz);
 #elif LJ_TARGET_POSIX
   munmap(p, sz);
+  lj_gc_mem_unaccount(cts->g, (GCSize)sz);
 #else
   lj_mem_free(cts->g, p, sz);
 #endif
+}
+
+size_t lj_ccallback_mcode_size(void)
+{
+  return (size_t)CALLBACK_MCODE_SIZE;
 }
 
 /* -- C callback entry ---------------------------------------------------- */

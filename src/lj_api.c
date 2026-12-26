@@ -1281,10 +1281,59 @@ LUA_API int lua_gc(lua_State *L, int what, int data)
   case LUA_GCISRUNNING:
     res = (g->gc.threshold != LJ_MAX_MEM);
     break;
+  case LUA_GCSETALLOCATORLIMIT: {
+    size_t old;
+    if (data < 0) {
+      res = -1;
+      break;
+    }
+    old = lj_gc_setallocatorlimit(L, (size_t)(unsigned int)data);
+    res = old > 0x7fffffffu ? 0x7fffffff : (int)old;
+    break;
+    }
+  case LUA_GCGETALLOCATORLIMIT:
+    res = g->gc.alloclimit > (GCSize)0x7fffffff ?
+	  (int)0x7fffffff : (int)g->gc.alloclimit;
+    break;
+  case LUA_GCALLOCATED:
+    res = g->gc.total > (GCSize)0x7fffffff ?
+	  (int)0x7fffffff : (int)g->gc.total;
+    break;
+  case LUA_GCMEMINFO:
+  case LUA_GCMEMPROFILE:
+    lj_gc_meminfo(L);
+    res = 1;
+    break;
   default:
     res = -1;  /* Invalid option. */
   }
   return res;
+}
+
+LUA_API size_t lua_gc_allocated(lua_State *L)
+{
+  return (size_t)G(L)->gc.total;
+}
+
+LUA_API size_t lua_gc_peak(lua_State *L)
+{
+  return (size_t)G(L)->gc.peak;
+}
+
+LUA_API size_t lua_gc_setallocatorlimit(lua_State *L, size_t limit)
+{
+  return lj_gc_setallocatorlimit(L, limit);
+}
+
+LUA_API size_t lua_gc_getallocatorlimit(lua_State *L)
+{
+  return (size_t)G(L)->gc.alloclimit;
+}
+
+LUA_API int lua_gc_meminfo(lua_State *L)
+{
+  lj_gc_meminfo(L);
+  return 1;
 }
 
 LUA_API lua_Alloc lua_getallocf(lua_State *L, void **ud)

@@ -228,8 +228,25 @@ LUA_API int  (lua_status) (lua_State *L);
 #define LUA_GCSETPAUSE		6
 #define LUA_GCSETSTEPMUL	7
 #define LUA_GCISRUNNING		9
+#define LUA_GCSETALLOCATORLIMIT	10
+#define LUA_GCGETALLOCATORLIMIT	11
+#define LUA_GCALLOCATED		12
+#define LUA_GCMEMINFO		13
+#define LUA_GCMEMPROFILE	14
 
 LUA_API int (lua_gc) (lua_State *L, int what, int data);
+
+/* Byte-accurate GC/memory queries and allocator limit API. */
+LUA_API size_t lua_gc_allocated(lua_State *L);
+LUA_API size_t lua_gc_peak(lua_State *L);
+LUA_API size_t lua_gc_setallocatorlimit(lua_State *L, size_t limit);
+LUA_API size_t lua_gc_getallocatorlimit(lua_State *L);
+LUA_API int lua_gc_meminfo(lua_State *L);  /* Pushes stats table, returns 1. */
+
+#define lua_allocated(L)		lua_gc_allocated((L))
+#define lua_setallocatorlimit(L, n)	lua_gc_setallocatorlimit((L), (n))
+#define lua_getallocatorlimit(L)	lua_gc_getallocatorlimit((L))
+#define lua_meminfo(L)			lua_gc_meminfo((L))
 
 
 /*

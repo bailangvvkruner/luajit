@@ -107,6 +107,7 @@ typedef struct GG_State {
 #endif
   ASMFunction dispatch[GG_LEN_DISP];	/* Instruction dispatch tables. */
   BCIns bcff[GG_NUM_ASMFF];		/* Bytecode for ASM fast functions. */
+  GCRef recent_fixed[512];		/* Inline recent-object list. */
 } GG_State;
 
 #define GG_OFS(field)	((int)offsetof(GG_State, field))

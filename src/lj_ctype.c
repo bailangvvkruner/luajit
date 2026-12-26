@@ -616,10 +616,12 @@ GCstr *lj_ctype_repr_complex(lua_State *L, void *sp, CTSize size)
 CTState *lj_ctype_init(lua_State *L)
 {
   CTState *cts = lj_mem_newt(L, sizeof(CTState), CTState);
-  CType *ct = lj_mem_newvec(L, CTTYPETAB_MIN, CType);
+  CType *ct;
   const char *name = lj_ctype_typenames;
   CTypeID id;
   memset(cts, 0, sizeof(CTState));
+  setmref(G(L)->ctype_state, cts);
+  ct = lj_mem_newvec(L, CTTYPETAB_MIN, CType);
   cts->tab = ct;
   cts->sizetab = CTTYPETAB_MIN;
   cts->top = CTTYPEINFO_NUM;
@@ -642,7 +644,6 @@ CTState *lj_ctype_init(lua_State *L)
       if (!ctype_isenum(info)) ctype_addtype(cts, ct, id);
     }
   }
-  setmref(G(L)->ctype_state, cts);
   return cts;
 }
 

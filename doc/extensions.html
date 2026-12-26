@@ -440,6 +440,36 @@ named vararg parameter <tt>...name</tt>.
 Bytecode that uses a bit operator can only be loaded by LuaJIT 2.1.1784535649 or higher.
 </p>
 
+<h2 id="gc_memory">Garbage Collector Memory API</h2>
+<p>
+LuaJIT extends <tt>collectgarbage()</tt> with allocator limits and a memory
+profiler:
+<tt>collectgarbage("setallocatorlimit", bytes)</tt>,
+<tt>collectgarbage("getallocatorlimit")</tt>,
+<tt>collectgarbage("allocated")</tt>,
+<tt>collectgarbage("meminfo")</tt> and
+<tt>collectgarbage("memprofile")</tt>.
+The existing options (<tt>stop</tt>, <tt>restart</tt>, <tt>collect</tt>,
+<tt>count</tt>, <tt>step</tt>, <tt>setpause</tt>, <tt>setstepmul</tt>,
+<tt>isrunning</tt>) and the KiB semantics of <tt>count</tt> are unchanged.
+The corresponding C API extends <tt>lua_gc()</tt> with
+<tt>LUA_GCSETALLOCATORLIMIT</tt>, <tt>LUA_GCGETALLOCATORLIMIT</tt>,
+<tt>LUA_GCALLOCATED</tt>, <tt>LUA_GCMEMINFO</tt> and
+<tt>LUA_GCMEMPROFILE</tt>, and adds
+<tt>lua_gc_allocated()</tt>,
+<tt>lua_gc_peak()</tt>,
+<tt>lua_gc_setallocatorlimit()</tt>,
+<tt>lua_gc_getallocatorlimit()</tt> and
+<tt>lua_gc_meminfo()</tt>.
+A zero limit means unlimited; exceeding a limit triggers an emergency GC and
+then a catchable <tt>"not enough memory"</tt> error if the allocation still
+cannot fit.  The <tt>meminfo</tt> table reports active/peak/limit bytes,
+per-GC-object-type counts and bytes, auxiliary memory categories and GC
+state/counters, with <tt>total == gc_total + aux_total</tt>.
+See <a href="../v3/docs/GC_API.md">v3/docs/GC_API.md</a> for the full API,
+accounting scope and approximations.
+</p>
+
 <h2 id="exceptions">C++ Exception Interoperability</h2>
 <p>
 LuaJIT has built-in support for interoperating with C++&nbsp;exceptions.
