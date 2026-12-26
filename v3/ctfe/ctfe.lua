@@ -1239,29 +1239,40 @@ local function run_eval(source, opts, cache, cache_entries)
     end
   end
 
-  local function cleanup()
-    state.active = false
-    state.finished = true
-    if host_debug_sethook then
-      host_pcall(function()
-        if old_hook then
-          host_debug_sethook(old_hook, old_mask, old_count)
-        else
-          host_debug_sethook()
-        end
-      end)
-    end
-    if saved_str_mt and str_mt then
-      host_pcall(function() str_mt.__index = saved_str_index end)
-    end
-    if limit_modified then
-      host_pcall(host_collectgarbage, "setallocatorlimit", saved_limit)
+  -- Predefine all closures used during setup/cleanup/guest call before any
+  -- allocator limit is installed, so cleanup itself cannot fail to allocate a
+  -- closure while the host memory ceiling is active.
+  local function restore_hook()
+    if old_hook then
+      host_debug_sethook(old_hook, old_mask, old_count)
+    else
+      host_debug_sethook()
     end
   end
 
-  -- Set up host allocator ceiling and string metatable redirection under
-  -- protected setup; cleanup is guaranteed on both success and error.
-  local setup_ok, setup_err = host_pcall(function()
+  local function restore_str_mt()
+    str_mt.__index = saved_str_index
+  end
+
+  local function cleanup()
+    state.active = false
+    state.finished = true
+    -- Release the allocator ceiling first, then restore the string metatable,
+    -- and restore any host hook last so the caller's hook only sees normal host
+    -- execution again.
+    if limit_modified then
+      host_pcall(host_collectgarbage, "setallocatorlimit", saved_limit)
+      limit_modified = false
+    end
+    if saved_str_mt and str_mt then
+      host_pcall(restore_str_mt)
+    end
+    if host_debug_sethook then
+      host_pcall(restore_hook)
+    end
+  end
+
+  local function setup_resources()
     if cfg.max_mem ~= false then
       mem_base = mem_bytes()
       state.mem_base = mem_base
@@ -1290,7 +1301,18 @@ local function run_eval(source, opts, cache, cache_entries)
         host_debug_sethook(hook, "c", quantum)
       end
     end
-  end)
+  end
+
+  local function call_guest()
+    state.active = true
+    local res = pack(fn())
+    state.active = false
+    return res
+  end
+
+  -- Set up host allocator ceiling and string metatable redirection under
+  -- protected setup; cleanup is guaranteed on both success and error.
+  local setup_ok, setup_err = host_pcall(setup_resources)
   if not setup_ok then
     cleanup()
     host_error("ctfe: sandbox setup failed: " .. host_tostring(setup_err), 0)
@@ -1303,12 +1325,7 @@ local function run_eval(source, opts, cache, cache_entries)
     state.deadline = nil
   end
 
-  local call_ok, call_res = host_pcall(function()
-    state.active = true
-    local res = pack(fn())
-    state.active = false
-    return res
-  end)
+  local call_ok, call_res = host_pcall(call_guest)
   cleanup()
 
   if not call_ok then
