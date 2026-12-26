@@ -183,6 +183,8 @@ static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
 	if (hbits > LJ_MAX_HBITS)
 	  return XI_EXEC_FALLBACK;
 	setnilV(&vals[def]);
+	lj_gc_check_fixtop(L);
+	vals = L->top - ndefs;
 	t = lj_tab_new(L, asize, hbits);
 	vals = L->top - ndefs;
 	settabV(L, &vals[def], t);
@@ -197,6 +199,8 @@ static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
 	if (g->gch.gct != ~LJ_TTAB)
 	  return XI_EXEC_FALLBACK;
 	setnilV(&vals[def]);
+	lj_gc_check_fixtop(L);
+	vals = L->top - ndefs;
 	t = lj_tab_dup(L, gco2tab(g));
 	vals = L->top - ndefs;
 	settabV(L, &vals[def], t);

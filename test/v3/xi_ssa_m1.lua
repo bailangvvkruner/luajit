@@ -106,6 +106,28 @@ do
   call_same(logic_and, wa, true, "kept-value")
 end
 
+-- 1c. General TValue PHI selection and function/thread values in tables.
+local function choose(cond, a, b)
+  local x
+  if cond then x = a else x = b end
+  return x
+end
+do
+  local wc = compiled(choose)
+  local fn = function() return 1 end
+  local co = coroutine.create(function() end)
+  local vals = {nil, true, false, 0, 1.5, "s", {}, fn, co}
+  for i = 1, #vals do
+    for j = 1, #vals do
+      for _, c in ipairs{true, false, nil, 0} do
+        local r1, r2 = choose(c, vals[i], vals[j]), wc(c, vals[i], vals[j])
+        if type(r1) == "number" then sameval(r2, r1); eq(r2, r1)
+        else eq(r2, r1, "PHI TValue selection") end
+      end
+    end
+  end
+end
+
 -- 2. String constants, equality and local flow.
 local function strret() return "hello" end
 local function streq(a) return a == "hello" end
@@ -357,6 +379,40 @@ do
   eq(afterm.midfallbacks, before.midfallbacks + 1)
 end
 
+-- 5c. More unsupported key and mid-run guard fallback checks.
+do
+  local wg = compiled(in_get)
+  local plain = {x = 1, [2] = 2}
+  local keys = {{}, function() end, coroutine.create(function() end)}
+  for _, k in ipairs(keys) do
+    local before = xi.stats()
+    local ok, r = pcall(wg, plain, k)
+    eq(ok, true); eq(r, nil)
+    local after = xi.stats()
+    eq(after.midfallbacks > before.midfallbacks, true)
+  end
+  pcall_same(in_get, wg, plain, nil)
+  pcall_same(in_get, wg, plain, 0/0)
+  local function cmp_mid(a, k)
+    local t = {}
+    t[k] = a
+    return t[1] < 2
+  end
+  local wcm = compiled(cmp_mid)
+  call_same(cmp_mid, wcm, 1, 1)
+  pcall_same(cmp_mid, wcm, "1", 1)
+  pcall_same(cmp_mid, wcm, {}, 1)
+  local function add_mid(a)
+    local t = {}
+    t[1] = a
+    return t[1] + 1
+  end
+  local wam = compiled(add_mid)
+  call_same(add_mid, wam, 2)
+  pcall_same(add_mid, wam, "3")
+  pcall_same(add_mid, wam, false)
+end
+
 -- 6. Entry and mid-run guard fallback + stats.
 do
   xi.statsreset()
@@ -521,6 +577,22 @@ do
   end
   collectgarbage("setstepmul", oldstep)
   collectgarbage("setpause", oldpause)
+  collectgarbage("collect")
+
+  -- XI loop that allocates many local tables must drive GC steps safely.
+  local function alloc_loop(n)
+    local i = 0
+    local last = nil
+    while i < n do
+      local t = {}
+      t[i] = i
+      last = t[i]
+      i = i + 1
+    end
+    return last
+  end
+  local wal = compiled(alloc_loop)
+  eq(wal(5000), 4999)
   collectgarbage("collect")
 
   -- Wrapper lifetime stress with reloaded functions and mixed tables/strings.
