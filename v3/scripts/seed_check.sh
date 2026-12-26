@@ -657,9 +657,11 @@ return function(n)
   end
   local function outer(k)
     local function inner(y)
-      return bump(y + k)
+      local r = bump(y + k)
+      return r
     end
-    return inner(k)
+    local r = inner(k)
+    return r
   end
   local i = 1
   local acc = 0
