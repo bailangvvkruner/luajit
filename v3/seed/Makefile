@@ -13,6 +13,8 @@
 # if the host binary is not at ../../src/luajit.  Examples of sanitizer/C-only
 # builds live in v3/scripts/seed_build.sh.
 
+.DEFAULT_GOAL := all
+
 CC ?= cc
 LUAJIT ?= ../../src/luajit
 BIN ?= lj3_seed
