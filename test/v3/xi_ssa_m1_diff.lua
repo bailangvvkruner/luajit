@@ -281,6 +281,20 @@ local function safe_dump(fn, label)
   return d
 end
 
+-- Deterministic dump mode ('d' extension): canonical sorted hash-template
+-- serialization. Default string.dump writes hash-template nodes in physical
+-- slot order, which can legitimately differ after reload; byte-identity for
+-- hash templates is checked with deterministic mode, while default dump
+-- invariance across compile and default-dump behavior are checked separately.
+local function safe_dump_det(fn, label)
+  local ok, d = pcall(string.dump, fn, "d")
+  if not check(ok and type(d) == "string" and #d > 0,
+               label .. ": deterministic string.dump succeeded") then
+    return nil
+  end
+  return d
+end
+
 local function compile_accept(fn, label)
   local ok, w, err = pcall(xi.compile, fn)
   if not check(ok, label .. ": xi.compile did not throw (" .. fmt(w) .. ")") then
@@ -549,26 +563,42 @@ end
 local pos_compiled_expected = 0
 local pos_exec_expected = 0
 
-local function m1_diff_case(name, src, arg_list, post_check, arg1_unchanged)
+local function m1_diff_case(name, src, arg_list, post_check, arg1_unchanged,
+                            deterministic_dump)
   local fn = load_expr(name, src)
   if not fn then return nil end
-  local d0 = safe_dump(fn, name .. " original")
+  local d0_def = safe_dump(fn, name .. " original")
+  local d0 = deterministic_dump and
+    safe_dump_det(fn, name .. " original deterministic") or d0_def
   pos_compiled_expected = pos_compiled_expected + 1
   local w = compile_accept(fn, name)
   if not w then return nil end
   if d0 then
-    local d1 = safe_dump(fn, name .. " after compile")
-    check(d0 == d1, name .. ": dump identical before/after accepted compile")
+    local d1_def = safe_dump(fn, name .. " after compile")
+    check(d0_def == d1_def,
+          name .. ": dump identical before/after accepted compile")
+    if deterministic_dump then
+      local d1_det = safe_dump_det(fn, name .. " after compile deterministic")
+      check(d1_det == d0, name .. ": deterministic dump identical before/after compile")
+    end
     local ok_ld, f2 = pcall(loadstring_fn, d0)
     if check(ok_ld and type(f2) == "function",
              name .. ": loadstring(dump) returns function") then
-      local d2 = safe_dump(f2, name .. " reloaded")
-      if d2 then check(d2 == d0, name .. ": dump after reload identical") end
+      local d2 = deterministic_dump and
+        safe_dump_det(f2, name .. " reloaded deterministic") or
+        safe_dump(f2, name .. " reloaded")
+      if d2 then
+        check(d2 == d0, name .. ": dump after reload identical")
+      end
       pos_compiled_expected = pos_compiled_expected + 1
       local w2 = compile_accept(f2, name .. " reloaded")
       if w2 then
-        local d3 = safe_dump(f2, name .. " reloaded after compile")
-        if d3 then check(d3 == d0, name .. ": dump unchanged after recompile") end
+        local d3 = deterministic_dump and
+          safe_dump_det(f2, name .. " reloaded after compile deterministic") or
+          safe_dump(f2, name .. " reloaded after compile")
+        if d3 then
+          check(d3 == d0, name .. ": dump unchanged after recompile")
+        end
         if arg_list[1] then
           local ro1 = run(fn, arg_list[1])
           local rw2 = run(w2, arg_list[1])
@@ -607,7 +637,8 @@ end
 -- stats and template GC-constant presence audited independently.
 local function tdup_diff_case(name, src, arg_list, post_check, arg1_unchanged,
                               min_templates)
-  local w, fn = m1_diff_case(name, src, arg_list, post_check, arg1_unchanged)
+  local w, fn = m1_diff_case(name, src, arg_list, post_check, arg1_unchanged,
+                              true)
   if fn then expect_td_templates(fn, name, min_templates or 1) end
   return w, fn
 end
@@ -904,7 +935,8 @@ do
     local ts = expect_td_templates(sf, "td_shared", 1)
     local tmpl = ts[1]
     local snap = tmpl and snapshot_table(tmpl) or nil
-    local d0 = safe_dump(sf, "td_shared")
+    local d0_def = safe_dump(sf, "td_shared")
+    local d0 = safe_dump_det(sf, "td_shared deterministic")
     local w = compile_accept(sf, "td_shared")
     if w and tmpl and snap then
       local b1 = stats_get("td_shared call1 before")
@@ -957,8 +989,11 @@ do
         expect_stat(ar, "rejected", br.rejected, "td_shared reuse rejected")
         expect_stat(ar, "fallbacks", br.fallbacks, "td_shared reuse fallback")
         expect_stat(ar, "executed", br.executed, "td_shared reuse executed")
-        local d1 = safe_dump(sf, "td_shared after reuse")
-        check(d0 and d1 == d0, "td_shared reuse: dump unchanged")
+        local d1_def = safe_dump(sf, "td_shared after reuse")
+        check(d0_def and d1_def == d0_def,
+              "td_shared reuse: default dump unchanged")
+        local d1 = safe_dump_det(sf, "td_shared reuse deterministic")
+        check(d0 and d1 == d0, "td_shared reuse: deterministic dump unchanged")
         local ro3 = run(sf, A("s"))
         local rw3 = run(w2, A("s"))
         check_results("td_shared reuse wrapper", ro3, rw3)
@@ -973,13 +1008,15 @@ do
               "td_shared reuse: template unchanged")
       end
 
-      -- Dump/reload keeps TDUP template semantics and dump bytes.
+      -- Dump/reload keeps TDUP template semantics; deterministic dump is
+      -- byte-identical across reload/recompile. Default dump also loads and
+      -- behaves correctly (its hash slot order is not canonical).
       if d0 then
         local ok_ld, f2 = pcall(loadstring_fn, d0)
         check(ok_ld and type(f2) == "function", "td_shared reload loadstring")
         if ok_ld and type(f2) == "function" then
-          local d2 = safe_dump(f2, "td_shared reloaded")
-          check(d2 == d0, "td_shared reload: dump byte-identical")
+          local d2 = safe_dump_det(f2, "td_shared reloaded deterministic")
+          check(d2 == d0, "td_shared reload: deterministic dump byte-identical")
           local ts2 = expect_td_templates(f2, "td_shared reloaded", 1)
           local tmpl2 = ts2[1]
           local snap2 = tmpl2 and snapshot_table(tmpl2) or nil
@@ -988,8 +1025,10 @@ do
             local ro4 = run(f2, A(20))
             local rw4 = run(w3, A(20))
             check_results("td_shared reloaded wrapper", ro4, rw4)
-            local d3 = safe_dump(f2, "td_shared reloaded after")
-            check(d3 == d0, "td_shared reloaded: dump unchanged after compile")
+            local d3 = safe_dump_det(f2,
+              "td_shared reloaded after compile deterministic")
+            check(d3 == d0,
+                  "td_shared reloaded: deterministic dump unchanged after compile")
             if check_ok("td_shared reloaded result", rw4) then
               local t = rw4.res[1]
               check(type(t) == "table" and t ~= tmpl2 and t[1] == 1 and
@@ -999,6 +1038,27 @@ do
             end
             check(tmpl2 and snap2 and table_unchanged(tmpl2, snap2),
                   "td_shared reloaded: template unchanged")
+          end
+        end
+      end
+      if d0_def then
+        local ok_def, fdef = pcall(loadstring_fn, d0_def)
+        check(ok_def and type(fdef) == "function",
+              "td_shared default dump loadstring")
+        if ok_def and type(fdef) == "function" then
+          local wdef = compile_accept(fdef, "td_shared default dump reloaded")
+          if wdef then
+            local rodef = run(fdef, A("def"))
+            local rwdef = run(wdef, A("def"))
+            check_results("td_shared default dump reloaded wrapper",
+                          rodef, rwdef)
+            if check_ok("td_shared default dump result", rwdef) then
+              local t = rwdef.res[1]
+              check(type(t) == "table" and t[1] == 1 and t[2] == 2 and
+                    t.a == "const" and t.b == nil and t.c == "def" and
+                    t.d == "def",
+                    "td_shared default dump: template fields")
+            end
           end
         end
       end

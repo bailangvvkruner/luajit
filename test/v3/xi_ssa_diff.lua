@@ -239,6 +239,19 @@ local function safe_dump(fn, label)
   return d
 end
 
+-- Deterministic dump mode ('d' extension) canonicalizes hash-template
+-- serialization. Default dump mode may write hash-template nodes in physical
+-- slot order, which can differ after reload; byte-identity is checked in
+-- deterministic mode, while default dump compile invariance is checked too.
+local function safe_dump_det(fn, label)
+  local ok, d = pcall(string.dump, fn, "d")
+  if not check(ok and type(d) == "string" and #d > 0,
+               label .. ": deterministic string.dump succeeded") then
+    return nil
+  end
+  return d
+end
+
 local function compile_supported(fn, label)
   local ok, w, err = pcall(xi.compile, fn)
   if not check(ok, label .. ": xi.compile did not throw (" .. fmt(w) .. ")") then
@@ -887,10 +900,13 @@ local function m1_unchanged(t, snap)
   return true
 end
 
-local function m1_expanded_case(name, src, arg_list, input_arg_idx)
+local function m1_expanded_case(name, src, arg_list, input_arg_idx,
+                                deterministic_dump)
   local fn = load_expr(name, src)
   if not fn then return end
-  local d0 = safe_dump(fn, name .. " original")
+  local d0_def = safe_dump(fn, name .. " original")
+  local d0 = deterministic_dump and
+    safe_dump_det(fn, name .. " original deterministic") or d0_def
   local s0 = stats_get(name .. " before compile")
   local w = compile_supported(fn, name)
   if not w then return end
@@ -900,8 +916,13 @@ local function m1_expanded_case(name, src, arg_list, input_arg_idx)
   expect_stat(s1, "fallbacks", s0.fallbacks, name .. " compile")
   expect_stat(s1, "executed", s0.executed, name .. " compile")
   if d0 then
-    local d1 = safe_dump(fn, name .. " after compile")
-    check(d1 == d0, name .. ": dump identical after accepted compile")
+    local d1_def = safe_dump(fn, name .. " after compile")
+    check(d1_def == d0_def, name .. ": dump identical after accepted compile")
+    if deterministic_dump then
+      local d1_det = safe_dump_det(fn, name .. " after compile deterministic")
+      check(d1_det == d0,
+            name .. ": deterministic dump identical after accepted compile")
+    end
   end
   local loaded, w2
   if d0 then
@@ -909,11 +930,15 @@ local function m1_expanded_case(name, src, arg_list, input_arg_idx)
     if check(ok_ld and type(f2) == "function",
              name .. ": loadstring(dump) returns function") then
       loaded = f2
-      local d2 = safe_dump(loaded, name .. " reloaded")
+      local d2 = deterministic_dump and
+        safe_dump_det(loaded, name .. " reloaded deterministic") or
+        safe_dump(loaded, name .. " reloaded")
       if d2 then check(d2 == d0, name .. ": dump after reload identical") end
       w2 = compile_supported(loaded, name .. " reloaded")
       if w2 then
-        local d3 = safe_dump(loaded, name .. " reloaded after compile")
+        local d3 = deterministic_dump and
+          safe_dump_det(loaded, name .. " reloaded after compile deterministic") or
+          safe_dump(loaded, name .. " reloaded after compile")
         if d3 then check(d3 == d0, name .. ": dump unchanged after recompile") end
       end
     end
@@ -987,19 +1012,19 @@ m1_expanded_case("m1_read_input_plain",
 -- shapes with proto-KGc templates and fresh local lj_tab_dup copies.
 m1_expanded_case("m1_tdup_array",
   "function() local t = {1, 2, 3, \"three\", true} return t end",
-  { A(), A(1), A("extra") })
+  { A(), A(1), A("extra") }, nil, true)
 m1_expanded_case("m1_tdup_hash",
   "function(x) local t = {a = 1, b = \"two\", q = nil, c = x} " ..
   "t.d = x return t end",
-  { A(10), A("str"), A(false), A(nil), A({}) })
+  { A(10), A("str"), A(false), A(nil), A({}) }, nil, true)
 m1_expanded_case("m1_tdup_mixed",
   "function(x, k, v) local t = {1, 2, \"arr\", s = \"str\", q = nil} " ..
   "t[1] = x t[k] = v return t end",
   { A(10, 3, "three"), A("X", "kk", true), A(nil, 4, false),
-    A({ a = 1 }, "new", nil) })
+    A({ a = 1 }, "new", nil) }, nil, true)
 m1_expanded_case("m1_tdup_nested",
   "function(a, b) local t = {{1, a}, {2, b}} return t end",
-  { A(10, 20), A("x", "y"), A({}, false), A(nil, true) })
+  { A(10, 20), A("x", "y"), A({}, false), A(nil, true) }, nil, true)
 stats_reset("m1 expanded end")
 
 -- TDUP template semantics in the adapted M0 harness: template audit, fresh
@@ -1013,7 +1038,8 @@ do
   local ts = sf and m1_expect_td_templates(sf, "m1_tdup_shared", 1) or {}
   local tmpl = ts[1]
   local snap = tmpl and m1_snapshot(tmpl) or nil
-  local d0 = sf and safe_dump(sf, "m1_tdup_shared")
+  local d0_def = sf and safe_dump(sf, "m1_tdup_shared")
+  local d0 = sf and safe_dump_det(sf, "m1_tdup_shared deterministic")
   local w = sf and compile_supported(sf, "m1_tdup_shared")
   if sf and w and tmpl and snap then
     local b1 = stats_get("m1_tdup_shared call1 before")
@@ -1072,8 +1098,14 @@ do
             rw3.res[1].c == "s", "m1_tdup_shared reuse: fresh fields")
       check(m1_unchanged(tmpl, snap),
             "m1_tdup_shared reuse: template unchanged")
-      local d1 = safe_dump(sf, "m1_tdup_shared after reuse")
-      if d0 and d1 then check(d1 == d0, "m1_tdup_shared reuse: dump unchanged") end
+      local d1_def = safe_dump(sf, "m1_tdup_shared after reuse")
+      if d0_def and d1_def then
+        check(d1_def == d0_def, "m1_tdup_shared reuse: default dump unchanged")
+      end
+      local d1 = safe_dump_det(sf, "m1_tdup_shared reuse deterministic")
+      if d0 and d1 then
+        check(d1 == d0, "m1_tdup_shared reuse: deterministic dump unchanged")
+      end
     end
 
     -- Dump/reload preserves template semantics and fresh copies.
@@ -1081,8 +1113,11 @@ do
       local ok_ld, f2 = pcall(loadstring_fn, d0)
       if check(ok_ld and type(f2) == "function",
                "m1_tdup_shared reload: loadstring") then
-        local d2 = safe_dump(f2, "m1_tdup_shared reloaded")
-        if d2 then check(d2 == d0, "m1_tdup_shared reload: dump identical") end
+        local d2 = safe_dump_det(f2, "m1_tdup_shared reloaded deterministic")
+        if d2 then
+          check(d2 == d0,
+                "m1_tdup_shared reload: deterministic dump identical")
+        end
         local ts2 = m1_expect_td_templates(f2, "m1_tdup_shared reloaded", 1)
         local tmpl2 = ts2[1]
         local snap2 = tmpl2 and m1_snapshot(tmpl2) or nil
