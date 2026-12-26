@@ -200,6 +200,21 @@ local function key_less(a, b)
   return false
 end
 
+local function quoted_length(s)
+  local n = 2  -- surrounding quotes
+  for i = 1, #s do
+    local b = host_sbyte(s, i)
+    if b == 34 or b == 92 or b == 10 or b == 13 or b == 9 then
+      n = n + 2
+    elseif b < 32 or b > 126 then
+      n = n + 4
+    else
+      n = n + 1
+    end
+  end
+  return n
+end
+
 local function quote_string(s)
   local out = { '"' }
   local n = 1
@@ -259,9 +274,8 @@ local function serialize_key(k, cfg, budget)
     if #k > cfg.max_string then
       host_error("ctfe: limit exceeded: string limit exceeded", 0)
     end
-    local s = quote_string(k)
-    add_budget(budget, #s)
-    return s
+    add_budget(budget, quoted_length(k))
+    return quote_string(k)
   elseif t == "boolean" then
     local s = k and "true" or "false"
     add_budget(budget, #s)
@@ -287,9 +301,8 @@ local function serialize_value(v, cfg, seen, depth, budget)
     if #v > cfg.max_string then
       host_error("ctfe: limit exceeded: string limit exceeded", 0)
     end
-    local s = quote_string(v)
-    add_budget(budget, #s)
-    return s
+    add_budget(budget, quoted_length(v))
+    return quote_string(v)
   elseif t == "table" then
     if depth > 128 then
       host_error("ctfe: result not serializable: table nesting too deep", 0)
@@ -350,6 +363,21 @@ local function validate_results(packval, cfg)
 end
 
 -- JSON encoder (deterministic; independent from v3/serializer branch).
+local function json_escape_length(s)
+  local n = 2  -- surrounding quotes
+  for i = 1, #s do
+    local b = host_sbyte(s, i)
+    if b == 34 or b == 92 or b == 8 or b == 12 or b == 10 or b == 13 or b == 9 then
+      n = n + 2
+    elseif b < 32 then
+      n = n + 6
+    else
+      n = n + 1
+    end
+  end
+  return n
+end
+
 local function json_escape(s)
   local out = { '"' }
   local n = 1
@@ -390,9 +418,8 @@ local function json_value(v, cfg, seen, depth, budget)
     if #v > cfg.max_string then
       host_error("ctfe: limit exceeded: string limit exceeded", 0)
     end
-    local s = json_escape(v)
-    add_budget(budget, #s)
-    return s
+    add_budget(budget, json_escape_length(v))
+    return json_escape(v)
   elseif t == "table" then
     if depth > 128 then
       host_error("ctfe: JSON nesting too deep", 0)
@@ -436,6 +463,7 @@ local function json_value(v, cfg, seen, depth, budget)
       if #k > cfg.max_string then
         host_error("ctfe: limit exceeded: string limit exceeded", 0)
       end
+      add_budget(budget, json_escape_length(k))
       local ks = json_escape(k)
       local vs = json_value(host_rawget(v, k), cfg, seen, depth + 1, budget)
       pn = pn + 1
@@ -487,11 +515,38 @@ local function mem_bytes()
   return host_collectgarbage("count") * 1024
 end
 
+local LIMIT_MESSAGES = {
+  ["step limit exceeded"] = "ctfe: limit exceeded: step limit exceeded",
+  ["time limit exceeded"] = "ctfe: limit exceeded: time limit exceeded",
+  ["memory limit exceeded"] = "ctfe: limit exceeded: memory limit exceeded",
+  ["recursion depth limit exceeded"] = "ctfe: limit exceeded: recursion depth limit exceeded",
+  ["string limit exceeded"] = "ctfe: limit exceeded: string limit exceeded",
+  ["result count limit exceeded"] = "ctfe: limit exceeded: result count limit exceeded",
+}
+
 local function abort(state, msg)
   if state.aborted then return end
   state.aborted = true
-  state.abort_msg = "ctfe: limit exceeded: " .. msg
+  state.abort_msg = LIMIT_MESSAGES[msg] or ("ctfe: limit exceeded: " .. msg)
   host_error(state.abort_msg, 0)
+end
+
+-- Check whether `extra` more bytes fit in the guest max_mem budget, using the
+-- live LuaJIT allocation counter (or collectgarbage("count") fallback).
+local function mem_over(state, extra)
+  if not (state.mem_enabled and state.mem_ceiling) then return false end
+  local cur = mem_bytes()
+  if cur > state.mem_ceiling then return true end
+  if extra ~= nil and extra > 0 then
+    if extra ~= extra or extra > state.mem_ceiling - cur then return true end
+  end
+  return false
+end
+
+local function check_mem(state, extra)
+  if mem_over(state, extra) then
+    abort(state, "memory limit exceeded")
+  end
 end
 
 local function guard(state)
@@ -501,11 +556,7 @@ local function guard(state)
   if state.deadline and host_clock and host_clock() > state.deadline then
     abort(state, "time limit exceeded")
   end
-  if state.mem_enabled and state.mem_ceiling then
-    if mem_bytes() > state.mem_ceiling then
-      abort(state, "memory limit exceeded")
-    end
-  end
+  check_mem(state, 0)
 end
 
 -- Check that a guest-created string value stays inside max_string.
@@ -520,6 +571,115 @@ local function check_arg_string_size(state, s)
   if host_type(s) == "string" and #s > state.cfg.max_string then
     abort(state, "string limit exceeded")
   end
+end
+
+-- Valid string.format conversion letters (ASCII codes).
+local FORMAT_CONV = {
+  [65]=true,[97]=true, [67]=true,[99]=true, [68]=true,[100]=true,
+  [69]=true,[101]=true, [70]=true,[102]=true, [71]=true,[103]=true,
+  [73]=true,[105]=true, [79]=true,[111]=true, [80]=true,[112]=true,
+  [81]=true,[113]=true, [83]=true,[115]=true, [85]=true,[117]=true,
+  [88]=true,[120]=true,
+}
+
+-- Estimate a lower bound of the string.format result length. Return nil when
+-- the format string is syntactically unusual and should be left to the host
+-- implementation to diagnose or format. The estimate never exceeds the
+-- eventual output length for a valid successful format, so prechecks cannot
+-- reject a result that would have fit.
+local function format_estimate_len(fmt, args)
+  local flen = #fmt
+  local i = 1
+  local argi = 0
+  local total = 0
+  while i <= flen do
+    local b = host_sbyte(fmt, i)
+    if b == 0 then break end
+    if b ~= 37 then
+      total = total + 1
+      i = i + 1
+    else
+      i = i + 1
+      if i > flen then return nil end
+      if host_sbyte(fmt, i) == 37 then
+        total = total + 1
+        i = i + 1
+      else
+        while i <= flen do
+          local fb = host_sbyte(fmt, i)
+          if fb == 45 or fb == 43 or fb == 32 or fb == 48 or fb == 35 then
+            i = i + 1
+          else break end
+        end
+        local width = 0
+        local nd = 0
+        while i <= flen and nd < 2 do
+          local db = host_sbyte(fmt, i)
+          if db >= 48 and db <= 57 then
+            width = width * 10 + (db - 48)
+            i = i + 1
+            nd = nd + 1
+          else break end
+        end
+        if i <= flen then
+          local db = host_sbyte(fmt, i)
+          if db >= 48 and db <= 57 then return nil end
+        end
+        local has_prec = false
+        local prec = 0
+        if i <= flen and host_sbyte(fmt, i) == 46 then
+          has_prec = true
+          i = i + 1
+          nd = 0
+          while i <= flen and nd < 2 do
+            local db = host_sbyte(fmt, i)
+            if db >= 48 and db <= 57 then
+              prec = prec * 10 + (db - 48)
+              i = i + 1
+              nd = nd + 1
+            else break end
+          end
+          if i <= flen then
+            local db = host_sbyte(fmt, i)
+            if db >= 48 and db <= 57 then return nil end
+          end
+        end
+        if i > flen then return nil end
+        local cb = host_sbyte(fmt, i)
+        i = i + 1
+        if not FORMAT_CONV[cb] then return nil end
+        argi = argi + 1
+        if argi > args.n then return nil end
+        local arg = args[argi]
+        local conv = host_schar(cb)
+        if conv == "s" or conv == "S" then
+          local slen
+          if host_type(arg) == "string" then
+            slen = #arg
+          else
+            slen = #host_tostring(arg)
+          end
+          if has_prec and slen > prec then slen = prec end
+          if width > slen then slen = width end
+          total = total + slen
+        elseif conv == "q" or conv == "Q" then
+          if host_type(arg) == "string" then
+            total = total + quoted_length(arg)
+          else
+            total = total + #host_tostring(arg)
+          end
+        elseif conv == "c" or conv == "C" then
+          if width > 1 then total = total + width else total = total + 1 end
+        else
+          local est = width
+          if has_prec and prec > est then est = prec end
+          if est < 1 then est = 1 end
+          total = total + est
+        end
+      end
+    end
+  end
+  return total
 end
 
 -- ---------------------------------------------------------------------------
@@ -804,6 +964,7 @@ local function build_sandbox(state)
     if nargs > cfg.max_string then
       abort(state, "string limit exceeded")
     end
+    if nargs > 16 then check_mem(state, nargs) end
     local res = host_stable.char(...)
     guard(state)
     check_string_size(state, res)
@@ -822,13 +983,17 @@ local function build_sandbox(state)
   strlib.rep = function(s, n)
     guard(state)
     check_arg_string_size(state, s)
+    local rlen
     if host_type(s) == "string" and host_type(n) == "number" then
       if n < 0 then
         -- let host raise its normal bad argument error
       elseif #s * n > cfg.max_string then
         abort(state, "string limit exceeded")
+      else
+        rlen = #s * n
       end
     end
+    if rlen and rlen > 64 then check_mem(state, rlen) end
     local r = host_stable.rep(s, n)
     guard(state)
     check_string_size(state, r)
@@ -838,6 +1003,7 @@ local function build_sandbox(state)
   strlib.lower = function(s)
     guard(state)
     check_arg_string_size(state, s)
+    if host_type(s) == "string" and #s > 64 then check_mem(state, #s) end
     local r = host_stable.lower(s)
     guard(state)
     check_string_size(state, r)
@@ -847,6 +1013,7 @@ local function build_sandbox(state)
   strlib.upper = function(s)
     guard(state)
     check_arg_string_size(state, s)
+    if host_type(s) == "string" and #s > 64 then check_mem(state, #s) end
     local r = host_stable.upper(s)
     guard(state)
     check_string_size(state, r)
@@ -856,6 +1023,7 @@ local function build_sandbox(state)
   strlib.reverse = function(s)
     guard(state)
     check_arg_string_size(state, s)
+    if host_type(s) == "string" and #s > 64 then check_mem(state, #s) end
     local r = host_stable.reverse(s)
     guard(state)
     check_string_size(state, r)
@@ -926,6 +1094,13 @@ local function build_sandbox(state)
         host_error("ctfe: string.format argument #" .. i .. " is not a deterministic primitive (" .. t .. ")", 0)
       end
       check_arg_string_size(state, args[i])
+    end
+    local est = format_estimate_len(fmt, args)
+    if est then
+      if est > cfg.max_string then
+        abort(state, "string limit exceeded")
+      end
+      if est > 0 then check_mem(state, est) end
     end
     local r = host_stable.format(fmt, unpack(args, 1, args.n))
     guard(state)
@@ -1218,11 +1393,7 @@ local function run_eval(source, opts, cache, cache_entries)
       if state.deadline and host_clock and host_clock() > state.deadline then
         abort(state, "time limit exceeded")
       end
-      if state.mem_enabled and state.mem_ceiling then
-        if mem_bytes() > state.mem_ceiling then
-          abort(state, "memory limit exceeded")
-        end
-      end
+      check_mem(state, 0)
       -- Named v3 vararg functions interact badly with LuaJIT debug call
       -- hooks (fixed params become nil), so sources using `...name` use a
       -- count-only hook and enforce recursion here instead.
@@ -1251,7 +1422,9 @@ local function run_eval(source, opts, cache, cache_entries)
   end
 
   local function restore_str_mt()
-    str_mt.__index = saved_str_index
+    if saved_str_mt and str_mt then
+      str_mt.__index = saved_str_index
+    end
   end
 
   local function cleanup()
@@ -1264,9 +1437,7 @@ local function run_eval(source, opts, cache, cache_entries)
       host_pcall(host_collectgarbage, "setallocatorlimit", saved_limit)
       limit_modified = false
     end
-    if saved_str_mt and str_mt then
-      host_pcall(restore_str_mt)
-    end
+    restore_str_mt()
     if host_debug_sethook then
       host_pcall(restore_hook)
     end

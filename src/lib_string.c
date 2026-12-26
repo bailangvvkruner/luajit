@@ -607,6 +607,8 @@ typedef struct PatProgBuf {
   uint8_t sets[PAT_SETMAX*32];
   PatToken *htoks;
   uint8_t *hsets;
+  size_t htoks_bytes;
+  size_t hsets_bytes;
   uint8_t owned;
 } PatProgBuf;
 
@@ -741,8 +743,34 @@ static PatProg *pat_cache_compile(const char *pstr, size_t plen, uint32_t h)
 #endif
 }
 
-static void pat_build_local(lua_State *L, const char *pstr, size_t plen,
-			    PatProgBuf *b)
+/* Pattern heap allocations go through LuaJIT's external allocation
+** accounting path. They are visible to collectgarbage("count"/"allocated"/
+** "meminfo"), allocator limits and emergency GC, but failure returns NULL so
+** the pattern code can release all live buffers before raising a Lua error.
+*/
+static void *pat_mem_alloc(lua_State *L, size_t sz)
+{
+  global_State *g = G(L);
+  void *p;
+  if (LJ_UNLIKELY(sz == 0 || sz > (size_t)LJ_MAX_ALLOC))
+    return NULL;
+  if (!lj_gc_mem_try(L, (GCSize)sz))
+    return NULL;
+  p = g->allocf(g->allocd, NULL, 0, (size_t)sz);
+  if (LJ_UNLIKELY(p == NULL))
+    return NULL;
+  lj_gc_mem_account(g, (GCSize)sz);
+  return p;
+}
+
+static void pat_mem_free(lua_State *L, void *p, size_t sz)
+{
+  if (p != NULL)
+    lj_mem_free(G(L), p, sz);
+}
+
+static int pat_build_local(lua_State *L, const char *pstr, size_t plen,
+			   PatProgBuf *b)
 {
   size_t nbracket = 0;
   size_t j;
@@ -755,6 +783,8 @@ static void pat_build_local(lua_State *L, const char *pstr, size_t plen,
   b->owned = 0;
   b->htoks = NULL;
   b->hsets = NULL;
+  b->htoks_bytes = 0;
+  b->hsets_bytes = 0;
   if (plen < PAT_TOKMAX && nbracket <= PAT_SETMAX) {
     tok = b->toks;
     tokcap = PAT_TOKMAX;
@@ -762,24 +792,30 @@ static void pat_build_local(lua_State *L, const char *pstr, size_t plen,
     setcap = PAT_SETMAX;
   } else {
     size_t nt = plen + 2;
+    size_t tokbytes, setbytes = 0;
     if (plen > (size_t)-1 - 2 ||
 	nt > (size_t)0xffffffffu ||
 	nt > (size_t)-1 / sizeof(PatToken) ||
 	nbracket > (size_t)0xffffffffu ||
 	nbracket > (size_t)-1 / 32)
-      lj_err_mem(L);
-    tok = (PatToken *)malloc(nt * sizeof(PatToken));
-    if (!tok) lj_err_mem(L);
+      return 0;
+    tokbytes = nt * sizeof(PatToken);
+    tok = (PatToken *)pat_mem_alloc(L, tokbytes);
+    if (!tok) return 0;
     b->htoks = tok;
+    b->htoks_bytes = tokbytes;
     tokcap = (uint32_t)nt;
     if (nbracket > 0) {
-      sets = (uint8_t *)malloc(nbracket * 32);
+      setbytes = nbracket * 32;
+      sets = (uint8_t *)pat_mem_alloc(L, setbytes);
       if (!sets) {
-	free(tok);
+	pat_mem_free(L, tok, tokbytes);
 	b->htoks = NULL;
-	lj_err_mem(L);
+	b->htoks_bytes = 0;
+	return 0;
       }
       b->hsets = sets;
+      b->hsets_bytes = setbytes;
       setcap = (uint32_t)nbracket;
     } else {
       sets = b->sets;
@@ -789,15 +825,18 @@ static void pat_build_local(lua_State *L, const char *pstr, size_t plen,
   }
   pat_compile(pstr, tok, tokcap, sets, setcap, &co);
   pat_fill_prog(&b->p, tok, sets, &co);
+  return 1;
 }
 
-static void pat_free_buf(PatProgBuf *b)
+static void pat_free_buf(lua_State *L, PatProgBuf *b)
 {
   if (b->owned) {
-    free(b->htoks);
-    free(b->hsets);
+    pat_mem_free(L, b->htoks, b->htoks_bytes);
+    pat_mem_free(L, b->hsets, b->hsets_bytes);
     b->htoks = NULL;
     b->hsets = NULL;
+    b->htoks_bytes = 0;
+    b->hsets_bytes = 0;
     b->owned = 0;
   }
 }
@@ -856,6 +895,9 @@ typedef struct PatOp {
   size_t memo_stride;
   size_t aux_bytes;
   size_t memobits_bytes;
+  size_t runbytes;
+  size_t dsubytes;
+  uint32_t memo_n;
   uint32_t **runlen;
   int32_t **dsu;
   uint8_t *runbuilt;
@@ -866,24 +908,39 @@ typedef struct PatOp {
 
 static void pat_release_memo(PatOp *op)
 {
+  lua_State *L = op->ms.L;
   uint32_t i;
-  if (!op->memo_active) return;
-  if (op->memobits) { free(op->memobits); op->memobits = NULL; }
   if (op->runlen) {
-    for (i = 0; i < op->prog->ntokens; i++)
-      if (op->runlen[i]) free(op->runlen[i]);
-    free(op->runlen);
+    for (i = 0; i < op->memo_n; i++)
+      if (op->runlen[i])
+	pat_mem_free(L, op->runlen[i], op->runbytes);
+    pat_mem_free(L, op->runlen, (size_t)op->memo_n * sizeof(uint32_t *));
     op->runlen = NULL;
   }
   if (op->dsu) {
-    for (i = 0; i < op->prog->ntokens; i++)
-      if (op->dsu[i]) free(op->dsu[i]);
-    free(op->dsu);
+    for (i = 0; i < op->memo_n; i++)
+      if (op->dsu[i])
+	pat_mem_free(L, op->dsu[i], op->dsubytes);
+    pat_mem_free(L, op->dsu, (size_t)op->memo_n * sizeof(int32_t *));
     op->dsu = NULL;
   }
-  if (op->runbuilt) { free(op->runbuilt); op->runbuilt = NULL; }
-  if (op->dsubuilt) { free(op->dsubuilt); op->dsubuilt = NULL; }
+  if (op->runbuilt) {
+    pat_mem_free(L, op->runbuilt, (size_t)op->memo_n);
+    op->runbuilt = NULL;
+  }
+  if (op->dsubuilt) {
+    pat_mem_free(L, op->dsubuilt, (size_t)op->memo_n);
+    op->dsubuilt = NULL;
+  }
+  if (op->memobits) {
+    pat_mem_free(L, op->memobits, op->memobits_bytes);
+    op->memobits = NULL;
+  }
+  op->memo_n = 0;
+  op->runbytes = 0;
+  op->dsubytes = 0;
   op->memobits_bytes = 0;
+  op->memo_stride = 0;
   op->memo_active = 0;
   op->aux_bytes = 0;
 }
@@ -891,7 +948,8 @@ static void pat_release_memo(PatOp *op)
 static void pat_release_frames_heap(PatOp *op)
 {
   if (op->frames && op->frames != op->frames_inline) {
-    free(op->frames);
+    pat_mem_free(op->ms.L, op->frames,
+		 (size_t)op->frames_cap * sizeof(PatFrame));
     op->frames = NULL;
     op->frames_cap = 0;
   }
@@ -901,7 +959,7 @@ static void pat_release_all(PatOp *op, int free_prog)
 {
   pat_release_memo(op);
   pat_release_frames_heap(op);
-  if (free_prog && op->pbuf) pat_free_buf(op->pbuf);
+  if (free_prog && op->pbuf) pat_free_buf(op->ms.L, op->pbuf);
 }
 
 static void pat_raise(PatOp *op, int err)
@@ -935,6 +993,9 @@ static LJ_AINLINE void pat_init_op(PatOp *op, lua_State *L, PatProg *prog,
   op->memo_stride = 0;
   op->aux_bytes = 0;
   op->memobits_bytes = 0;
+  op->runbytes = 0;
+  op->dsubytes = 0;
+  op->memo_n = 0;
   op->runlen = NULL;
   op->dsu = NULL;
   op->runbuilt = NULL;
@@ -1001,7 +1062,7 @@ static void pat_ensure_frames(PatOp *op)
   }
   bytes = nf * sizeof(PatFrame);
   cap = (uint32_t)nf;
-  fp = (PatFrame *)malloc(bytes);
+  fp = (PatFrame *)pat_mem_alloc(L, bytes);
   if (!fp) {
     pat_release_all(op, 1);
     lj_err_mem(L);
@@ -1077,16 +1138,28 @@ static void pat_memo_mark_all(PatOp *op, uint32_t pc, const char *s,
 static int pat_enable_memo(PatOp *op)
 {
   PatProg *prog = op->prog;
+  lua_State *L = op->ms.L;
   size_t len = (size_t)(op->ms.src_end - op->ms.src_init);
   uint32_t n = prog->ntokens;
+  size_t states, bytes, ptrbytes, iptrbytes;
   if (op->memo_active) return 1;
   if (op->memo_disabled || !prog->memo_ok) {
     op->memo_disabled = 1;
     return 0;
   }
-  if ((size_t)n > (size_t)-1 / sizeof(uint32_t *) ||
-      (size_t)n > (size_t)-1 / sizeof(int32_t *))
+  if (n == 0 ||
+      (size_t)n > (size_t)-1 / sizeof(uint32_t *) ||
+      (size_t)n > (size_t)-1 / sizeof(int32_t *) ||
+      len > PAT_MEMO_MAXBITS ||
+      len + 1 > PAT_MEMO_MAXBITS / (size_t)n)
     goto fail;
+  states = (size_t)n * (len + 1);
+  bytes = (states + 7) >> 3;
+  ptrbytes = (size_t)n * sizeof(uint32_t *);
+  iptrbytes = (size_t)n * sizeof(int32_t *);
+  op->memo_n = n;
+  op->runbytes = (len + 1) * sizeof(uint32_t);
+  op->dsubytes = (len + 2) * sizeof(int32_t);
   op->memobits = NULL;
   op->memobits_bytes = 0;
   op->memo_stride = 0;
@@ -1095,36 +1168,31 @@ static int pat_enable_memo(PatOp *op)
   op->dsu = NULL;
   op->runbuilt = NULL;
   op->dsubuilt = NULL;
-  op->runlen = (uint32_t **)malloc((size_t)n * sizeof(uint32_t *));
-  op->runbuilt = (uint8_t *)malloc((size_t)n);
-  if (!op->runlen || !op->runbuilt) goto fail;
-  memset(op->runlen, 0, (size_t)n * sizeof(uint32_t *));
+  op->runlen = (uint32_t **)pat_mem_alloc(L, ptrbytes);
+  if (!op->runlen) goto oom;
+  memset(op->runlen, 0, ptrbytes);
+  op->runbuilt = (uint8_t *)pat_mem_alloc(L, (size_t)n);
+  if (!op->runbuilt) goto oom;
   memset(op->runbuilt, 0, (size_t)n);
-  size_t states, bytes;
-  if (len > PAT_MEMO_MAXBITS || n == 0 ||
-      len + 1 > PAT_MEMO_MAXBITS / (size_t)n)
-    goto fail;
-  states = (size_t)n * (len + 1);
-  op->dsu = (int32_t **)malloc((size_t)n * sizeof(int32_t *));
-  op->dsubuilt = (uint8_t *)malloc((size_t)n);
-  if (!op->dsu || !op->dsubuilt) goto fail;
-  memset(op->dsu, 0, (size_t)n * sizeof(int32_t *));
+  op->dsu = (int32_t **)pat_mem_alloc(L, iptrbytes);
+  if (!op->dsu) goto oom;
+  memset(op->dsu, 0, iptrbytes);
+  op->dsubuilt = (uint8_t *)pat_mem_alloc(L, (size_t)n);
+  if (!op->dsubuilt) goto oom;
   memset(op->dsubuilt, 0, (size_t)n);
-  bytes = (states + 7) >> 3;
-  op->memobits = (uint8_t *)malloc(bytes);
-  if (!op->memobits) goto fail;
+  op->memobits = (uint8_t *)pat_mem_alloc(L, bytes);
+  if (!op->memobits) goto oom;
   memset(op->memobits, 0, bytes);
   op->memobits_bytes = bytes;
   op->memo_stride = len + 1;
   op->memo_active = 1;
   op->backtrack_seen = 0;
   return 1;
+oom:
+  pat_release_all(op, 1);
+  lj_err_mem(L);
 fail:
-  free(op->runlen); op->runlen = NULL;
-  free(op->runbuilt); op->runbuilt = NULL;
-  free(op->dsu); op->dsu = NULL;
-  free(op->dsubuilt); op->dsubuilt = NULL;
-  free(op->memobits); op->memobits = NULL;
+  pat_release_memo(op);
   op->memo_disabled = 1;
   return 0;
 }
@@ -1143,9 +1211,12 @@ static uint32_t *pat_get_runlen(PatOp *op, uint32_t pc)
     op->runbuilt[pc] = 2;
     return NULL;
   }
-  arr = (uint32_t *)malloc((len + 1) * sizeof(uint32_t));
-  if (!arr) { op->runbuilt[pc] = 2; return NULL; }
-  op->aux_bytes += (len + 1) * sizeof(uint32_t);
+  arr = (uint32_t *)pat_mem_alloc(op->ms.L, op->runbytes);
+  if (!arr) {
+    pat_release_all(op, 1);
+    lj_err_mem(op->ms.L);
+  }
+  op->aux_bytes += op->runbytes;
   arr[len] = 0;
   for (i = len; i-- > 0;) {
     int c = uchar(ms->src_init[i]);
@@ -1168,9 +1239,12 @@ static int32_t *pat_get_dsu(PatOp *op, uint32_t pc)
     op->dsubuilt[pc] = 2;
     return NULL;
   }
-  d = (int32_t *)malloc((len + 2) * sizeof(int32_t));
-  if (!d) { op->dsubuilt[pc] = 2; return NULL; }
-  op->aux_bytes += (len + 2) * sizeof(int32_t);
+  d = (int32_t *)pat_mem_alloc(op->ms.L, op->dsubytes);
+  if (!d) {
+    pat_release_all(op, 1);
+    lj_err_mem(op->ms.L);
+  }
+  op->aux_bytes += op->dsubytes;
   for (i = 0; i < len + 2; i++) d[i] = (int32_t)i;
   op->dsu[pc] = d;
   op->dsubuilt[pc] = 1;
@@ -2047,7 +2121,8 @@ static int str_find_aux(lua_State *L, int find)
 	prog = pat_cache_compile(pstr, plenraw, ph);
 	if (!prog) {
 	  plen = pat_efflen(pstr, plenraw);
-	  pat_build_local(L, pstr, plen, &pbuf);
+	  if (!pat_build_local(L, pstr, plen, &pbuf))
+	    lj_err_mem(L);
 	  prog = &pbuf.p;
 	} else {
 	  pbuf.owned = 0;
@@ -2147,7 +2222,8 @@ LJLIB_NOREG LJLIB_CF(string_gmatch_aux)
       prog = pat_cache_compile(p, patstr->len, ph);
       if (!prog) {
 	plen = pat_efflen(p, patstr->len);
-	pat_build_local(L, p, plen, &pbuf);
+	if (!pat_build_local(L, p, plen, &pbuf))
+	  lj_err_mem(L);
 	prog = &pbuf.p;
       } else {
 	pbuf.owned = 0;
@@ -2274,6 +2350,7 @@ LJLIB_CF(string_gsub)
 {
   size_t srcl, plenraw;
   const char *src = luaL_checklstring(L, 1, &srcl);
+  const char *src_end = src + srcl;
   const char *p = luaL_checklstring(L, 2, &plenraw);
   int  tr = lua_type(L, 3);
   int max_s = luaL_optint(L, 4, (int)(srcl+1));
@@ -2286,6 +2363,7 @@ LJLIB_CF(string_gsub)
   int inline_prog = 0;
   int prog_started = 0;
   int no_future = 0;
+  const char *pending = src;
   if (!(tr == LUA_TNUMBER || tr == LUA_TSTRING ||
 	tr == LUA_TFUNCTION || tr == LUA_TTABLE))
     lj_err_arg(L, 3, LJ_ERR_NOSFT);
@@ -2296,8 +2374,9 @@ LJLIB_CF(string_gsub)
     size_t nb = 0, j;
     for (j = 0; j < plen; j++) if (p[j] == '[') nb++;
     if (plen < PAT_TOKMAX && nb <= PAT_SETMAX) {
-      pat_build_local(L, p, plen, &pbuf);
-      pat_init_op(&op, L, &pbuf.p, &pbuf, src, src+srcl);
+      if (!pat_build_local(L, p, plen, &pbuf))
+	lj_err_mem(L);
+      pat_init_op(&op, L, &pbuf.p, &pbuf, src, src_end);
       inline_prog = 1;
       prog_started = 1;
     }
@@ -2306,15 +2385,21 @@ LJLIB_CF(string_gsub)
     const char *e = NULL;
     int r;
     if (!prog_started) {
-      pat_build_local(L, p, plen, &pbuf);
-      pat_init_op(&op, L, &pbuf.p, &pbuf, src, src+srcl);
+      if (!pat_build_local(L, p, plen, &pbuf)) {
+	pat_release_all(&op, 1);
+	lj_err_mem(L);
+      }
+      pat_init_op(&op, L, &pbuf.p, &pbuf, src, src_end);
       prog_started = 1;
       if (op.prog->has_backref &&
-	  pat_must_absent(op.prog, src, op.ms.src_end))
+	  pat_must_absent(op.prog, src, src_end))
 	no_future = 1;
     } else if (!inline_prog) {
       /* Rebuild the heap program for this attempt; memo state is kept. */
-      pat_build_local(L, p, plen, &pbuf);
+      if (!pat_build_local(L, p, plen, &pbuf)) {
+	pat_release_all(&op, 1);
+	lj_err_mem(L);
+      }
       op.prog = &pbuf.p;
     }
     if (no_future) break;
@@ -2332,7 +2417,7 @@ LJLIB_CF(string_gsub)
 	op.match_end = fr;
 	r = 1;
       } else {
-	if (pat_must_absent(op.prog, src, op.ms.src_end)) {
+	if (pat_must_absent(op.prog, src, src_end)) {
 	  r = 0;
 	  no_future = 1;
 	} else {
@@ -2352,30 +2437,41 @@ LJLIB_CF(string_gsub)
       /* Drop all manual heap state before add_value/callbacks may raise or
       ** reenter the pattern engine. Memoization can be re-enabled if a later
       ** attempt needs it; do not permanently disable it here. */
-      if (op.memo_active) pat_release_memo(&op);
-      if (!inline_prog) {
-	pat_free_buf(&pbuf);
-      }
+      pat_release_all(&op, 1);
+      if (src > pending)
+	luaL_addlstring(&b, pending, (size_t)(src - pending));
+      pending = src;
       add_value(&op.ms, &b, src, e);
     } else {
       if (!inline_prog) {
-	pat_free_buf(&pbuf);
+	pat_free_buf(L, &pbuf);
       }
     }
     if (no_future) break;
-    if (e && e > src)  /* non empty match? */
+    if (e && e > src) {  /* non empty match? */
       src = e;  /* skip it */
-    else if (src < op.ms.src_end)
-      luaL_addchar(&b, *src++);
-    else
+      pending = src;
+    } else if (src < src_end) {
+      if (e) {  /* empty match: keep the matched source character */
+	luaL_addchar(&b, *src++);
+	pending = src;
+      } else {
+	src++;  /* defer unmatched source characters until a match/end */
+      }
+    } else {
       break;
+    }
     if (anchor)
       break;
   }
-  luaL_addlstring(&b, src, (size_t)(op.ms.src_end-src));
+  /* Release any residual pattern heap state before buffer/output operations
+  ** which may raise or reenter. */
+  pat_release_all(&op, 1);
+  if (src > pending)
+    luaL_addlstring(&b, pending, (size_t)(src - pending));
+  luaL_addlstring(&b, src, (size_t)(src_end - src));
   luaL_pushresult(&b);
   lua_pushinteger(L, n);  /* number of substitutions */
-  pat_release_all(&op, 1);
   return 2;
 }
 /* ------------------------------------------------------------------------ */
