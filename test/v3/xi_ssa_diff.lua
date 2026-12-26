@@ -239,6 +239,19 @@ local function safe_dump(fn, label)
   return d
 end
 
+-- Deterministic dump mode ('d' extension) canonicalizes hash-template
+-- serialization. Default dump mode may write hash-template nodes in physical
+-- slot order, which can differ after reload; byte-identity is checked in
+-- deterministic mode, while default dump compile invariance is checked too.
+local function safe_dump_det(fn, label)
+  local ok, d = pcall(string.dump, fn, "d")
+  if not check(ok and type(d) == "string" and #d > 0,
+               label .. ": deterministic string.dump succeeded") then
+    return nil
+  end
+  return d
+end
+
 local function compile_supported(fn, label)
   local ok, w, err = pcall(xi.compile, fn)
   if not check(ok, label .. ": xi.compile did not throw (" .. fmt(w) .. ")") then
@@ -623,7 +636,8 @@ end
 local bad_table = { 1, 2, 3 }
 local bad_func = function() end
 
-local function fallback_case(name, src, arity, vectors)
+local function fallback_case(name, src, arity, vectors, numeric_required)
+  if numeric_required == nil then numeric_required = true end
   local fn = load_expr(name, src)
   if not fn then return end
   local d0 = safe_dump(fn, name .. " original")
@@ -636,10 +650,12 @@ local function fallback_case(name, src, arity, vectors)
 
   for i, a in ipairs(vectors) do
     local cls = "acc"
-    for j = 1, arity do
-      if type(a[j]) ~= "number" then
-        cls = "fb"
-        break
+    if numeric_required then
+      for j = 1, arity do
+        if type(a[j]) ~= "number" then
+          cls = "fb"
+          break
+        end
       end
     end
     local s_before = stats_get(name .. " vector " .. i .. " before")
@@ -689,10 +705,12 @@ fallback_case("fb_cond",
   A(3, "extra"),
 })
 
+-- M1: NOT/identity accept general TValue params on the XI path.
 fallback_case("fb_not", "function(x) return not x end", 1, {
   A(0), A(NEG_ZERO), A(1), A(NAN), A(INF), A(-1),
-  A(""), A("x"), A(nil), A(true), A(false), A(bad_table), A(5, "extra"),
-})
+  A(""), A("x"), A(nil), A(true), A(false), A(bad_table), A(bad_func),
+  A(5, "extra"), A(),
+}, false)
 
 fallback_case("fb_bool",
   "function(x) local b = x > 0 return b end", 1, {
@@ -713,8 +731,8 @@ fallback_case("fb_zero", "function() return 42 end", 0, {
 
 fallback_case("fb_identity", "function(x) return x end", 1, {
   A(0), A(NEG_ZERO), A(NAN), A(INF), A("x"), A(true), A(false), A(nil),
-  A(bad_table), A(), A(7, "extra"), A("7", "extra"),
-})
+  A(bad_table), A(bad_func), A(), A(7, "extra"), A("7", "extra"),
+}, false)
 
 -- ---------------------------------------------------------------------------
 -- Whitelist negative corpus: clean rejection, original works, dump unchanged
@@ -764,54 +782,56 @@ local function negative_case(name, code, probe_args, cleanup, no_reload_call)
 end
 
 stats_reset("negative corpus start")
+local neg_expected_rejected = 0
+local function negative_case_required(name, code, probe_args, cleanup, no_reload_call)
+  neg_expected_rejected = neg_expected_rejected + 1
+  negative_case(name, code, probe_args, cleanup, no_reload_call)
+end
 
-negative_case("call_global", "return function(x) return math.abs(x) end", A(-5))
-negative_case("call_local",
+negative_case_required("call_global", "return function(x) return math.abs(x) end", A(-5))
+negative_case_required("call_local",
   "return function(x) local function h(y) return y + 1 end return h(x) end",
   A(5))
-negative_case("global_read",
+negative_case_required("global_read",
   "return function(x) if xi_verify_missing_global then return x end " ..
   "return -x end", A(5))
-negative_case("global_write",
+negative_case_required("global_write",
   "return function(x) XI_VERIFY_GLOBAL_PROBE = x return x end", A(5),
   function() XI_VERIFY_GLOBAL_PROBE = nil end)
-negative_case("table_ctor",
-  "return function(x) local t = {x} return t[1] end", A(5))
-negative_case("table_param",
-  "return function(x, t) return t[x] end", A(1, { 10 }))
-negative_case("string_const",
-  "return function(x) return \"abc\" end", A(5))
-negative_case("string_concat",
+negative_case_required("string_concat",
   "return function(x) return x .. \"!\" end", A(5))
-negative_case("string_cmp",
-  "return function(x) if x == \"0\" then return 1 else return 2 end end", A(0))
-negative_case("upvalue_add",
+negative_case_required("store_input_table",
+  "return function(t, v) t.x = v return v end", A({ a = 1 }, 9))
+negative_case_required("store_loaded_table",
+  "return function(t, v) local u = t.inner u.x = v return v end",
+  A({ inner = {} }, 9))
+negative_case_required("upvalue_add",
   "local up = 3 return function(x) return x + up end", A(5), nil, true)
-negative_case("upvalue_bool",
+negative_case_required("upvalue_bool",
   "local up = true return function(x) if up then return x else return -x end end",
   A(5), nil, true)
-negative_case("vararg_only", "return function(...) return 1 end", A(5))
-negative_case("vararg_fixed", "return function(x, ...) return x end", A(5))
-negative_case("multi_ret", "return function(x) return x, x end", A(5))
-negative_case("multi_ret_nil",
+negative_case_required("vararg_only", "return function(...) return 1 end", A(5))
+negative_case_required("vararg_fixed", "return function(x, ...) return x end", A(5))
+negative_case_required("multi_ret", "return function(x) return x, x end", A(5))
+negative_case_required("multi_ret_nil",
   "return function(x) return x, nil end", A(5))
-negative_case("closure_inline",
+negative_case_required("closure_inline",
   "return function(x) local h = function(y) return y end " ..
   "if x < 0 then return h(x) end return x end", A(5))
-negative_case("closure_nested_proto",
+negative_case_required("closure_nested_proto",
   "return function(x) local h = function(y) return y + 1 end " ..
   "if x < 0 then return h(x) end return x end", A(5))
-negative_case("tailcall_string",
+negative_case_required("tailcall_string",
   "return function(x) return tostring(x) end", A(5))
-negative_case("metamethod_table",
+negative_case_required("metamethod_table",
   "return function(x) local t = setmetatable({}, { __add = function() " ..
   "return x end }) return t + 1 end", A(5))
-negative_case("numeric_for",
+negative_case_required("numeric_for",
   "return function(x) local s = 0 for i = 1, 3 do s = s + i end " ..
   "return s + x end", A(5))
-negative_case("pow_op", "return function(x) return x ^ 2 end", A(3))
-negative_case("idiv_op", "return function(x) return x // 2 end", A(7))
-negative_case("bitop_op", "return function(x) return x & 1 end", A(7))
+negative_case_required("pow_op", "return function(x) return x ^ 2 end", A(3))
+negative_case_required("idiv_op", "return function(x) return x // 2 end", A(7))
+negative_case_required("bitop_op", "return function(x) return x & 1 end", A(7))
 
 do
   local st = stats_get("negative corpus end")
@@ -819,8 +839,364 @@ do
   expect_stat(st, "compiled", 0, "negative corpus compiled")
   expect_stat(st, "fallbacks", 0, "negative corpus fallbacks")
   expect_stat(st, "executed", 0, "negative corpus executed")
-  expect_stat(st, "rejected", 23, "negative corpus rejected count")
+  expect_stat(st, "rejected", neg_expected_rejected,
+              "negative corpus rejected count")
 end
+
+-- ---------------------------------------------------------------------------
+-- M1 expanded accepted shapes: string constants, local TNEW table, metatable-
+-- free input table reads, general TValue identity/NOT. These were M0 rejects
+-- (or implicitly numeric-only) and are required accepted M1 shapes.
+-- ---------------------------------------------------------------------------
+stats_reset("m1 expanded start")
+local function m1_snapshot(t)
+  local keys, vals = {}, {}
+  for k, v in pairs(t) do
+    keys[#keys + 1] = k
+    vals[#vals + 1] = v
+  end
+  return { keys = keys, vals = vals, mt = getmetatable(t) }
+end
+
+-- Official jit.util.funck audit helper for TDUP template table constants.
+local m1_jit_util = nil
+do
+  local ok, ju = pcall(require, "jit.util")
+  if ok and type(ju) == "table" then m1_jit_util = ju end
+end
+local function m1_td_templates(fn)
+  local out = {}
+  if not m1_jit_util or type(m1_jit_util.funck) ~= "function" then
+    return out
+  end
+  for idx = 1, 24 do
+    local ok, v = pcall(m1_jit_util.funck, fn, -idx)
+    if not ok then break end
+    if type(v) == "table" then out[#out + 1] = v end
+  end
+  return out
+end
+local function m1_expect_td_templates(fn, label, mincount)
+  check(m1_jit_util ~= nil and type(m1_jit_util.funck) == "function",
+        label .. ": jit.util.funck available for template audit")
+  local ts = m1_td_templates(fn)
+  check(#ts >= (mincount or 1),
+        label .. ": TDUP template constant present (found " .. fmt(#ts) .. ")")
+  return ts
+end
+
+local function m1_unchanged(t, snap)
+  local n = 0
+  if getmetatable(t) ~= snap.mt then return false end
+  for k, v in pairs(t) do
+    n = n + 1
+    if t[k] ~= v then return false end
+  end
+  if n ~= #snap.keys then return false end
+  for i = 1, #snap.keys do
+    local k = snap.keys[i]
+    if t[k] ~= snap.vals[i] then return false end
+  end
+  return true
+end
+
+local function m1_expanded_case(name, src, arg_list, input_arg_idx,
+                                deterministic_dump)
+  local fn = load_expr(name, src)
+  if not fn then return end
+  local d0_def = safe_dump(fn, name .. " original")
+  local d0 = deterministic_dump and
+    safe_dump_det(fn, name .. " original deterministic") or d0_def
+  local s0 = stats_get(name .. " before compile")
+  local w = compile_supported(fn, name)
+  if not w then return end
+  local s1 = stats_get(name .. " after compile")
+  expect_stat(s1, "compiled", s0.compiled + 1, name .. " compile")
+  expect_stat(s1, "rejected", s0.rejected, name .. " compile")
+  expect_stat(s1, "fallbacks", s0.fallbacks, name .. " compile")
+  expect_stat(s1, "executed", s0.executed, name .. " compile")
+  if d0 then
+    local d1_def = safe_dump(fn, name .. " after compile")
+    check(d1_def == d0_def, name .. ": dump identical after accepted compile")
+    if deterministic_dump then
+      local d1_det = safe_dump_det(fn, name .. " after compile deterministic")
+      check(d1_det == d0,
+            name .. ": deterministic dump identical after accepted compile")
+    end
+  end
+  local loaded, w2
+  if d0 then
+    local ok_ld, f2 = pcall(loadstring_fn, d0)
+    if check(ok_ld and type(f2) == "function",
+             name .. ": loadstring(dump) returns function") then
+      loaded = f2
+      local d2 = deterministic_dump and
+        safe_dump_det(loaded, name .. " reloaded deterministic") or
+        safe_dump(loaded, name .. " reloaded")
+      if d2 then check(d2 == d0, name .. ": dump after reload identical") end
+      w2 = compile_supported(loaded, name .. " reloaded")
+      if w2 then
+        local d3 = deterministic_dump and
+          safe_dump_det(loaded, name .. " reloaded after compile deterministic") or
+          safe_dump(loaded, name .. " reloaded after compile")
+        if d3 then check(d3 == d0, name .. ": dump unchanged after recompile") end
+      end
+    end
+  end
+  for i, a in ipairs(arg_list) do
+    local snap = nil
+    if input_arg_idx and type(a[input_arg_idx]) == "table" then
+      snap = m1_snapshot(a[input_arg_idx])
+    end
+    local before = stats_get(name .. " vector " .. i .. " before")
+    local ro = run(fn, a)
+    local rw = run(w, a)
+    check_results(name .. " vector #" .. i, ro, rw)
+    local after = stats_get(name .. " vector " .. i .. " after")
+    expect_stat(after, "executed", before.executed + 1,
+                name .. " vector #" .. i)
+    expect_stat(after, "fallbacks", before.fallbacks,
+                name .. " vector #" .. i)
+    expect_stat(after, "compiled", before.compiled,
+                name .. " vector #" .. i)
+    expect_stat(after, "rejected", before.rejected,
+                name .. " vector #" .. i)
+    if snap then
+      check(m1_unchanged(a[input_arg_idx], snap),
+            name .. " vector #" .. i .. ": input table unchanged")
+    end
+    if loaded and i == 1 then
+      check_results(name .. " reloaded original #1", ro, run(loaded, a))
+    end
+    if w2 and i == 1 then
+      local b2 = stats_get(name .. " reloaded wrapper before")
+      local rw2 = run(w2, a)
+      check_results(name .. " reloaded wrapper #1", ro, rw2)
+      local a2 = stats_get(name .. " reloaded wrapper after")
+      expect_stat(a2, "executed", b2.executed + 1,
+                  name .. " reloaded wrapper #1")
+      expect_stat(a2, "fallbacks", b2.fallbacks,
+                  name .. " reloaded wrapper #1")
+    end
+  end
+end
+
+m1_expanded_case("m1_string_const",
+  "function(x) return \"abc\" end",
+  { A(5), A("s"), A({}), A(nil), A(true) })
+m1_expanded_case("m1_string_cmp",
+  "function(x) if x == \"0\" then return 1 else return 2 end end",
+  { A(0), A("0"), A(1), A(nil), A(true), A(false), A("x") })
+m1_expanded_case("m1_table_ctor",
+  "function(x) local t = {x} return t[1] end",
+  { A(5), A("s"), A(nil), A(true), A({}) })
+m1_expanded_case("m1_table_param",
+  "function(x, t) return t[x] end",
+  { A(1, { 10, 20 }), A("k", { k = "v" }), A("miss", {}),
+    A(2, { [2] = "two" }) }, 2)
+m1_expanded_case("m1_identity_any",
+  "function(x) return x end",
+  { A("str"), A({}), A(nil), A(true), A(false), A(function() end) })
+m1_expanded_case("m1_not_any",
+  "function(x) return not x end",
+  { A(""), A("x"), A(nil), A(true), A(false), A({}), A(0), A(1) })
+m1_expanded_case("m1_local_table_mixed",
+  "function(x) local t = {} t.a = x t[1] = \"s\" t[true] = false " ..
+  "return t end",
+  { A(5), A("str"), A(nil), A(true), A({ a = 1 }) })
+m1_expanded_case("m1_read_input_plain",
+  "function(t, k) return t[k] end",
+  { A({ a = 1 }, "a"), A({ [2] = "two", [1] = 10 }, 2),
+    A({}, "miss"), A({ a = false }, "a") }, 1)
+-- M1 lead contract amendment: BC_TDUP/template tables are accepted positive
+-- shapes with proto-KGc templates and fresh local lj_tab_dup copies.
+m1_expanded_case("m1_tdup_array",
+  "function() local t = {1, 2, 3, \"three\", true} return t end",
+  { A(), A(1), A("extra") }, nil, true)
+m1_expanded_case("m1_tdup_hash",
+  "function(x) local t = {a = 1, b = \"two\", q = nil, c = x} " ..
+  "t.d = x return t end",
+  { A(10), A("str"), A(false), A(nil), A({}) }, nil, true)
+m1_expanded_case("m1_tdup_mixed",
+  "function(x, k, v) local t = {1, 2, \"arr\", s = \"str\", q = nil} " ..
+  "t[1] = x t[k] = v return t end",
+  { A(10, 3, "three"), A("X", "kk", true), A(nil, 4, false),
+    A({ a = 1 }, "new", nil) }, nil, true)
+m1_expanded_case("m1_tdup_nested",
+  "function(a, b) local t = {{1, a}, {2, b}} return t end",
+  { A(10, 20), A("x", "y"), A({}, false), A(nil, true) }, nil, true)
+stats_reset("m1 expanded end")
+
+-- TDUP template semantics in the adapted M0 harness: template audit, fresh
+-- copies, immutability, alias/branch store, compile reuse, dump/reload and
+-- input-table interaction.
+stats_reset("m1 tdup start")
+do
+  local sf = load_expr("m1_tdup_shared",
+    "function(v) local t = {1, 2, a = \"const\", b = nil, c = v} " ..
+    "t.d = v return t end")
+  local ts = sf and m1_expect_td_templates(sf, "m1_tdup_shared", 1) or {}
+  local tmpl = ts[1]
+  local snap = tmpl and m1_snapshot(tmpl) or nil
+  local d0_def = sf and safe_dump(sf, "m1_tdup_shared")
+  local d0 = sf and safe_dump_det(sf, "m1_tdup_shared deterministic")
+  local w = sf and compile_supported(sf, "m1_tdup_shared")
+  if sf and w and tmpl and snap then
+    local b1 = stats_get("m1_tdup_shared call1 before")
+    local ro1 = run(sf, A(10))
+    local rw1 = run(w, A(10))
+    check_results("m1_tdup_shared call1", ro1, rw1)
+    local a1 = stats_get("m1_tdup_shared call1 after")
+    expect_stat(a1, "executed", b1.executed + 1, "m1_tdup_shared call1")
+    expect_stat(a1, "fallbacks", b1.fallbacks, "m1_tdup_shared call1")
+    check(rw1.ok and type(rw1.res[1]) == "table" and rw1.res[1] ~= tmpl,
+          "m1_tdup_shared: returned table is fresh copy")
+    if rw1.ok and type(rw1.res[1]) == "table" then
+      local t = rw1.res[1]
+      check(t[1] == 1 and t[2] == 2 and t.a == "const" and t.b == nil and
+            t.c == 10 and t.d == 10, "m1_tdup_shared: template fields")
+      t[1] = "mut"; t.a = "mut"; t.extra = {}
+    end
+    check(m1_unchanged(tmpl, snap),
+          "m1_tdup_shared: template immutable after result mutation")
+    collectgarbage("collect")
+    check(m1_unchanged(tmpl, snap),
+          "m1_tdup_shared: template unchanged after GC")
+
+    local b2 = stats_get("m1_tdup_shared call2 before")
+    local ro2 = run(sf, A(false))
+    local rw2 = run(w, A(false))
+    check_results("m1_tdup_shared call2", ro2, rw2)
+    local a2 = stats_get("m1_tdup_shared call2 after")
+    expect_stat(a2, "executed", b2.executed + 1, "m1_tdup_shared call2")
+    expect_stat(a2, "fallbacks", b2.fallbacks, "m1_tdup_shared call2")
+    check(rw2.ok and type(rw2.res[1]) == "table" and rw2.res[1] ~= tmpl and
+          (not rw1.ok or rw2.res[1] ~= rw1.res[1]),
+          "m1_tdup_shared: per-call fresh copy")
+    if rw2.ok and type(rw2.res[1]) == "table" then
+      local t = rw2.res[1]
+      check(t[1] == 1 and t[2] == 2 and t.a == "const" and t.b == nil and
+            t.c == false and t.d == false,
+            "m1_tdup_shared: fresh fields after mutation/GC")
+    end
+    check(m1_unchanged(tmpl, snap),
+          "m1_tdup_shared: template unchanged after second call")
+
+    -- Same function recompilation reuses proto/template and stays fresh.
+    local bc = stats_get("m1_tdup_shared reuse before")
+    local w2 = compile_supported(sf, "m1_tdup_shared reuse")
+    local ac = stats_get("m1_tdup_shared reuse after")
+    if w2 then
+      expect_stat(ac, "compiled", bc.compiled + 1,
+                  "m1_tdup_shared reuse compiled")
+      expect_stat(ac, "rejected", bc.rejected, "m1_tdup_shared reuse rejected")
+      local ro3 = run(sf, A("s"))
+      local rw3 = run(w2, A("s"))
+      check_results("m1_tdup_shared reuse wrapper", ro3, rw3)
+      check(rw3.ok and type(rw3.res[1]) == "table" and
+            rw3.res[1] ~= tmpl and rw3.res[1][1] == 1 and
+            rw3.res[1].c == "s", "m1_tdup_shared reuse: fresh fields")
+      check(m1_unchanged(tmpl, snap),
+            "m1_tdup_shared reuse: template unchanged")
+      local d1_def = safe_dump(sf, "m1_tdup_shared after reuse")
+      if d0_def and d1_def then
+        check(d1_def == d0_def, "m1_tdup_shared reuse: default dump unchanged")
+      end
+      local d1 = safe_dump_det(sf, "m1_tdup_shared reuse deterministic")
+      if d0 and d1 then
+        check(d1 == d0, "m1_tdup_shared reuse: deterministic dump unchanged")
+      end
+    end
+
+    -- Dump/reload preserves template semantics and fresh copies.
+    if d0 then
+      local ok_ld, f2 = pcall(loadstring_fn, d0)
+      if check(ok_ld and type(f2) == "function",
+               "m1_tdup_shared reload: loadstring") then
+        local d2 = safe_dump_det(f2, "m1_tdup_shared reloaded deterministic")
+        if d2 then
+          check(d2 == d0,
+                "m1_tdup_shared reload: deterministic dump identical")
+        end
+        local ts2 = m1_expect_td_templates(f2, "m1_tdup_shared reloaded", 1)
+        local tmpl2 = ts2[1]
+        local snap2 = tmpl2 and m1_snapshot(tmpl2) or nil
+        local w3 = compile_supported(f2, "m1_tdup_shared reloaded")
+        if w3 then
+          local ro4 = run(f2, A(20))
+          local rw4 = run(w3, A(20))
+          check_results("m1_tdup_shared reloaded wrapper", ro4, rw4)
+          check(rw4.ok and type(rw4.res[1]) == "table" and
+                rw4.res[1] ~= tmpl2 and rw4.res[1][1] == 1 and
+                rw4.res[1][2] == 2 and rw4.res[1].a == "const" and
+                rw4.res[1].b == nil and rw4.res[1].c == 20 and
+                rw4.res[1].d == 20,
+                "m1_tdup_shared reloaded: fresh template fields")
+          check(tmpl2 and snap2 and m1_unchanged(tmpl2, snap2),
+                "m1_tdup_shared reloaded: template unchanged")
+        end
+      end
+    end
+  end
+
+  -- Alias/MOV branch store into one TDUP local table.
+  local af = load_expr("m1_tdup_alias",
+    "function(flag, v) local t = {1, 2, a = \"const\"} local u = t " ..
+    "if flag then u.x = v else u[3] = v end return u end")
+  local ats = af and m1_expect_td_templates(af, "m1_tdup_alias", 1) or {}
+  local atmpl = ats[1]
+  local asnap = atmpl and m1_snapshot(atmpl) or nil
+  local aw = af and compile_supported(af, "m1_tdup_alias")
+  if af and aw and atmpl and asnap then
+    local ra = run(aw, A(true, 10))
+    check_results("m1_tdup_alias true", run(af, A(true, 10)), ra)
+    check(ra.ok and type(ra.res[1]) == "table" and ra.res[1] ~= atmpl and
+          ra.res[1][1] == 1 and ra.res[1][2] == 2 and
+          ra.res[1].a == "const" and ra.res[1].x == 10 and
+          ra.res[1][3] == nil, "m1_tdup_alias: alias MOV fields")
+    local rb = run(aw, A(false, "z"))
+    check_results("m1_tdup_alias false", run(af, A(false, "z")), rb)
+    check(rb.ok and type(rb.res[1]) == "table" and rb.res[1] ~= atmpl and
+          (not ra.ok or rb.res[1] ~= ra.res[1]) and rb.res[1][1] == 1 and
+          rb.res[1][2] == 2 and rb.res[1].a == "const" and
+          rb.res[1][3] == "z" and rb.res[1].x == nil,
+          "m1_tdup_alias: branch store fields")
+    check(m1_unchanged(atmpl, asnap), "m1_tdup_alias: template unchanged")
+    collectgarbage("collect")
+    check(m1_unchanged(atmpl, asnap),
+          "m1_tdup_alias: template unchanged after GC")
+  end
+
+  -- Input table copied into local TDUP table; input and template unchanged.
+  local ifn = load_expr("m1_tdup_input",
+    "function(t, k, v) local u = {1, 2, s = \"pad\", q = nil} " ..
+    "u.x = t.x u[k] = v u.nested = t return u end")
+  local its = ifn and m1_expect_td_templates(ifn, "m1_tdup_input", 1) or {}
+  local itmpl = its[1]
+  local isnapl = itmpl and m1_snapshot(itmpl) or nil
+  local iw = ifn and compile_supported(ifn, "m1_tdup_input")
+  if ifn and iw and itmpl and isnapl then
+    local input = { x = 77, [1] = "in-array", nested = {} }
+    local insnap = m1_snapshot(input)
+    local ro = run(ifn, A(input, "key", "val"))
+    local rw = run(iw, A(input, "key", "val"))
+    check_results("m1_tdup_input wrapper", ro, rw)
+    check(m1_unchanged(input, insnap), "m1_tdup_input: input unchanged")
+    check(m1_unchanged(itmpl, isnapl), "m1_tdup_input: template unchanged")
+    check(rw.ok and type(rw.res[1]) == "table" and rw.res[1] ~= itmpl and
+          rw.res[1][1] == 1 and rw.res[1][2] == 2 and
+          rw.res[1].s == "pad" and rw.res[1].q == nil and
+          rw.res[1].x == 77 and rw.res[1].key == "val" and
+          rw.res[1].nested == input,
+          "m1_tdup_input: returned template copy fields")
+    collectgarbage("collect")
+    check(m1_unchanged(input, insnap),
+          "m1_tdup_input: input unchanged after GC")
+    check(m1_unchanged(itmpl, isnapl),
+          "m1_tdup_input: template unchanged after GC")
+  end
+end
+stats_reset("m1 tdup end")
 
 -- Optional extension: repeat/until falls out of the generic CFG/PHI lowering
 -- even though the strict M0 subset names only if/while. Either clean rejection
@@ -867,7 +1243,7 @@ optional_extension_case("repeat_if",
 stats_reset("repeat reject start")
 do
   local fn = load_chunk("repeat_reject",
-    "return function(x) local t = {x} return t[1] end")
+    "return function(t, v) t.x = v return v end")
   if fn then
     local d0 = safe_dump(fn, "repeat_reject")
     for i = 1, 3 do
@@ -946,6 +1322,109 @@ do
           "GC: kept wrapper fallback still errors after full GC")
   end
 
+  -- TDUP template lifetime: dropping original while keeping wrappers, GC
+  -- rooting of template/string constants, fresh copies and weak keys.
+  do
+    local kept_td = {}
+    for i = 1, 24 do
+      local src = "function(v, k) local t = {1, 2, s = \"td-k-" .. i ..
+        "\", q = nil} t[3] = v t[k] = v return t end"
+      local f = load_expr("gc_tdup_" .. i, src)
+      if f then
+        local ts = m1_expect_td_templates(f, "gc_tdup_" .. i, 1)
+        local tmpl = ts[1]
+        local snap = tmpl and m1_snapshot(tmpl) or nil
+        local d0 = safe_dump(f, "gc_tdup_" .. i)
+        local w = compile_supported(f, "gc_tdup_" .. i)
+        if w then
+          local ro = run(f, A("v" .. i, "k" .. i))
+          local rw = run(w, A("v" .. i, "k" .. i))
+          check_results("gc_tdup call #" .. i, ro, rw)
+          check(rw.ok and type(rw.res[1]) == "table" and
+                (not tmpl or rw.res[1] ~= tmpl) and
+                rw.res[1][1] == 1 and rw.res[1][2] == 2 and
+                rw.res[1][3] == "v" .. i and
+                rw.res[1]["k" .. i] == "v" .. i and
+                rw.res[1].s == "td-k-" .. i and rw.res[1].q == nil,
+                "gc_tdup #" .. i .. ": template/overlay fields")
+          check(tmpl and snap and m1_unchanged(tmpl, snap),
+                "gc_tdup #" .. i .. ": template unchanged")
+          if i % 6 == 0 then kept_td[#kept_td + 1] = { w = w, i = i } end
+        end
+        if d0 then
+          check(safe_dump(f, "gc_tdup_" .. i .. " after") == d0,
+                "gc_tdup #" .. i .. ": dump unchanged")
+        end
+      end
+      if i % 8 == 0 then collectgarbage("collect") end
+    end
+    collectgarbage("collect")
+    for _, e in ipairs(kept_td) do
+      local r = run(e.w, A("after" .. e.i, "kk" .. e.i))
+      check(r.ok and type(r.res[1]) == "table",
+            "gc_tdup kept wrapper #" .. e.i .. ": call ok")
+      if r.ok and type(r.res[1]) == "table" then
+        local t = r.res[1]
+        check(t[1] == 1 and t[2] == 2 and t[3] == "after" .. e.i and
+              t["kk" .. e.i] == "after" .. e.i and
+              t.s == "td-k-" .. e.i and t.q == nil,
+              "gc_tdup kept wrapper #" .. e.i .. ": fields after GC")
+      end
+      if debug and type(debug.getupvalue) == "function" then
+        local okg, _name, orig = pcall(debug.getupvalue, e.w, 1)
+        if okg and type(orig) == "function" then
+          local kts = m1_expect_td_templates(orig,
+            "gc_tdup kept #" .. e.i, 1)
+          local kt = kts[1]
+          check(kt ~= nil and kt[1] == 1 and kt[2] == 2 and
+                kt.s == "td-k-" .. e.i,
+                "gc_tdup kept #" .. e.i .. ": template constants intact")
+        end
+      end
+    end
+    kept_td = nil
+    collectgarbage("collect")
+
+    -- TDUP result copies as weak keys clear after strong refs drop.
+    local wf = load_expr("gc_tdup_weak",
+      "function(x) local t = {1, 2, s = \"td-weak\"} t[1] = x return t end")
+    local ww = wf and compile_supported(wf, "gc_tdup_weak")
+    if wf and ww then
+      local weak
+      local function td_weak_phase()
+        local wk = setmetatable({}, { __mode = "k" })
+        local strong = {}
+        for i = 1, 40 do
+          local r = run(ww, A(i))
+          if check(r.ok and type(r.res[1]) == "table" and
+                   r.res[1][1] == i and r.res[1][2] == 2 and
+                   r.res[1].s == "td-weak",
+                   "gc_tdup_weak fields #" .. i) then
+            if i % 8 == 0 then
+              wk[r.res[1]] = "weak-td-" .. i
+              strong[#strong + 1] = r.res[1]
+            end
+          end
+          if i % 10 == 0 then collectgarbage("collect") end
+        end
+        collectgarbage("collect")
+        for i, obj in ipairs(strong) do
+          check(obj[1] == i * 8 and wk[obj] ~= nil,
+                "gc_tdup_weak strong #" .. i .. " intact")
+        end
+        return wk
+      end
+      weak = td_weak_phase()
+      collectgarbage("collect")
+      collectgarbage("collect")
+      local rem = 0
+      for _ in pairs(weak) do rem = rem + 1 end
+      check(rem == 0,
+            "gc_tdup_weak cleared after dropping strong refs (" .. fmt(rem) .. ")")
+    end
+    collectgarbage("collect")
+  end
+
   -- Dynamic supported functions: compile, execute, fallback occasionally, drop.
   for i = 1, 120 do
     local src = "function(x) return x * " .. ((i % 5) + 2) ..
@@ -975,7 +1454,7 @@ do
   -- Unsupported functions: reject, drop, GC, original still works.
   for i = 1, 60 do
     local chunk = loadstring_fn(
-      "return function(x) local t = {x} return t[1] end",
+      "return function(t, v) t.x = v return v end",
       "=xi_gc_neg_" .. i)
     local okc, f = pcall(chunk)
     if check(okc and type(f) == "function",
@@ -988,7 +1467,7 @@ do
         local d1 = safe_dump(f, "gc_neg_" .. i .. " after")
         check(d1 == d0, "GC neg #" .. i .. ": dump unchanged")
       end
-      local r = run(f, A(i))
+      local r = run(f, A({}, i))
       check(r.ok and r.res.n == 1 and r.res[1] == i,
             "GC neg original works #" .. i)
     end
