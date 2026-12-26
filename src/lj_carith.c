@@ -354,11 +354,23 @@ static int carith_int128(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
     rlo = 0 - alo;
     rhi = ~ahi + (alo == 0 ? 1u : 0u);
     break;
-  default:  /* NYI: div/mod/pow for 128 bit integers. */
+  case MM_bnot: case MM_band: case MM_bor: case MM_bxor:
+  case MM_shl: case MM_shr: case MM_sar: {
+    /* Bit operations are only implemented for <= 64 bit integers. Never
+    ** fall through to a 64-bit fast path and truncate a 128 bit operand.
+    */
+    CType *bad = ct0->size > 8 ? ct0 : ct1;
+    lj_err_callerv(L, LJ_ERR_FFI_BADCONV,
+		   strdata(lj_ctype_repr(L, ctype_typeid(cts, bad), NULL)),
+		   "64 bit integer");
+    return 0;  /* unreachable */
+  }
+  default:  /* NYI: div/mod/pow/idiv for 128 bit integers. */
     return 0;
   }
   {
-    GCcdata *cd = lj_cdata_new(cts, id, 16);
+    CType *rct = ctype_get(cts, id);
+    GCcdata *cd = lj_cdata_newx(cts, id, 16, rct->info);
     carith_store128(cdataptr(cd), rlo, rhi);
     setcdataV(L, L->top-1, cd);
     lj_gc_check(L);
@@ -553,7 +565,12 @@ int lj_carith_canbit64(lua_State *L, cTValue *o)
     }
     s = ctype_raw(cts, sid);
     if (ctype_isenum(s->info)) s = ctype_child(cts, s);
-    return ctype_isnum(s->info) || ctype_isbool(s->info);
+    /* Only types actually representable by the 64 bit fast path. 128 bit
+    ** integers must go through lj_carith_op/metamethod dispatch so they
+    ** never silently truncate or corrupt the VM stack on error.
+    */
+    return (ctype_isnum(s->info) || ctype_isbool(s->info)) &&
+	   !(ctype_isinteger(s->info) && s->size > 8);
   }
   return 0;
 }
