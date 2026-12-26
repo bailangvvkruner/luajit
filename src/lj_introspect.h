@@ -29,7 +29,6 @@ LJ_FUNC int lj_bp_get_lua(lua_State *L);
 LJ_FUNC int lj_bp_getall_lua(lua_State *L);
 LJ_FUNC int lj_bp_clear_lua(lua_State *L);
 
-#define LJ_BP_DISPATCH_UPDATE(L)	lj_bp_dispatch_update(L)
 LJ_FUNC void lj_bp_dispatch_update(lua_State *L);
 
 #endif

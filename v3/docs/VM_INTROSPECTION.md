@@ -72,8 +72,8 @@ the other GC timing/state fields are always reported.  All other fields are
 unaffected.
 
 Queries allocate the result table and keys/strings (and may therefore trigger
-GC), but do not mutate VM/JIT state, do not call user debug hooks, and can be
-used from `pcall`.  Invalid arguments (`vmstats(123)`, `vmstate(123)`) raise a
+GC/finalizers like any Lua allocation), but do not mutate VM/JIT state, do not
+directly invoke user debug hooks, and can be used from `pcall`.  Invalid arguments (`vmstats(123)`, `vmstate(123)`) raise a
 normal Lua argument error inside `pcall`.  For a lower-allocation/hotter query
 use `vmstats({ objects = false })`.
 
@@ -132,16 +132,26 @@ typedef struct luaJIT_vmstats { ... } luaJIT_vmstats;
 LUA_API int luaJIT_getvmstats(lua_State *L, luaJIT_vmstats *out);
 ```
 
-The struct is a fixed-size, append-only ABI for `LUAJIT_VMSTATS_ABI == 1`:
-existing field offsets and meanings remain stable; future extensions should
-append fields and bump `LUAJIT_VMSTATS_ABI` on incompatible changes.  Callers
-must set `out->size` to `0` (accepted and replaced) or at least
+The ABI 1 struct layout is fixed: field offsets and meanings are stable for
+`LUAJIT_VMSTATS_ABI == 1`; future incompatible changes must bump the ABI (and
+the size check below rejects callers compiled against a different-size
+struct).  The flat C fields mirror the Lua snapshot: `size`, `abi`,
+`version_num`, `build_flags`, `version`, `arch`, `os`, GC state/pause/
+stepmul/total/threshold/estimate/debt/objects, stack frames/lua/c/depth/size,
+`thread_status`, JIT compiled/on/state/current_trace/parent_trace/
+trace_count/ir_instructions/mcode_bytes/mcode_alloc/abort_count/
+blacklist_count/penalty_active, `current_line`, `current_source`
+(`LUA_IDSIZE`), `current_short_src` (`LUA_IDSIZE`), `current_what`
+(`16` bytes), and `thread`.
+
+Callers must set `out->size` to `0` (accepted and replaced) or at least
 `sizeof(luaJIT_vmstats)`.  `luaJIT_getvmstats` returns `1` on success and `0`
-for `NULL`/too-small `out`; it fills all fields up to `size` and zeroes the
-rest.  Pointers in the struct (`version`, `arch`, `os`) point to static
-strings; `thread` points to `L`.  The C path does not allocate Lua memory and
-does not invoke hooks/GC.  The explicit layout is also exercised by compiling
-a small C caller against `src/libluajit.a` and `src/luajit.h`.
+for `NULL`/too-small `out`; on success it zeroes and fills the whole struct
+and sets `out->size = sizeof(luaJIT_vmstats)`.  Pointers in the struct
+(`version`, `arch`, `os`) point to static strings; `thread` points to `L`.
+The C path does not allocate Lua memory and does not invoke hooks/GC.  The
+explicit layout is also exercised by compiling a small C caller against
+`src/libluajit.a` and `src/luajit.h`.
 
 ## 2. Assertion diagnostics (hookable, default compatible)
 

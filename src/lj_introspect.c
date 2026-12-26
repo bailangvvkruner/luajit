@@ -595,7 +595,8 @@ int lj_vmstate_lua(lua_State *L)
 LUA_API int luaJIT_getvmstats(lua_State *L, luaJIT_vmstats *out)
 {
   VMSummary s;
-  if (!out || (out->size != 0 && out->size < sizeof(luaJIT_vmstats)))
+  if (!L || !out ||
+      (out->size != 0 && out->size < sizeof(luaJIT_vmstats)))
     return 0;
   collect_summary(L, L, 1, &s);
   memset(out, 0, sizeof(*out));
@@ -1668,7 +1669,7 @@ int lj_bp_set_lua(lua_State *L)
       int auto_disable = !(pt->flags & PROTO_NOJIT);
       pt->flags |= PROTO_NOJIT;
       lj_trace_abort(g);
-      lj_trace_flushall(L);
+      (void)lj_trace_flushall(L);
       inner = bp_ensure_inner(L, root, pt, auto_disable);
     }
     copyTV(L, lj_tab_setint(L, inner, (int32_t)line), &htv);
