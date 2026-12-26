@@ -243,8 +243,33 @@ typedef enum {
   LJ_TRLINK_DOWNREC,		/* Down-recursion. */
   LJ_TRLINK_INTERP,		/* Fallback to interpreter. */
   LJ_TRLINK_RETURN,		/* Return to interpreter. */
-  LJ_TRLINK_STITCH		/* Trace stitching. */
+  LJ_TRLINK_STITCH,		/* Trace stitching. */
+  LJ_TRLINK__MAX
 } TraceLink;
+
+/* -- Optional JIT fallback/abort statistics ------------------------------ */
+
+/* Fixed-size counters. Keep bounds >= TraceError/BC__MAX/FF__MAX. */
+#define JIT_STAT_BC_MAX		256
+#define JIT_STAT_FF_MAX		256
+#define JIT_STAT_ERR_MAX	64
+
+typedef struct JitStats {
+  uint64_t started;		/* Traces started (root/side/stitch). */
+  uint64_t compiled;		/* Traces assembled and committed. */
+  uint64_t aborted;		/* Traces aborted (excluding mcode retry). */
+  uint64_t mcode_retry;		/* Assembler retried after mcode limit. */
+  uint64_t blacklisted;		/* Bytecode instructions blacklisted. */
+  uint64_t penalties;		/* Trace aborts penalized. */
+  uint64_t abort_reason[JIT_STAT_ERR_MAX];	/* Per TraceError. */
+  uint64_t nyi_bc[JIT_STAT_BC_MAX];	/* Per NYI bytecode opcode. */
+  uint64_t nyi_ff[JIT_STAT_FF_MAX];	/* Per unrecorded FastFunc. */
+  uint64_t links[LJ_TRLINK__MAX];	/* Per final TraceLink. */
+} JitStats;
+
+/* Implemented in lj_trace.c. */
+LJ_FUNC JitStats *lj_jit_stats(void);
+LJ_FUNC void lj_jit_stats_reset(void);
 
 /* Trace object. */
 typedef struct GCtrace {

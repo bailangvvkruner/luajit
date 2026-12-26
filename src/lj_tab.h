@@ -62,6 +62,8 @@ LJ_FUNC void LJ_FASTCALL lj_tab_clear(GCtab *t);
 LJ_FUNC void LJ_FASTCALL lj_tab_free(global_State *g, GCtab *t);
 LJ_FUNC void lj_tab_resize(lua_State *L, GCtab *t, uint32_t asize, uint32_t hbits);
 LJ_FUNCA void lj_tab_reasize(lua_State *L, GCtab *t, uint32_t nasize);
+/* Insert a value at a given position, shifting up elements. */
+LJ_FUNC void lj_tab_insert(lua_State *L, GCtab *t, int32_t pos, cTValue *val);
 
 /* Caveat: all getters except lj_tab_get() can return NULL! */
 

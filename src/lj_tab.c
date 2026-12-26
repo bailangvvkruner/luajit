@@ -201,6 +201,29 @@ GCtab * LJ_FASTCALL lj_tab_dup(lua_State *L, const GCtab *kt)
   return t;
 }
 
+/* Insert a value at a given position, shifting up elements (table.insert). */
+void lj_tab_insert(lua_State *L, GCtab *t, int32_t pos, cTValue *val)
+{
+  int32_t i = (int32_t)lj_tab_len(t) + 1;
+  TValue v;
+  TValue *dst;
+  copyTV(L, &v, val);
+  for (; i > pos; i--) {
+    dst = lj_tab_setint(L, t, i);
+    {
+      cTValue *src = lj_tab_getint(t, i-1);
+      if (src) {
+	copyTV(L, dst, src);
+      } else {
+	setnilV(dst);
+      }
+    }
+  }
+  dst = lj_tab_setint(L, t, pos);
+  copyTV(L, dst, &v);
+  lj_gc_barriert(L, t, dst);
+}
+
 /* Clear a table. */
 void LJ_FASTCALL lj_tab_clear(GCtab *t)
 {
