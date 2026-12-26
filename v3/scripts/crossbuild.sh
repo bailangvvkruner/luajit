@@ -365,8 +365,44 @@ detect_full_toolchain() { # arch
 }
 
 # ---------------------------------------------------------------------------
-# Build-tree copy helper (current worktree sources, without .git; clean src).
+# Build version materialization and source-tree copy helper.
 # ---------------------------------------------------------------------------
+resolve_source_relver() {
+  local rel="" raw=""
+  if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+    case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*)
+      echo "FAIL invalid SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH (must be numeric)" >&2
+      return 1 ;;
+    esac
+    rel="$SOURCE_DATE_EPOCH"
+  fi
+  if [ -z "$rel" ] && command -v git >/dev/null 2>&1; then
+    rel="$(git -C "$ROOT" show -s --format=%ct 2>/dev/null || true)"
+  fi
+  if [ -z "$rel" ] && [ -f "$ROOT/.relver" ]; then
+    raw="$(tr -d '[:space:]' < "$ROOT/.relver" 2>/dev/null || true)"
+    case "$raw" in ''|*[!0-9]*) ;; *) rel="$raw" ;; esac
+  fi
+  case "$rel" in ''|*[!0-9]*)
+    echo "FAIL cannot determine numeric source relver (git unavailable and .relver is not numeric)" >&2
+    return 1 ;;
+  esac
+  printf '%s\n' "$rel"
+}
+
+check_version_log() { # log label
+  local log="$1" label="$2"
+  if grep -qE 'WARNING Cannot determine rolling release version|ERROR \.relver contains|LUAJIT 2\.1\.ROLLING|^ROLLING$' "$log" 2>/dev/null; then
+    echo "FAIL $label build log indicates ROLLING/unexpanded version"
+    grep -nE 'WARNING Cannot determine rolling release version|ERROR \.relver|ROLLING' "$log" | head -5
+    return 1
+  fi
+  return 0
+}
+
+SOURCE_RELVER="$(resolve_source_relver)" || exit 2
+
+# Build-tree copy helper (current worktree sources, without .git; clean src).
 prepare_copy() { # destination
   local dest="$1" item
   mkdir -p "$dest" || return 1
@@ -375,6 +411,7 @@ prepare_copy() { # destination
       cp -R "$ROOT/$item" "$dest/" || return 1
     fi
   done
+  printf '%s\n' "$SOURCE_RELVER" > "$dest/.relver" || return 1
   (cd "$dest" && make -C src clean >/dev/null 2>&1) || true
   return 0
 }
@@ -395,6 +432,8 @@ run_target_smoke() { # arch bin copy kind triplet prefix
 
   if [ "$direct" = 1 ]; then
     if timeout "$SMOKE_TIMEOUT" "$bin" -v >"$log" 2>&1 &&
+       grep -Fq "2.1.$SOURCE_RELVER" "$log" &&
+       ! grep -q "ROLLING" "$log" &&
        timeout "$SMOKE_TIMEOUT" "$bin" "$copy/smoke.lua" >>"$log" 2>&1 &&
        grep -q "v3 smoke ok" "$log"; then
       mark_pass "run $arch smoke (native)"
@@ -425,6 +464,8 @@ run_target_smoke() { # arch bin copy kind triplet prefix
   local -a qemu_args=("$qemu_cmd")
   if [ -n "$ld_prefix" ]; then qemu_args+=(-L "$ld_prefix"); fi
   if timeout "$SMOKE_TIMEOUT" "${qemu_args[@]}" "$bin" -v >"$log" 2>&1 &&
+     grep -Fq "2.1.$SOURCE_RELVER" "$log" &&
+     ! grep -q "ROLLING" "$log" &&
      timeout "$SMOKE_TIMEOUT" "${qemu_args[@]}" "$bin" "$copy/smoke.lua" >>"$log" 2>&1 &&
      grep -q "v3 smoke ok" "$log"; then
     if [ -n "$ld_prefix" ]; then
@@ -449,6 +490,11 @@ build_native() { # arch copy
   if ! timeout "$BUILD_TIMEOUT" make "${args[@]}" >"$log" 2>&1; then
     mark_fail "full native build $arch"
     show_log_failure "$log" 15
+    save_log "$log" "native-$arch-build"
+    return 1
+  fi
+  if ! check_version_log "$log" "full native build $arch"; then
+    mark_fail "full native build $arch version reproducibility"
     save_log "$log" "native-$arch-build"
     return 1
   fi
@@ -488,6 +534,11 @@ build_cross_full() { # arch copy
     save_log "$log" "cross-$arch-build"
     return 1
   fi
+  if ! check_version_log "$log" "full cross build $arch"; then
+    mark_fail "full cross build $arch version reproducibility"
+    save_log "$log" "cross-$arch-build"
+    return 1
+  fi
   local bin="$copy/src/luajit"
   if [ ! -x "$bin" ]; then
     mark_fail "full cross build $arch produced no executable ($bin)"
@@ -504,42 +555,63 @@ build_cross_full() { # arch copy
 # ---------------------------------------------------------------------------
 # Static VM generation validation (DynASM + buildvm + lj_vm.S + headers).
 # ---------------------------------------------------------------------------
+validate_static_macros() { # cc-command arch copy
+  local cc="$1" arch="$2" copy="$3"
+  local expected_name expected_bits expected_endian expected_gc64 expected_ffi
+  case "$arch" in
+    x64)    expected_name=x64;    expected_bits=64; expected_endian=LUAJIT_LE; expected_gc64=1; expected_ffi=1 ;;
+    arm64)  expected_name=arm64;  expected_bits=64; expected_endian=LUAJIT_LE; expected_gc64=1; expected_ffi=1 ;;
+    arm)    expected_name=arm;    expected_bits=32; expected_endian=LUAJIT_LE; expected_gc64=0; expected_ffi=1 ;;
+    x86)    expected_name=x86;    expected_bits=32; expected_endian=LUAJIT_LE; expected_gc64=0; expected_ffi=1 ;;
+    ppc)    expected_name=ppc;    expected_bits=32; expected_endian=LUAJIT_BE; expected_gc64=0; expected_ffi=1 ;;
+    mips)   expected_name=mips;   expected_bits=32; expected_endian=LUAJIT_BE; expected_gc64=0; expected_ffi=1 ;;
+    mips64) expected_name=mips64; expected_bits=64; expected_endian=LUAJIT_BE; expected_gc64=1; expected_ffi=1 ;;
+    *) return 1 ;;
+  esac
+  local -a cmd=()
+  read -r -a cmd <<< "$cc"
+  local out="$copy/static-macros-$arch.log"
+  if ! timeout "$SMOKE_TIMEOUT" "${cmd[@]}" -I "$copy/src" -E -dM \
+       "$copy/src/lj_arch.h" >"$out" 2>"$out.err"; then
+    return 1
+  fi
+  grep -Eq "^#define LJ_ARCH_NAME[[:space:]]+\"${expected_name}\"$" "$out" &&
+  grep -Eq "^#define LJ_ARCH_BITS[[:space:]]+${expected_bits}$" "$out" &&
+  grep -Eq "^#define LJ_ARCH_ENDIAN[[:space:]]+${expected_endian}$" "$out" &&
+  grep -Eq "^#define LJ_GC64[[:space:]]+${expected_gc64}$" "$out" &&
+  grep -Eq "^#define LJ_HASFFI[[:space:]]+${expected_ffi}$" "$out"
+}
+
+static_gcc_candidate() { # arch -> echoes best-effort host gcc target command
+  case "$1" in
+    x64)    echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_x64" ;;
+    x86)    echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_x86" ;;
+    arm64)  echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_arm64" ;;
+    arm)    echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_arm -D__ARM_PCS_VFP=1 -D__ARM_ARCH=7 -D__ARM_EABI__=1" ;;
+    ppc)    echo "gcc -U_LP64 -DLUAJIT_TARGET=LUAJIT_ARCH_ppc -DLJ_ARCH_ENDIAN=LUAJIT_BE" ;;
+    mips)   echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_mips -D_MIPS_SIM=1 -D_MIPS_SIM_ABI32=1" ;;
+    mips64) echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_mips64 -D_MIPS_SIM=3 -D_MIPS_SIM_ABI64=3" ;;
+    *)      return 1 ;;
+  esac
+}
+
 find_static_preprocessor() { # arch copy -> echoes TARGET_CC command or empty
   local arch="$1" copy="$2"
-  local trip
+  local trip cand
   trip="$(target_triplet "$arch")"
   if command -v clang >/dev/null 2>&1; then
-    if clang -target "$trip" -I "$copy/src" -E -dM "$copy/src/lj_arch.h" 2>/dev/null |
-       grep -q 'LJ_ARCH_NAME'; then
-      printf 'clang -target %s\n' "$trip"
+    cand="clang -target $trip"
+    if validate_static_macros "$cand" "$arch" "$copy"; then
+      printf '%s\n' "$cand"
       return 0
     fi
   fi
   if command -v gcc >/dev/null 2>&1; then
-    local ok=0
-    if [ "$arch" = ppc ]; then
-      if gcc -DLUAJIT_TARGET=LUAJIT_ARCH_ppc -DLJ_ARCH_ENDIAN=LUAJIT_BE \
-           -I "$copy/src" -E -dM "$copy/src/lj_arch.h" 2>/dev/null |
-         grep -q 'LJ_ARCH_NAME'; then
-        printf 'gcc -DLUAJIT_TARGET=LUAJIT_ARCH_ppc -DLJ_ARCH_ENDIAN=LUAJIT_BE\n'
-        ok=1
-      fi
-    elif [ "$arch" = arm ]; then
-      if gcc -DLUAJIT_TARGET=LUAJIT_ARCH_arm -D__ARM_PCS_VFP=1 -D__ARM_ARCH=7 \
-           -I "$copy/src" -E -dM "$copy/src/lj_arch.h" 2>/dev/null |
-         grep -q 'LJ_ARCH_NAME'; then
-        printf 'gcc -DLUAJIT_TARGET=LUAJIT_ARCH_arm -D__ARM_PCS_VFP=1 -D__ARM_ARCH=7\n'
-        ok=1
-      fi
-    else
-      if gcc "-DLUAJIT_TARGET=LUAJIT_ARCH_${arch}" -I "$copy/src" \
-           -E -dM "$copy/src/lj_arch.h" 2>/dev/null |
-         grep -q 'LJ_ARCH_NAME'; then
-        printf 'gcc -DLUAJIT_TARGET=LUAJIT_ARCH_%s\n' "$arch"
-        ok=1
-      fi
+    cand="$(static_gcc_candidate "$arch" || true)"
+    if [ -n "$cand" ] && validate_static_macros "$cand" "$arch" "$copy"; then
+      printf '%s\n' "$cand"
+      return 0
     fi
-    if [ "$ok" = 1 ]; then return 0; fi
   fi
   return 1
 }
@@ -562,6 +634,11 @@ static_validate() { # arch copy
   if timeout "$BUILD_TIMEOUT" make -C "$copy/src" \
        "HOST_CC=$HOST_CC_BASE" "TARGET_CC=$static_cc" TARGET_SYS=Linux \
        host/buildvm_arch.h >"$dasc_log" 2>&1; then
+    if ! check_version_log "$dasc_log" "static dasc/dynasm $arch"; then
+      mark_fail "static dasc/dynasm $arch version reproducibility"
+      save_log "$dasc_log" "static-$arch-dasc"
+      return 0
+    fi
     if [ -s "$copy/src/host/buildvm_arch.h" ]; then
       mark_pass "static dasc/dynasm $arch (vm_${arch}.dasc -> host/buildvm_arch.h)"
     else
@@ -596,7 +673,10 @@ static_validate() { # arch copy
   if timeout "$BUILD_TIMEOUT" make -C "$copy/src" \
        "HOST_CC=$shost" "TARGET_CC=$static_cc" TARGET_SYS=Linux \
        "${targets[@]}" >"$vm_log" 2>&1; then
-    if [ -s "$copy/src/host/buildvm_arch.h" ] && [ -s "$copy/src/lj_vm.S" ] &&
+    if ! check_version_log "$vm_log" "static VM generation $arch"; then
+      mark_fail "static VM generation $arch version reproducibility"
+      save_log "$vm_log" "static-$arch-buildvm"
+    elif [ -s "$copy/src/host/buildvm_arch.h" ] && [ -s "$copy/src/lj_vm.S" ] &&
        [ -s "$copy/src/lj_bcdef.h" ] && [ -x "$copy/src/host/buildvm" ]; then
       mark_pass "static VM generation $arch (buildvm + lj_vm.S + headers)"
     else
