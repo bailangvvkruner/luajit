@@ -417,27 +417,29 @@ LuaJIT 2.1 supports some
 </p>
 <ul>
   <li>Bit Operators: unary <tt>~</tt>, binary <tt>&amp; | ~ &lt;&lt; &gt;&gt; ~&gt;&gt;</tt></li>
+  <li>Bit Operator Metamethods: <tt>__bnot __band __bor __bxor __shl __shr __sar</tt></li>
+  <li>Floor Division Operator: <tt>//</tt> and metamethod <tt>__idiv</tt></li>
   <li>Customary Operators: <tt>! && || !=</tt></li>
   <li>Ternary <tt>?:</tt> conditional operator</li>
   <li>Safe Navigation Operator <tt>?.</tt></li>
   <li>nil-Coalescing Operator <tt>??</tt></li>
-  <li>Compound Assignment Operators: <tt>+= -= *= /= %= &amp;= |= ~= &lt;&lt;= &gt;&gt;= ~&gt;&gt;= ..=</tt></li>
+  <li>Compound Assignment Operators: <tt>+= -= *= /= //= %= &amp;= |= ~= &lt;&lt;= &gt;&gt;= ~&gt;&gt;= ..=</tt></li>
+  <li>Compound Assignment Metamethods: called with a third <tt>true</tt> argument</li>
   <li><tt>continue</tt> Statement</li>
   <li><tt>const</tt> Declaration</li>
   <li>Short Function Expression</li>
   <li>Underscores in Number Literals</li>
   <li>Empty Statements / Semicolons Anywhere</li>
   <li>Line Number Directive</li>
+  <li>Named Vararg Parameter: <tt>...name</tt> (const vararg table with <tt>name.n</tt>)</li>
 </ul>
 <p>
-Not backported are:
-bit operator metamethods,
-floor division operator <tt>//</tt>,
-compound assignment metamethods,
-named vararg parameter <tt>...name</tt>.
-</p>
-<p>
 Bytecode that uses a bit operator can only be loaded by LuaJIT 2.1.1784535649 or higher.
+Bytecode that uses the appended opcodes for floor division, compound assignment
+or named vararg parameters is marked with the extended bytecode dump flag and
+requires this version. Prototypes using those opcodes currently run in the
+interpreter (JIT recording is disabled per prototype), so JIT-on and
+<tt>-joff</tt> semantics are identical.
 </p>
 
 <h2 id="gc_memory">Garbage Collector Memory API</h2>

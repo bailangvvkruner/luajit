@@ -38,6 +38,7 @@ LJ_ASMF int lj_vm_cpuid(uint32_t f, uint32_t res[4]);
 void lj_vm_cachesync(void *start, void *end);
 #endif
 LJ_ASMF LJ_CONSTF double lj_vm_foldarith(double x, double y, int op);
+LJ_ASMF LJ_CONSTF double lj_vm_idiv(double x, double y);
 #if LJ_HASJIT
 LJ_ASMF LJ_CONSTF double lj_vm_foldfpm(double x, int op);
 #endif

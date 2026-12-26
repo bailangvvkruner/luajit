@@ -384,6 +384,28 @@ static void bcwrite_proto(BCWriteCtx *ctx, GCproto *pt)
   }
 }
 
+/* Check whether a prototype (or children) uses appended opcodes. */
+static int bcwrite_has_ext(GCproto *pt)
+{
+  MSize i, n = pt->sizebc;
+  BCIns *bc = proto_bc(pt);
+  for (i = 0; i < n; i++) {
+    BCOp op = bc_op(bc[i]);
+    if (op == BC_IDIV || op == BC_COMPOUND || op == BC_VARGT)
+      return 1;
+  }
+  if (pt->flags & PROTO_CHILD) {
+    ptrdiff_t j, nk = pt->sizekgc;
+    GCRef *kr = mref(pt->k, GCRef) - 1;
+    for (j = 0; j < nk; j++, kr--) {
+      GCobj *o = gcref(*kr);
+      if (o->gch.gct == ~LJ_TPROTO && bcwrite_has_ext(gco2pt(o)))
+	return 1;
+    }
+  }
+  return 0;
+}
+
 /* Write header of bytecode dump. */
 static void bcwrite_header(BCWriteCtx *ctx)
 {
@@ -398,7 +420,8 @@ static void bcwrite_header(BCWriteCtx *ctx)
   *p++ = (ctx->flags & (BCDUMP_F_STRIP | BCDUMP_F_FR2)) +
 	 LJ_BE*BCDUMP_F_BE +
 	 ((ctx->pt->flags & PROTO_FFI) ? BCDUMP_F_FFI : 0) +
-	 ((ctx->pt->flags & PROTO_BITOP) ? BCDUMP_F_BITOP : 0);
+	 ((ctx->pt->flags & PROTO_BITOP) ? BCDUMP_F_BITOP : 0) +
+	 (bcwrite_has_ext(ctx->pt) ? BCDUMP_F_EXT : 0);
   if (!(ctx->flags & BCDUMP_F_STRIP)) {
     p = lj_strfmt_wuleb128(p, len);
     p = lj_buf_wmem(p, name, len);

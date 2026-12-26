@@ -353,6 +353,47 @@ LJLIB_CF(ffi_meta___ipairs)
   return ffi_pairs(L, MM_ipairs);
 }
 
+/* New v3 arithmetic/bit metamethods (appended to preserve FF IDs). */
+LJLIB_CF(ffi_meta___idiv)
+{
+  return lj_carith_op(L, MM_idiv);
+}
+
+LJLIB_CF(ffi_meta___bnot)
+{
+  return lj_carith_op(L, MM_bnot);
+}
+
+LJLIB_CF(ffi_meta___band)
+{
+  return lj_carith_op(L, MM_band);
+}
+
+LJLIB_CF(ffi_meta___bor)
+{
+  return lj_carith_op(L, MM_bor);
+}
+
+LJLIB_CF(ffi_meta___bxor)
+{
+  return lj_carith_op(L, MM_bxor);
+}
+
+LJLIB_CF(ffi_meta___shl)
+{
+  return lj_carith_op(L, MM_shl);
+}
+
+LJLIB_CF(ffi_meta___shr)
+{
+  return lj_carith_op(L, MM_shr);
+}
+
+LJLIB_CF(ffi_meta___sar)
+{
+  return lj_carith_op(L, MM_sar);
+}
+
 LJLIB_PUSH("ffi") LJLIB_SET(__metatable)
 
 #include "lj_libdef.h"

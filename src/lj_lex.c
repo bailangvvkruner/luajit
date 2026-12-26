@@ -409,6 +409,10 @@ static LexToken lex_scan(LexState *ls, TValue *tv)
 	continue;
       }
       }
+    case '/':
+      lex_next(ls);
+      if (ls->c == '/') { lex_next(ls); return TK_idiv; }
+      return '/';
     case '=':
       lex_next(ls);
       if (ls->c != '=') return '='; else { lex_next(ls); return TK_eq; }
@@ -572,6 +576,8 @@ LexToken lj_lex_lookahead(LexState *ls)
 /* Convert token to string. */
 const char *lj_lex_token2str(LexState *ls, LexToken tok)
 {
+  if (tok == TK_idiv)
+    return "//";
   if (tok > TK_OFS)
     return tokennames[tok-TK_OFS-1];
   else if (!lj_char_iscntrl(tok))

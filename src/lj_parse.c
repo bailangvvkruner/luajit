@@ -166,6 +166,7 @@ typedef struct FuncState {
 /* Binary and unary operators. ORDER OPR */
 typedef enum BinOpr {
   OPR_ADD, OPR_SUB, OPR_MUL, OPR_DIV, OPR_MOD, OPR_POW,  /* ORDER ARITH */
+  OPR_IDIV,
   OPR_BAND, OPR_BOR, OPR_BXOR, OPR_BSHL, OPR_BSHR, OPR_BSAR, /* ORDER BIT */
   OPR_CONCAT,
   OPR_NE, OPR_EQ,
@@ -806,7 +807,10 @@ static int foldarith(BinOpr opr, ExpDesc *e1, ExpDesc *e2)
   TValue o;
   lua_Number n;
   if (!expr_isnumk_nojump(e1) || !expr_isnumk_nojump(e2)) return 0;
-  n = lj_vm_foldarith(expr_numberV(e1), expr_numberV(e2), (int)opr-OPR_ADD);
+  if (opr == OPR_IDIV)
+    n = lj_vm_idiv(expr_numberV(e1), expr_numberV(e2));
+  else
+    n = lj_vm_foldarith(expr_numberV(e1), expr_numberV(e2), (int)opr-OPR_ADD);
   setnumV(&o, n);
   if (tvisnan(&o) || tvismzero(&o)) return 0;  /* Avoid NaN and -0 as consts. */
   if (LJ_DUALNUM) {
@@ -846,8 +850,8 @@ static void bcemit_arith(FuncState *fs, BinOpr opr, ExpDesc *e1, ExpDesc *e2)
 {
   BCReg rb, rc, t;
   uint32_t op;
-  if (opr == OPR_POW) {
-    op = BC_POW;
+  if (opr == OPR_POW || opr == OPR_IDIV) {
+    op = opr == OPR_POW ? BC_POW : BC_IDIV;
     rc = expr_toanyreg(fs, e2);
     rb = expr_toanyreg(fs, e1);
   } else if (opr >= OPR_BAND) {
@@ -957,6 +961,9 @@ static void bcemit_binop_left(FuncState *fs, BinOpr op, ExpDesc *e)
 static void bcemit_binop(FuncState *fs, BinOpr op, ExpDesc *e1, ExpDesc *e2)
 {
   if (op <= OPR_POW) {
+    if (!foldarith(op, e1, e2)) bcemit_arith(fs, op, e1, e2);
+  } else if (op == OPR_IDIV) {
+    fs->flags |= PROTO_NOJIT;
     if (!foldarith(op, e1, e2)) bcemit_arith(fs, op, e1, e2);
   } else if (op <= OPR_BSAR) {
     if (!foldbitop(op, e1, e2)) {
@@ -1957,10 +1964,13 @@ static void expr_table(LexState *ls, ExpDesc *e)
 
 /* Parse function parameters. */
 static BCReg parse_params(LexState *ls, int needself,
-			  LexToken before, LexToken after)
+			  LexToken before, LexToken after,
+			  int *pnamedvararg)
 {
   FuncState *fs = ls->fs;
   BCReg nparams = 0;
+  int nlocal = 0;
+  *pnamedvararg = 0;
   lex_check(ls, before);
   if (needself)
     var_new_lit(ls, nparams++, "self");
@@ -1971,15 +1981,22 @@ static BCReg parse_params(LexState *ls, int needself,
       } else if (ls->tok == TK_dots) {
 	lj_lex_next(ls);
 	fs->flags |= PROTO_VARARG;
+	if (lex_isname(ls->tok)) {
+	  GCstr *name = lex_str(ls);
+	  MSize vidx = var_new(ls, nparams, name);
+	  ls->vstack[vidx].info = VSTACK_CONST;
+	  nlocal = 1;
+	  *pnamedvararg = 1;
+	}
 	break;
       } else {
 	err_syntax(ls, LJ_ERR_XPARAM);
       }
     } while (lex_opt(ls, ','));
   }
-  var_add(ls, nparams);
-  lj_assertFS(fs->nactvar == nparams, "bad regalloc");
-  bcreg_reserve(fs, nparams);
+  var_add(ls, nparams + nlocal);
+  lj_assertFS(fs->nactvar == nparams + nlocal, "bad regalloc");
+  bcreg_reserve(fs, nparams + nlocal);
   lex_check(ls, after);
   return nparams;
 }
@@ -2028,9 +2045,14 @@ static void parse_body(LexState *ls, ExpDesc *e, int needself, BCLine line)
   ptrdiff_t oldbase = ls->fs->bcbase - ls->bcstack;
   FuncState fs;
   FuncScope bl;
+  int namedvararg;
   fs_init(ls, &fs);
   fscope_begin(&fs, &bl, 0);
-  proto_begin(&fs, line, parse_params(ls, needself, '(', ')'));
+  proto_begin(&fs, line, parse_params(ls, needself, '(', ')', &namedvararg));
+  if (namedvararg) {
+    fs.flags |= PROTO_NOJIT;
+    bcemit_AD(&fs, BC_VARGT, fs.numparams, fs.numparams);
+  }
   parse_chunk(ls);
   if (ls->tok != TK_end) lex_match(ls, TK_end, TK_function, line);
   proto_finish(ls, e, oldbase);
@@ -2045,6 +2067,7 @@ static void parse_shortfunc(LexState *ls, ExpDesc *e, GCstr *name,
   FuncState fs;
   FuncScope bl;
   BCReg nparams = 0;
+  int namedvararg = 0;
   fs_init(ls, &fs);
   fscope_begin(&fs, &bl, 0);
   if (name != NULL) {
@@ -2053,10 +2076,14 @@ static void parse_shortfunc(LexState *ls, ExpDesc *e, GCstr *name,
     var_add(ls, nparams);
     bcreg_reserve(&fs, 1);
   } else if (!lex_opt(ls, TK_or_)) {
-    nparams = parse_params(ls, 0, '|', '|');
+    nparams = parse_params(ls, 0, '|', '|', &namedvararg);
   }
   lex_check(ls, TK_arrow);
   proto_begin(&fs, line, nparams);
+  if (namedvararg) {
+    fs.flags |= PROTO_NOJIT;
+    bcemit_AD(&fs, BC_VARGT, fs.numparams, fs.numparams);
+  }
   if (lex_opt(ls, TK_do)) {
     parse_chunk(ls);
     if (!lex_opt(ls, TK_end)) lex_match(ls, TK_end, TK_do, line);
@@ -2287,6 +2314,7 @@ static BinOpr token2binop(LexToken tok)
   case '-':	return OPR_SUB;
   case '*':	return OPR_MUL;
   case '/':	return OPR_DIV;
+  case TK_idiv:	return OPR_IDIV;
   case '%':	return OPR_MOD;
   case '^':	return OPR_POW;
   case '&':	return OPR_BAND;
@@ -2316,6 +2344,7 @@ static const struct {
 } priority[] = {
   {10,10}, {10,10}, {11,11}, {11,11}, {11,11},	/* ADD SUB MUL DIV MOD */
   {14,13},				/* POW (right associative) */
+  {11,11},				/* IDIV */
   {6,6}, {4,4}, {5,5},			/* BAND BOR BXOR */
   {7,7}, {7,7}, {7,7},			/* BSHL BSHR BSAR */
   {9,8},				/* CONCAT (right associative) */
@@ -2428,6 +2457,8 @@ static int parse_compound(LexState *ls, ExpDesc *e)
   FuncState *fs;
   ExpDesc estore, v;
   BinOpr opr;
+  BCOp subop;
+  BCReg ra, rb;
   if (!(e->k >= VLOCAL && e->k <= VINDEXED)) return 0;
   opr = token2binop(ls->tok);
   /* '^=' aka exponentiation assignment is deliberately omitted to avoid
@@ -2452,9 +2483,27 @@ static int parse_compound(LexState *ls, ExpDesc *e)
     expr_discharge(fs, e);
     fs->freereg = freg;  /* Undo bcreg_free of info and/or aux. */
   }
-  if (opr == OPR_CONCAT) expr_tonextreg(fs, e); else expr_toanyreg(fs, e);
+  ra = expr_toanyreg(fs, e);
   expr(ls, &v, 0);
-  bcemit_binop(fs, opr, e, &v);
+  rb = expr_toanyreg(fs, &v);
+  /* Map BinOpr to compound subop bytecode. */
+  if (opr == OPR_CONCAT) {
+    subop = BC_CAT;
+  } else if (opr >= OPR_ADD && opr <= OPR_MOD) {
+    subop = (BCOp)(BC_ADDVV + (int)(opr - OPR_ADD));
+  } else if (opr == OPR_IDIV) {
+    subop = BC_IDIV;
+  } else if (opr >= OPR_BAND && opr <= OPR_BSAR) {
+    subop = (BCOp)(BC_BAND + (int)(opr - OPR_BAND));
+  } else {
+    lj_assertX(0, "bad compound op %d", opr);
+    subop = BC_ADDVV;
+  }
+  fs->flags |= PROTO_NOJIT;
+  bcemit_ABC(fs, BC_COMPOUND, ra, rb, subop);
+  if (v.k == VNONRELOC && v.u.s.info >= fs->nactvar)
+    fs->freereg--;
+  expr_init(e, VNONRELOC, ra);
   bcemit_store(fs, &estore, e);
   /* Don't bother to free VINDEXED info+aux. Done by parse_chunk(). */
   return 1;

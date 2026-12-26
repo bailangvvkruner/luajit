@@ -1072,6 +1072,15 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov NARGS:RDd, 2+1			// 2 args for func(o1, o2).
   |  jmp ->vm_call_dispatch
   |
+  |->vmeta_binop3:
+  |  // BASE = base, RC = new base, stack = cont/func/o1/o2/true
+  |  mov RA, RC
+  |  sub RC, BASE
+  |  mov [RA-24], PC			// [cont|PC]
+  |  lea PC, [RC+FRAME_CONT]
+  |  mov NARGS:RDd, 3+1			// 3 args for func(o1, o2, true).
+  |  jmp ->vm_call_dispatch
+  |
   |->vmeta_len:
   |  movzx RDd, PC_RD
   |  mov L:RB, SAVE_L
@@ -1132,7 +1141,9 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov SAVE_PC, PC
   |  call extern lj_meta_bitop // (lua_State *L, TValue *ra,*rb,*rc, BCReg op)
   |  mov BASE, L:RB->base
-  |  jmp ->cont_nop
+  |  test RC, RC
+  |  jz ->cont_nop
+  |  jmp ->vmeta_binop
   |
   |//-- Call metamethod ----------------------------------------------------
   |
@@ -2546,6 +2557,11 @@ static void build_subroutines(BuildCtx *ctx)
   |  je >5
   |  cmp OP, BC_FUNCF			// Function header?
   |  jb >3
+  |  cmp OP, BC_IDIV			// Appended normal op?
+  |  jb >6
+  |  cmp OP, BC__MAX
+  |  jb >3
+  |6:
   |  cmp OP, BC_FUNCC+2			// Fast function?
   |  jae >4
   |2:
@@ -3474,6 +3490,16 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_DIVVN: case BC_DIVNV: case BC_DIVVV:
     |  ins_arith divsd
     break;
+  case BC_IDIV:
+    |  ins_ABC
+    |  checknumtp [BASE+RB*8], ->vmeta_arith_vv
+    |  checknumtp [BASE+RC*8], ->vmeta_arith_vv
+    |  movsd xmm0, qword [BASE+RB*8]
+    |  divsd xmm0, qword [BASE+RC*8]
+    |  call ->vm_floor
+    |  ins_arithpost
+    |  ins_next
+    break;
   case BC_MODVN:
     |  ins_arithpre movsd, xmm1
     |->BC_MODVN_Z:
@@ -3492,6 +3518,53 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  movzx RAd, PC_RA
     |  mov BASE, RB
     |  ins_arithpost
+    |  ins_next
+    break;
+  case BC_COMPOUND:
+    |  ins_ABC	// RA = dst/left, RB = right, RC = subop.
+    |  lea TMPR, [BASE+RA*8]
+    |  lea ITYPE, [BASE+RB*8]
+    |.if X64WIN
+    |  mov CARG4d, RCd
+    |  mov CARG3, ITYPE
+    |  mov L:RB, SAVE_L
+    |  mov L:RB->base, BASE
+    |  mov CARG2, TMPR
+    |  mov CARG1, L:RB
+    |.else
+    |  mov CARG4d, RCd
+    |  mov CARG2, TMPR
+    |  mov L:CARG1, SAVE_L
+    |  mov L:CARG1->base, BASE
+    |  mov CARG3, ITYPE
+    |  mov L:RB, L:CARG1
+    |.endif
+    |  mov SAVE_PC, PC
+    |  call extern lj_meta_compound // (lua_State *L, TValue *ra, cTValue *rb, BCReg op)
+    |  mov BASE, L:RB->base
+    |  test RC, RC
+    |  jz ->cont_nop
+    |  jmp ->vmeta_binop3
+    break;
+  case BC_VARGT:
+    |  ins_AD	// RA = dst slot, RD = fixed numparams.
+    |  lea TMPR, [BASE+RA*8]
+    |.if X64WIN
+    |  mov CARG3d, RDd
+    |  mov L:RB, SAVE_L
+    |  mov L:RB->base, BASE
+    |  mov CARG2, TMPR
+    |  mov CARG1, L:RB
+    |.else
+    |  mov CARG2, TMPR
+    |  mov L:CARG1, SAVE_L
+    |  mov L:CARG1->base, BASE
+    |  mov CARG3d, RDd
+    |  mov L:RB, L:CARG1
+    |.endif
+    |  mov SAVE_PC, PC
+    |  call extern lj_meta_vargt // (lua_State *L, TValue *dst, BCReg numparams)
+    |  mov BASE, L:RB->base
     |  ins_next
     break;
 

@@ -203,7 +203,12 @@
   _(IFUNCV,	rbase,	___,	___,	___) \
   _(JFUNCV,	rbase,	___,	lit,	___) \
   _(FUNCC,	rbase,	___,	___,	___) \
-  _(FUNCCW,	rbase,	___,	___,	___)
+  _(FUNCCW,	rbase,	___,	___,	___) \
+  \
+  /* Extended ops (appended to preserve existing opcode numbers). */ \
+  _(IDIV,	dst,	var,	var,	___) \
+  _(COMPOUND,	dst,	var,	lit,	___) \
+  _(VARGT,	dst,	___,	lit,	___)
 
 /* Bytecode opcode numbers. */
 typedef enum {
@@ -267,6 +272,10 @@ static LJ_AINLINE int bc_isret(BCOp op)
 {
   return (op == BC_RETM || op == BC_RET || op == BC_RET0 || op == BC_RET1);
 }
+
+/* Normal instructions (not function headers / fast-function pseudo ops). */
+#define bc_isnormal(op) \
+  ((op) < BC_FUNCF || ((op) >= BC_IDIV && (op) < BC__MAX))
 
 static LJ_AINLINE int bc_isret_or_tail(BCOp op)
 {

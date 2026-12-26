@@ -170,7 +170,7 @@ static int carith_int64(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
     GCcdata *cd;
     uint64_t u0, u1, *up;
     lj_cconv_ct_ct(cts, ct, ca->ct[0], (uint8_t *)&u0, ca->p[0], 0);
-    if (mm != MM_unm)
+    if (mm != MM_unm && mm != MM_bnot)
       lj_cconv_ct_ct(cts, ct, ca->ct[1], (uint8_t *)&u1, ca->p[1], 0);
     switch (mm) {
     case MM_eq:
@@ -212,6 +212,19 @@ static int carith_int64(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
 	*up = lj_carith_powu64(u0, u1);
       break;
     case MM_unm: *up = ~u0+1u; break;
+    case MM_idiv:
+      if (id == CTID_INT64)
+	*up = (uint64_t)lj_carith_idivi64((int64_t)u0, (int64_t)u1);
+      else
+	*up = lj_carith_idivu64(u0, u1);
+      break;
+    case MM_bnot: *up = ~u0; break;
+    case MM_band: *up = u0 & u1; break;
+    case MM_bor: *up = u0 | u1; break;
+    case MM_bxor: *up = u0 ^ u1; break;
+    case MM_shl: *up = lj_carith_shift64(u0, (int32_t)u1, 0); break;
+    case MM_shr: *up = lj_carith_shift64(u0, (int32_t)u1, 1); break;
+    case MM_sar: *up = lj_carith_shift64(u0, (int32_t)u1, 2); break;
     default:
       lj_assertL(0, "bad metamethod %d", mm);
       break;
@@ -525,6 +538,26 @@ uint64_t lj_carith_checkbit64(lua_State *L, cTValue *o, CTypeID *id)
   }
 }
 
+/* Check whether an operand is usable for built-in 64 bit bitops. */
+int lj_carith_canbit64(lua_State *L, cTValue *o)
+{
+  if (tvisnumber(o)) return 1;
+  if (tviscdata(o)) {
+    CTState *cts = ctype_cts(L);
+    GCcdata *cd = cdataV(o);
+    CTypeID sid = cd->ctypeid;
+    CType *s = ctype_get(cts, sid);
+    if (ctype_isref(s->info)) {
+      sid = ctype_cid(s->info);
+      s = ctype_get(cts, sid);
+    }
+    s = ctype_raw(cts, sid);
+    if (ctype_isenum(s->info)) s = ctype_child(cts, s);
+    return ctype_isnum(s->info) || ctype_isbool(s->info);
+  }
+  return 0;
+}
+
 /* -- 64 bit integer arithmetic helpers ----------------------------------- */
 
 #if LJ_32 && LJ_HASJIT
@@ -548,6 +581,25 @@ int64_t lj_carith_divi64(int64_t a, int64_t b)
   if (b == 0 || (a == (int64_t)U64x(80000000,00000000) && b == -1))
     return U64x(80000000,00000000);
   return a / b;
+}
+
+/* Unsigned 64 bit floor division. */
+uint64_t lj_carith_idivu64(uint64_t a, uint64_t b)
+{
+  if (b == 0) return U64x(80000000,00000000);
+  return a / b;
+}
+
+/* Signed 64 bit floor division. */
+int64_t lj_carith_idivi64(int64_t a, int64_t b)
+{
+  int64_t q, r;
+  if (b == 0 || (a == (int64_t)U64x(80000000,00000000) && b == -1))
+    return (int64_t)U64x(80000000,00000000);
+  q = a / b;
+  r = a % b;
+  if (r != 0 && ((a ^ b) < 0)) q--;
+  return q;
 }
 
 /* Unsigned 64 bit modulo. */
