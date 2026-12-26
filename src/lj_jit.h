@@ -268,8 +268,8 @@ typedef struct JitStats {
 } JitStats;
 
 /* Implemented in lj_trace.c. */
-LJ_FUNC JitStats *lj_jit_stats(void);
-LJ_FUNC void lj_jit_stats_reset(void);
+LJ_FUNC JitStats *lj_jit_stats(global_State *g);
+LJ_FUNC void lj_jit_stats_reset(global_State *g);
 
 /* Trace object. */
 typedef struct GCtrace {

@@ -392,6 +392,7 @@ static void meta_cat2(lua_State *L, TValue *ra, cTValue *a, cTValue *b)
 		   tvisbuf(b) ? sbufxlen(bufV(b)) : STRFMT_MAXBUF_NUM);
   SBuf *sb;
   if (tlen >= LJ_MAX_STR) lj_err_msg(L, LJ_ERR_STROV);
+  if (curr_funcisL(L)) L->top = curr_topL(L);
   sb = lj_buf_tmp_(L);
   lj_buf_more(sb, (MSize)tlen);
   {

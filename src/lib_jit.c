@@ -183,7 +183,7 @@ BCDEF(BCENUM)
     "none", "root", "loop", "tail-recursion", "up-recursion", "down-recursion",
     "interpreter", "return", "stitch"
   };
-  JitStats *st = lj_jit_stats();
+  JitStats *st = lj_jit_stats(G(L));
   jit_State *J = L2J(L);
   uint32_t i;
   lua_createtable(L, 0, 12);
@@ -244,7 +244,7 @@ BCDEF(BCENUM)
 LJLIB_CF(jit_util_statsreset)
 {
 #if LJ_HASJIT
-  lj_jit_stats_reset();
+  lj_jit_stats_reset(G(L));
 #endif
   return 0;
 }

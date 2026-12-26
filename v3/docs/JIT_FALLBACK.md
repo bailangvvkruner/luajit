@@ -223,9 +223,6 @@ non-base-10 `tonumber`, `math.frexp`, pattern string functions,
 
 ## 4. Governed fallbacks left intentionally
 
-* `FNEW` with local upvalues (`PROTO_UV_LOCAL`), including closure creation
-  inside a compiled trace that would create new open upvalues; this keeps
-  frame/upvalue lifetime and GC correctness simple and conservative.
 * `UCLO` close-upvalue paths with new local captures (reached only through
   the local-upvalue `FNEW` fallback); existing `lj_func_closeuv` call is
   recorded for safe inherited-scope paths.
@@ -268,9 +265,12 @@ practical next steps are:
 
 ## 6. Integration notes / risks
 
-* `JitStats` is a process-global counter block (matching the single-state
-  use of JIT in `luajit`); reset it between benchmark phases via
-  `jit.util.statsreset()`.  It is not intended as a thread-safe API.
+* `JitStats` is stored per `lua_State/global_State` (appended to `GG_State`
+  after `recent_fixed`, preserving existing field offsets). `jit.util.statsreset()`
+  and `LUAJIT_JITSTATS` only affect/report the owning state; C embedding with
+  multiple states and sequential teardown is covered by
+  `v3/tests/jit_stats_multistate.c` (run via `v3/tests/jit_stats_multistate.lua`).
+  The counters remain non-thread-safe within one state.
 * `lj_func_newL_trace` requires all proto upvalues to be inherited; the
   recorder guards this before emitting the call and the helper asserts it.
   Local-upvalue FNEW remains the safe interpreter/stitch fallback.
@@ -284,3 +284,38 @@ practical next steps are:
 * `lua5.1_test` has a pre-existing finalizer/GC failure in both baseline and
   new builds under the conformance harness; it is not caused by these
   changes.
+
+## 7. v3 syntax / FFI / dump governance update (v3/fix-jit)
+
+* `BC_IDIV` (`//`) and numeric/bitwise `BC_COMPOUND` (`+=`, `//=`, `&=`, ...)
+  are now recorded: `lj_record.c` emits `IR_DIV` + `IR_FPMATH(FLOOR)` for
+  `BC_IDIV`/`//=` and the existing narrowed arithmetic/bit IR for compound
+  assignments. `lj_parse.c` no longer sets `PROTO_NOJIT` for these opcodes.
+  Non-numeric operands use the existing metamethod recorder; `BC_COMPOUND`
+  metamethod calls are recorded with the compound third argument `true`
+  (`rec_mm_arith3`). Tests: `v3/tests/jit_syntax_record.lua`.
+* Governed new-syntax fallbacks retained:
+  * `BC_COMPOUND` with `BC_CAT` (`..=`) keeps `PROTO_NOJIT` in the parser and
+    on bytecode load; this avoids repeated trace abort/GC interaction found in
+    the interpreter concat path. Normal `..` is unchanged.
+  * `BC_VARGT` (`...name` named vararg) keeps `PROTO_NOJIT` because it builds a
+    fresh table with frame-dependent varargs at function entry; bytecode load
+    restores `PROTO_NOJIT` from the `BCDUMP_F_EXT` scan. Its interpreter path
+    still fixes `L->top` before allocation (`lj_meta_vargt`).
+  * cdata/128-bit operands in compound bit/arithmetic stay on the interpreter
+    metamethod path rather than recording unsafe truncation; 128-bit `//` and
+    bitwise/compound operations return normal Lua errors (no crash/hang),
+    covered by `test/v3/ffi_int128.lua`.
+  * `lj_meta.c` `meta_cat2` now synchronizes `L->top = curr_topL(L)` before
+    buffer allocation/GC step, matching `lj_meta_cat`/`lj_meta_vargt`; this
+    fixed interpreter-only crashes when concatenating long/numerous strings.
+* `PROTO_BITOP` was removed from `GCproto.flags` (it overlapped the closure
+  counter high bits). Dump flags are derived by recursively scanning bytecode:
+  `BC_BNOT..BC_BSAR` -> `BCDUMP_F_BITOP`; `BC_IDIV`/`BC_COMPOUND`/`BC_VARGT` ->
+  `BCDUMP_F_EXT`. `BCDUMP_VERSION` remains 2 and old v3 loaders still accept
+  these dumps (EXT dumps are marked `NOJIT` by old loaders); the loader rejects
+  extended opcodes without `BCDUMP_F_EXT`, invalid `BC_COMPOUND` subops,
+  `BC_VARGT` on non-vararg protos, and unknown header flags.
+* `PROTO_NOJIT` is not serialized in phead flags (upstream boundary); explicit
+  `jit.off`/breakpoint state is local to the loaded function, while syntax
+  fallbacks (`BC_VARGT`/`..=` compound) are reconstructed by the loader.
