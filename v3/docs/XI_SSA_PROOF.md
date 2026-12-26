@@ -37,6 +37,27 @@ that the independent harness must falsify or confirm at execution time.
   entry/metatable/runtime guards, effect safety, GC/rooting, stats/reuse/
   selftest and regression.
 
+**M2 expansion amendment (verifier branch `v3/core-xi-m2-verify`):**
+
+* `test/v3/xi_ssa_diff.lua` was adapted for the M2-expanded accepted subset
+  (read-only upvalues, strict fixed 0/1-result nested CALL, fixed multiple
+  returns) while preserving all M0 numeric, fallback, guard, table, GC, dump
+  and stats checks. The four M1-lifted negative probes (`upvalue_add`,
+  `upvalue_bool`, `multi_ret`, `multi_ret_nil`) were replaced with seven
+  genuine M2 rejects (`upvalue_setupval`, `upvalue_setupval_compound`,
+  `call_tail`, `call_multi_result`, `call_multret_args`, `ret_multret_call`,
+  `fnew_child_explicit`), and positive M2 upvalue/nested-call/ret2/ret4 probes
+  with differential result, dump/reload and exact stats checks were added.
+  Rejected count is computed dynamically and verified in both default JIT and
+  `-joff`. Lead amendment: fixed CALL accepts arbitrary fixed `nargs >= 0`
+  (`C=nargs+1 >= 1` within frame bounds) with 0/1 results (`B=1/2`), while
+  `B=0/B>=3`, `C=0`, `CALLM`/`CALLT`/varargs remain rejected; the earlier D1
+  record was a prompt operand-label swap, not an implementation defect. Full
+  protocol, H19–H27 verdicts, candidate provenance and run logs are in
+  `v3/docs/XI_SSA_M2_PROOF.md`.
+* `test/v3/xi_ssa_m1_diff.lua` received the same transparent M2 amendments and
+  additions; all M1 table/guard/GC/dump/stats checks remain in place.
+
 Independent harness: `test/v3/xi_ssa_diff.lua` (pure Lua 5.1/LuaJIT syntax,
 deterministic output, no timings). It is authored from the public API contract
 only and does **not** import or copy the implementation agent's tests.

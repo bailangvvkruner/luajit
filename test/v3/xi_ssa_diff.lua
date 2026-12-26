@@ -3,6 +3,12 @@
 -- Does NOT rely on the implementation's own tests. Deterministic output; no
 -- timings; must pass under default JIT and -joff with identical output.
 -- Protocol/provenance: v3/docs/XI_SSA_PROOF.md.
+-- M2 amendment (see v3/docs/XI_SSA_M2_PROOF.md): read-only upvalues, strict
+-- nested fixed CALL, fixed 2/4 multiple returns are accepted M2 shapes. Four
+-- old M1 negative probes (upvalue_add/upvalue_bool/multi_ret/multi_ret_nil)
+-- were replaced with genuine M2 rejects (SETUPVAL/CALLT/multi-result CALL/
+-- CALLM/RETM/FNEW) and positive M2 differential/stats/dump probes added; all
+-- M0 numeric/fallback/stats and M1 table/guard/GC checks are preserved.
 
 local unpack_fn = unpack or table.unpack
 local loadstring_fn = loadstring or function(s, n) return load(s, n) end
@@ -805,16 +811,26 @@ negative_case_required("store_input_table",
 negative_case_required("store_loaded_table",
   "return function(t, v) local u = t.inner u.x = v return v end",
   A({ inner = {} }, 9))
-negative_case_required("upvalue_add",
-  "local up = 3 return function(x) return x + up end", A(5), nil, true)
-negative_case_required("upvalue_bool",
-  "local up = true return function(x) if up then return x else return -x end end",
-  A(5), nil, true)
+negative_case_required("upvalue_setupval",
+  "local up = 0 return function(x) up = x return x end", A(5), nil, true)
+negative_case_required("upvalue_setupval_compound",
+  "local up = 1 return function(x) up = up + x return x end", A(5), nil, true)
 negative_case_required("vararg_only", "return function(...) return 1 end", A(5))
 negative_case_required("vararg_fixed", "return function(x, ...) return x end", A(5))
-negative_case_required("multi_ret", "return function(x) return x, x end", A(5))
-negative_case_required("multi_ret_nil",
-  "return function(x) return x, nil end", A(5))
+negative_case_required("call_tail",
+  "return function(c, x) return c(x) end",
+  A(function(x) return x * 2 end, 5))
+negative_case_required("call_multi_result",
+  "return function(c, x) local a, b = c(x) return a end",
+  A(function(x) return x, x + 1 end, 5))
+negative_case_required("call_multret_args",
+  "return function(c, g, x) local r = c(g(x)) return r end",
+  A(function(a) return a end, function(x) return x + 1 end, 5))
+negative_case_required("ret_multret_call",
+  "return function(c, x) return 1, c(x) end",
+  A(function(x) return x, x + 1 end, 5))
+negative_case_required("fnew_child_explicit",
+  "return function(x) local h = function() return x end return x end", A(5))
 negative_case_required("closure_inline",
   "return function(x) local h = function(y) return y end " ..
   "if x < 0 then return h(x) end return x end", A(5))
@@ -1197,6 +1213,122 @@ do
   end
 end
 stats_reset("m1 tdup end")
+
+-- ---------------------------------------------------------------------------
+-- M2 expanded accepted shapes (read-only upvalues, strict nested fixed CALL,
+-- fixed multiple returns). Added by verifier for M2.
+-- ---------------------------------------------------------------------------
+stats_reset("m2 expanded start")
+do
+  local uvchunk = load_chunk("m2_diff_uv_factory", [[
+    return function(xi)
+      local up = 3
+      local s = "m2-up-str"
+      local t = { a = 7, [2] = "two" }
+      local function add(x) return x + up end
+      local function eqs(x) return x == s end
+      local function gett(k) return t[k] end
+      local w_add, e1 = xi.compile(add)
+      if not w_add then return nil, e1 end
+      local w_eqs, e2 = xi.compile(eqs)
+      if not w_eqs then return nil, e2 end
+      local w_gett, e3 = xi.compile(gett)
+      if not w_gett then return nil, e3 end
+      return { add = add, w_add = w_add, eqs = eqs, w_eqs = w_eqs,
+               gett = gett, w_gett = w_gett, t = t }
+    end
+  ]])
+  local uvr = type(uvchunk) == "function" and uvchunk(xi) or nil
+  if check(type(uvr) == "table", "m2 expanded: upvalue fixtures compile") then
+    local function poscall(label, w, fn, args)
+      local ro = run(fn, args)
+      local b = stats_get(label .. " before")
+      local rw = run(w, args)
+      local a = stats_get(label .. " after")
+      check_results(label, ro, rw)
+      expect_stat(a, "compiled", b.compiled, label)
+      expect_stat(a, "rejected", b.rejected, label)
+      expect_stat(a, "fallbacks", b.fallbacks, label)
+      expect_stat(a, "executed", b.executed + 1, label)
+      check(a.xi_insns >= b.xi_insns,
+            label .. ": xi_insns nondecreasing across accepted call")
+      return ro, rw
+    end
+    local ro, rw = poscall("m2 upvalue add", uvr.w_add, uvr.add, A(5))
+    check(rw.ok and rw.res[1] == 8, "m2 upvalue add result 8")
+    ro, rw = poscall("m2 upvalue eqs", uvr.w_eqs, uvr.eqs, A("m2-up-str"))
+    check(rw.ok and rw.res[1] == true, "m2 upvalue eqs true")
+    ro, rw = poscall("m2 upvalue gett", uvr.w_gett, uvr.gett, A("a"))
+    check(rw.ok and rw.res[1] == 7, "m2 upvalue gett result 7")
+    local d0 = safe_dump(uvr.add, "m2 upvalue add dump")
+    local ok_ld, loaded = pcall(loadstring_fn, d0 or "")
+    if check(ok_ld and type(loaded) == "function", "m2 upvalue reload") then
+      local wl = compile_supported(loaded, "m2 upvalue reload compile")
+      if wl then
+        check_results("m2 upvalue reloaded nil differential",
+          run(loaded, A(2)), run(wl, A(2)))
+      end
+    end
+  end
+
+  local cfn = load_expr("m2_cal_add1", "function(x) return x + 1 end")
+  local wc = cfn and compile_supported(cfn, "m2_cal_add1")
+  local kfn = load_expr("m2_call1",
+    "function(callee, x) local r = callee(x) return r end")
+  local wk = kfn and compile_supported(kfn, "m2_call1")
+  if check(cfn and wc and kfn and wk, "m2 expanded nested call compiles") then
+    local ro = run(kfn, A(wc, 4))
+    local b = stats_get("m2 nested call before")
+    local rw = run(wk, A(wc, 4))
+    local a = stats_get("m2 nested call after")
+    check_results("m2 nested call differential", ro, rw)
+    check(rw.ok and rw.res.n == 1 and rw.res[1] == 5,
+          "m2 nested call explicit result 5/count 1")
+    expect_stat(a, "fallbacks", b.fallbacks, "m2 nested call fallbacks")
+    expect_stat(a, "executed", b.executed + 1, "m2 nested call executed")
+    expect_stat(a, "compiled", b.compiled, "m2 nested call compiled")
+    expect_stat(a, "rejected", b.rejected, "m2 nested call rejected")
+    check(a.xi_insns >= b.xi_insns, "m2 nested call xi_insns nondecreasing")
+    check(a.xi_insns > 0 or b.xi_insns > 0, "m2 nested call xi_insns nonzero")
+    local d0 = safe_dump(kfn, "m2 nested call dump")
+    local ok_ld, loaded = pcall(loadstring_fn, d0 or "")
+    if check(ok_ld and type(loaded) == "function", "m2 nested call reload") then
+      local wl = compile_supported(loaded, "m2 nested call reload compile")
+      if wl then
+        check(safe_dump(loaded, "m2 nested call reload dump") == d0,
+              "m2 nested call reloaded dump identical")
+        check_results("m2 nested call reloaded differential",
+          run(loaded, A(wc, 4)), run(wl, A(wc, 4)))
+      end
+    end
+  end
+
+  local r4fn = load_expr("m2_ret4",
+    "function(x) local t = {} t[1] = x return x, \"s\", t, nil end")
+  local wr4 = r4fn and compile_supported(r4fn, "m2_ret4")
+  if check(r4fn and wr4, "m2 expanded ret4 compiles") then
+    local ro = run(r4fn, A(7))
+    local b = stats_get("m2 ret4 before")
+    local rw = run(wr4, A(7))
+    local a = stats_get("m2 ret4 after")
+    check_results("m2 ret4 differential", ro, rw)
+    check(rw.ok and rw.res.n == 4 and rw.res[1] == 7 and
+          rw.res[2] == "s" and type(rw.res[3]) == "table" and
+          rw.res[4] == nil, "m2 ret4 explicit count 4/trailing nil")
+    expect_stat(a, "fallbacks", b.fallbacks, "m2 ret4 fallbacks")
+    expect_stat(a, "executed", b.executed + 1, "m2 ret4 executed")
+    check(a.xi_insns >= b.xi_insns, "m2 ret4 xi_insns nondecreasing")
+    local d0 = safe_dump(r4fn, "m2 ret4 dump")
+    local ok_ld, loaded = pcall(loadstring_fn, d0 or "")
+    if check(ok_ld and type(loaded) == "function", "m2 ret4 reload") then
+      local wl = compile_supported(loaded, "m2 ret4 reload compile")
+      if wl then
+        check_results("m2 ret4 reloaded differential",
+          run(loaded, A(3)), run(wl, A(3)))
+      end
+    end
+  end
+end
 
 -- Optional extension: repeat/until falls out of the generic CFG/PHI lowering
 -- even though the strict M0 subset names only if/while. Either clean rejection
