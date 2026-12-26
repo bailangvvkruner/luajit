@@ -880,7 +880,11 @@ static void build_subroutines(BuildCtx *ctx)
   |    str PC, SAVE_PC
   |  str OP, ARG5
   |  bl extern lj_meta_bitop  // (lua_State *L, TValue *ra,*rb,*rc, BCReg op)
-  |  b ->cont_nop
+  |  // Returns NULL (finished) or TValue * (metamethod).
+  |  .IOS ldr BASE, L->base
+  |  cmp CRET1, #0
+  |  beq ->cont_nop
+  |  b ->vmeta_binop
   |
   |//-- Call metamethod ----------------------------------------------------
   |
