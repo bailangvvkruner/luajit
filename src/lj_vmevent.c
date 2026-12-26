@@ -41,10 +41,21 @@ void lj_vmevent_call(lua_State *L, ptrdiff_t argbase)
   lua_State *oldL = gco2th(gcref(g->cur_L));
   uint8_t oldmask = g->vmevmask;
   uint8_t oldh = hook_save(g);
+  uint8_t old_busy = g->gc.gc_busy;
+  uint8_t old_limbusy = g->gc.limit_busy;
+  uint8_t old_nosh = g->gc.no_shrink;
+  uint8_t old_nofin = g->gc.no_finalize;
+  uint8_t old_bypass = g->gc.limit_bypass;
   int status;
   g->vmevmask = 0;  /* Disable all events. */
   hook_vmevent(g);
   status = lj_vm_pcall(L, restorestack(L, argbase), 0+1, 0);
+  /* Restore GC flags possibly cleared by a caught OOM in the handler. */
+  g->gc.gc_busy = old_busy;
+  g->gc.limit_busy = old_limbusy;
+  g->gc.no_shrink = old_nosh;
+  g->gc.no_finalize = old_nofin;
+  g->gc.limit_bypass = old_bypass;
   if (LJ_UNLIKELY(status)) {
     /* Really shouldn't use stderr here, but where else to complain? */
     L->top--;

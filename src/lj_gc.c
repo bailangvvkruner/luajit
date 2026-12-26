@@ -528,6 +528,11 @@ static void gc_call_finalizer(global_State *g, lua_State *L,
   /* Save and restore lots of state around the __gc callback. */
   uint8_t oldh = hook_save(g);
   GCSize oldt = g->gc.threshold;
+  uint8_t old_busy = g->gc.gc_busy;
+  uint8_t old_limbusy = g->gc.limit_busy;
+  uint8_t old_nosh = g->gc.no_shrink;
+  uint8_t old_nofin = g->gc.no_finalize;
+  uint8_t old_bypass = g->gc.limit_bypass;
   int errcode;
   lua_State *VL = vmthread(g);
   TValue *top;
@@ -541,6 +546,14 @@ static void gc_call_finalizer(global_State *g, lua_State *L,
   setgcV(VL, top, o, ~o->gch.gct);
   VL->top = top+1;
   errcode = lj_vm_pcall(VL, top, 1+0, -1);  /* Stack: |mo|o| -> | */
+  /* OOM errors clear GC busy/emergency flags in lj_err_mem(), even if the
+  ** error is caught by this pcall or by the finalizer itself. Restore them.
+  */
+  g->gc.gc_busy = old_busy;
+  g->gc.limit_busy = old_limbusy;
+  g->gc.no_shrink = old_nosh;
+  g->gc.no_finalize = old_nofin;
+  g->gc.limit_bypass = old_bypass;
   setgcref(g->cur_L, obj2gco(L));
   hook_restore(g, oldh);
   if (LJ_HASPROFILE && (oldh & HOOK_PROFILE)) lj_dispatch_update(g, 0);
