@@ -165,6 +165,27 @@ do
 end
 do
   local p = make_valid()
+  p.blocks[1].term = { [1] = O.TAILCALL, callee = 1, args = {} }
+  check_ok("valid-tailcall-term", p)
+end
+do
+  local p = make_valid()
+  p.blocks[1].term = { [1] = O.TAILCALL, callee = 1, args = "bad" }
+  check_bad("bad-tailcall-args", p, "bad TAILCALL args")
+end
+do
+  local p = make_valid()
+  p.blocks[1].term = { [1] = O.TAILCALL, callee = 99, args = {} }
+  check_bad("tailcall-bad-callee", p, "bad value operand")
+end
+do
+  local p = make_valid()
+  p.blocks[1].instrs = { { O.TAILCALL, 1 } }
+  p.blocks[1].term = { [1] = O.RETURN, vals = { 1 } }
+  check_bad("tailcall-as-instruction", p, "unknown instruction opcode")
+end
+do
+  local p = make_valid()
   p.blocks[1].instrs = { { O.NEWTABLE, 1 } }
   p.blocks[1].term = { [1] = O.BR, cond = 1, t = 2, f = 2 }
   add_unreachable(p, { phis = {}, instrs = {},

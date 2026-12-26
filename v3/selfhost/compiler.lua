@@ -1503,6 +1503,9 @@ local function compile_program(ast, chunkname, O)
     if mode == 0 then
       emit(fs, { O.CALL0, callee, args, multi })
       return nil
+    elseif mode == 3 then
+      terminate(fs, { O.TAILCALL, callee = callee, args = args, multi = multi })
+      return nil
     else
       local d = newval(fs)
       local op = (mode == 2) and O.CALLM or O.CALL1
@@ -1959,20 +1962,26 @@ local function compile_program(ast, chunkname, O)
     elseif k == "return" then
       local exprs = stmt.exprs
       local n = #exprs
-      local vals = {}
-      local multi = nil
-      if n > 0 then
-        for i = 1, n - 1 do
-          vals[i] = compile_expr_single(fs, exprs[i])
+      if n == 1 and exprs[1].k == "call" then
+        -- Proper tail call: only a single unparenthesized call expression
+        -- is eligible; `return (f())` truncates and is compiled normally.
+        compile_call(fs, exprs[1], 3)
+      else
+        local vals = {}
+        local multi = nil
+        if n > 0 then
+          for i = 1, n - 1 do
+            vals[i] = compile_expr_single(fs, exprs[i])
+          end
+          local last = exprs[n]
+          if is_multret(last) then
+            multi = compile_expr_multi(fs, last)
+          else
+            vals[n] = compile_expr_single(fs, last)
+          end
         end
-        local last = exprs[n]
-        if is_multret(last) then
-          multi = compile_expr_multi(fs, last)
-        else
-          vals[n] = compile_expr_single(fs, last)
-        end
+        terminate(fs, { O.RETURN, vals = vals, multi = multi })
       end
-      terminate(fs, { O.RETURN, vals = vals, multi = multi })
     elseif k == "break" then
       local ctx = fs.breaks[#fs.breaks]
       if ctx == nil then error("break outside loop at " .. tostring(chunkname)) end
@@ -2080,6 +2089,11 @@ local function compile_program(ast, chunkname, O)
         elseif term[1] == O.RETURN then
           local vals = term.vals
           for vi = 1, #vals do vals[vi] = mapval(vals[vi]) end
+          term.multi = mapval(term.multi)
+        elseif term[1] == O.TAILCALL then
+          term.callee = mapval(term.callee)
+          local args = term.args
+          for ai = 1, #args do args[ai] = mapval(args[ai]) end
           term.multi = mapval(term.multi)
         end
       end

@@ -1,10 +1,9 @@
 -- v3/selfhost/ir_codec.lua
 -- Versioned deterministic binary IR codec (v1), pure Lua 5.1.
---
 -- Format (all integers are unsigned big-endian; no host endianness/locale):
 --   magic        6 bytes  "LJ3IR\000"
 --   version      u32      1
---   schema       u32      1
+--   schema       u32      2 (adds TAILCALL terminator layout)
 --   op_count     u32      number of canonical opcodes (must match opcodes.lua)
 --   opentries    for each canonical opcode in OPCODE_NAMES order:
 --                  opcode id u32, name length u32, name bytes
@@ -46,7 +45,7 @@ local M = {}
 
 local MAGIC = "LJ3IR\000"
 local VERSION = 1
-local SCHEMA = 1
+local SCHEMA = 2
 local MAX_BYTES = 32 * 1024 * 1024
 
 M.MAGIC = MAGIC
@@ -287,7 +286,8 @@ local function write_proto(chunks, proto, ir, OO, by_id, depth, seen)
       w_line(ins.line)
       local op = ins[1]
       local nm = by_id[op]
-      if nm == nil or nm == "JMP" or nm == "BR" or nm == "RETURN" then
+      if nm == nil or nm == "JMP" or nm == "BR" or
+         nm == "RETURN" or nm == "TAILCALL" then
         fail("serialize bad instruction opcode " .. tostring(op))
       end
       w_u32(op, "instruction opcode")
@@ -381,7 +381,8 @@ local function write_proto(chunks, proto, ir, OO, by_id, depth, seen)
     w_line(t.line)
     local top = t[1]
     local tnm = by_id[top]
-    if tnm ~= "JMP" and tnm ~= "BR" and tnm ~= "RETURN" then
+    if tnm ~= "JMP" and tnm ~= "BR" and tnm ~= "RETURN" and
+       tnm ~= "TAILCALL" then
       fail("serialize bad terminator opcode " .. tostring(top))
     end
     w_u32(top, "terminator opcode")
@@ -391,6 +392,10 @@ local function write_proto(chunks, proto, ir, OO, by_id, depth, seen)
       w_val(t.cond, "BR cond")
       w_u32(t.t, "BR t")
       w_u32(t.f, "BR f")
+    elseif tnm == "TAILCALL" then
+      w_val(t.callee, "TAILCALL callee")
+      w_args(t.args, "TAILCALL args")
+      w_opt_val(t.multi, "tailcall multi")
     else
       local vals = t.vals
       if type(vals) ~= "table" then fail("serialize RETURN vals is not a table") end
@@ -632,7 +637,8 @@ local function read_proto(r, ir, OO, by_id, budget, depth)
       local line = read_line(r, "instruction", LIMITS)
       local op = read_u32(r, "instruction opcode")
       local nm = by_id[op]
-      if nm == nil or nm == "JMP" or nm == "BR" or nm == "RETURN" then
+      if nm == nil or nm == "JMP" or nm == "BR" or
+         nm == "RETURN" or nm == "TAILCALL" then
         fail("bad instruction opcode " .. tostring(op))
       end
       local ins = { line = line }
@@ -743,7 +749,8 @@ local function read_proto(r, ir, OO, by_id, budget, depth)
     local term_line = read_line(r, "terminator", LIMITS)
     local top = read_u32(r, "terminator opcode")
     local tnm = by_id[top]
-    if tnm ~= "JMP" and tnm ~= "BR" and tnm ~= "RETURN" then
+    if tnm ~= "JMP" and tnm ~= "BR" and tnm ~= "RETURN" and
+       tnm ~= "TAILCALL" then
       fail("bad terminator opcode " .. tostring(top))
     end
     local term = { line = term_line }
@@ -754,6 +761,20 @@ local function read_proto(r, ir, OO, by_id, budget, depth)
       term.cond = read_u32(r, "BR cond")
       term.t = read_u32(r, "BR t")
       term.f = read_u32(r, "BR f")
+    elseif tnm == "TAILCALL" then
+      term.callee = read_u32(r, "TAILCALL callee")
+      local na = read_count(r, "tailcall args", LIMITS.call_args, 4)
+      budget.call_args = budget.call_args + na
+      if budget.call_args > LIMITS.call_args_total then
+        fail("total call args limit exceeded (limit " ..
+          tostring(LIMITS.call_args_total) .. ")")
+      end
+      local args = {}
+      for ai = 1, na do args[ai] = read_u32(r, "tailcall arg") end
+      term.args = args
+      if read_flag(r, "tailcall multi") then
+        term.multi = read_u32(r, "tailcall multi")
+      end
     else
       local nv = read_count(r, "return vals", LIMITS.call_args, 4)
       budget.call_args = budget.call_args + nv

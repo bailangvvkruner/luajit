@@ -24,7 +24,7 @@
 
 ```
 v3/selfhost/
-  opcodes.lua     数值 opcode 表（O + names，47 个 opcode）
+  opcodes.lua     数值 opcode 表（O + names，49 个 opcode）
   compiler.lua    词法/语法解析 -> AST -> 作用域/upvalue -> SSA IR（含语句行号）
   ir.lua          IR verifier（CFG/PHI/支配/操作数/行号/字段/opcode names/限制）
                   确定性文本 dump（@line、确定性数字/字符串编码）+ 32-bit hash
@@ -33,8 +33,8 @@ v3/selfhost/
   lib.lua         Lua 实现的标准库子集（基础/字符串+有界 pattern/表/数学）
   bootstrap.lua   宿主纯 Lua 驱动：stage0..3、全模块固定点、codec smoke、
                   --selfcheck、--fixedpoint-selftest
-  tests/          18 个测试文件：15 个 guest 差分语料（01..13,16_v3_syntax,
-                  18_phi_semantics）+ 3 个 host-only 测试（14 verifier、
+  tests/          19 个测试文件：16 个 guest 差分语料（01..13,16_v3_syntax,
+                  18_phi_semantics、19_stack_tco）+ 3 个 host-only 测试（14 verifier、
                   15 compiler negative、17_ir_codec）
   run_tests.sh    严格串行差分测试（宿主 default/-joff vs stage0..3；均有 timeout）
   bench.lua       串行基准驱动（宿主 JIT/-joff vs SSA；见第 7 节说明）
@@ -124,18 +124,19 @@ cd <repo>
 
 ## 6. 测试与验证
 
-`run_tests.sh` 严格串行（所有子进程带 `timeout`，当前默认 180s；外部调用再加 `timeout 300`/global flock）：
+`run_tests.sh` 严格串行（所有子进程带 `timeout`，当前默认 300s；外部调用再加 `timeout 600`/global flock）：
 
-- 分类：**15 个 guest 差分测试**（`01..13`、`16_v3_syntax.lua`、`18_phi_semantics.lua`）+ **3 个 host-only 测试**（`14_verifier_bad_ir.lua`、`15_compiler_negative.lua`、`17_ir_codec.lua`）；共 18 个测试文件。host-only 绝不被 guest 编译。
-- 宿主官方 `luajit` 默认 JIT 与 `-joff` 直接跑 15 guest 测试，输出必须一致（行数由运行输出统计）；host-only 测试也各在 default/-joff 下运行并比对输出。
-- stage 0/1/2/3 × {default, `-joff`} 各跑同一批 15 guest 测试，输出与宿主逐字节一致；stage1/2/3 断言 `opcode map O1==O0 ok`；stage2/3 断言 per-module `fixedpoint X.lua ok` 与 `all-module fixed point ok`；stage2/3 `--selfcheck` 断言 `C0==C1p==C2p fixed point ok`；stage3 还断言 `nested VM2 built`、`C2-compiled lib.lua+vm.lua IR`、`guest C2/VM0 ir_codec smoke ok`、`compiler=C2+nestedVM` 且无 `compiler0`。
+- 分类：**16 个 guest 差分测试**（`01..13`、`16_v3_syntax.lua`、`18_phi_semantics.lua`、`19_stack_tco.lua`）+ **3 个 host-only 测试**（`14_verifier_bad_ir.lua`、`15_compiler_negative.lua`、`17_ir_codec.lua`）；共 19 个测试文件。host-only 绝不被 guest 编译。
+- 宿主官方 `luajit` 默认 JIT 与 `-joff` 直接跑 16 guest 测试，输出必须一致（当前 391 行）；host-only 测试也各在 default/-joff 下运行并比对输出。
+- stage 0/1/2/3 × {default, `-joff`} 各跑同一批 16 guest 测试，输出与宿主逐字节一致；stage1/2/3 断言 `opcode map O1==O0 ok`；stage2/3 断言 per-module `fixedpoint X.lua ok` 与 `all-module fixed point ok`；stage2/3 `--selfcheck` 断言 `C0==C1p==C2p fixed point ok`；stage3 还断言 `nested VM2 built`、`C2-compiled lib.lua+vm.lua IR`、`guest C2/VM0 ir_codec smoke ok`、`compiler=C2+nestedVM` 且无 `compiler0`。
 - 负例：stage0/1/2/3 编译错误（非 vararg `...`、trailing statement、no loop break）非零退出、无 stdout、诊断正确且不泄漏宿主 stack traceback/compiler 路径；bootstrap 参数/缺失文件/非法 stage/--selfcheck stage0 负例；`--fixedpoint-selftest` 的 module/line mutation 负例（default/-joff）；standalone `--selfcheck --quiet` 成功且无 stdout。
 - `tests/17_ir_codec.lua` 覆盖：compiler/opcodes/ir/lib/vm 生成 proto 的 serialize/deserialize/dump/verify/re-serialize 字节一致；edge constants（nil/false/true/0/-0/inf/-inf/NaN/subnormal/1e308/NUL+高位字符串）；复杂 CFG/PHI/闭包/多返回/vararg/命名 vararg/短 lambda 往返并执行；truncation/bitflip/trailing/oversize/bad tag/坏 opcode/坏 flag/坏 closure kind/count bombs/version/schema/opcode entry+hash 不匹配/opcode map 绑定不匹配/语义验证失败拒绝；重复 serialize 相等。
-- 本机完整 `run_tests.sh`（`LUAJIT=/workspace/luajit3/integ/src/luajit`，串行 flock）：P1-2 改动后全部通过；各阶段实测（stage3 含 guest codec smoke）：stage0 约 0.14s，stage1 3.06/5.01s，stage2 29.06/49.25s，stage3 38.77/63.64s（均为 default/`-joff`）；具体耗时以运行时 stderr 的 `[selfhost] stage=... elapsed=` 为准。所有 stage 输出/诊断均无硬编码字节数；固定点 dump bytes/hash 每次计算并打印。P1-2 全模块固定点仍为 C0==C1==C2（5 模块），compiler C0==C1p==C2p。
-- `tests/14` 当前 60 个检查：含 line/proto/opcode names 负例、unreachable line、dump 缺失/0 行归一与指令/终结符行号灵敏度、`same_opmap` names 校验等。
+- 本机完整 `run_tests.sh`（`LUAJIT=/workspace/luajit3/integ/src/luajit`，串行 flock，`TIMEOUT=300`）：P1-2+P1-1(TCO/reentry) 改动后全部通过，总耗时约 469s；各阶段实测（stage3 含 guest codec smoke）：stage0 0.787/0.938s，stage1 4.014/6.582s，stage2 31.104/50.095s，stage3 104.770/177.713s（均为 default/`-joff`）；具体耗时以运行时 stderr 的 `[selfhost] stage=... elapsed=` 为准。所有 stage 输出/诊断均无硬编码字节数；固定点 dump bytes/hash 每次计算并打印。全模块固定点仍为 C0==C1==C2（5 模块），compiler C0==C1p==C2p。
+- `tests/14` 当前 64 个检查：含 line/proto/opcode names 负例、unreachable line、dump 缺失/0 行归一与指令/终结符行号灵敏度、`same_opmap` names 校验、TAILCALL 负例等。
 - `tests/15` 覆盖 parser 负例（含 v3 语法错误）、合法形式执行与运行期 `chunk:line` 错误前缀对拍。
 - `tests/16_v3_syntax.lua` 覆盖 `//`（含 -0/0/NaN/coercion/grid）、位运算（含 32-bit 环绕、shift mask、coercion/metamethod 错误）、复合赋值（plain/indexed/upvalue/global、求值顺序、元方法第三参 true、左右两侧元方法）、命名 vararg、短 lambda 等，与宿主对拍（guest+host）。
 - `tests/18_phi_semantics.lua` 覆盖 dead/trivial PHI、不变/未读局部循环、并行赋值 2/3-cycle 与表交换、嵌套 if/loop 短路合并、break/重复循环、循环变量闭包捕获（数值/while/泛型 for）、多返回/vararg/table 展开与嵌套 return。
+- `tests/19_stack_tco.lua` 覆盖 50k/100k 尾递归、互尾递归、尾调用多返回/vararg/方法/__call、括号截断非尾、非尾递归 stack overflow、错误行号定位、深层 pcall/__index/__call/算术/__tostring/sort/gsub 宿主重入预算与错误后恢复（default/-joff 与 stage0..3 输出一致，无内部 vm.lua/lib.lua 路径泄漏）。
 - `tests/01..13` 覆盖递归/循环 PHI/交换并行复制/闭包捕获/多返回/vararg/泛型 for/表/元表/错误 pcall/字符串模式/方法/数学/压力/语义与 lib/pattern 差分。
 
 ## 7. 基准实测与“SSA 稍慢”来源分析（P1-2 实测）
@@ -161,7 +162,7 @@ P1-2 前基线对照：`phi_exec` fib 9→2（-77.8%），numloop 700,012→300,
 ## 8. 剩余差距 / 诚实边界
 
 - **不是完整自构建/自托管**：全模块固定点仅证明 C0/C1/C2 生成的确定性 IR dump 相同（且 verifier 通过）；仍需 host `luajit`、`loadfile/io/os/arg`、lib primitives、VM0 以宿主 Lua 运行为 floor；无 standalone C seed/ELF loader/`--from-ir` 独立产物启动。
-- **无 TCO**：尾调用不复用帧，深尾递归撞 `max_frames=10000`；无全局 host reentry 深度预算（pcall/元方法/sort/gsub 回调仍经宿主栈，只有部分深度/帧限制）。
+- **TCO/host reentry 边界**：已实现 `TAILCALL` 帧复用（50k/100k 尾递归、互尾递归、多返回/vararg/方法/__call）与 VM 级 `host_depth`/`max_reentry=256` 预算（pcall/元方法/sort/gsub 回调可捕获 stack overflow 并恢复；内部 chunk 路径过滤已修正）；仍未做完整 traceback/变量名、host 栈最坏路径与嵌套 VM2 仍依赖宿主 Lua 栈/VM0 性能（stage3 单进程约 105/178s）。
 - **错误保真仅为部分**：有语句级 `ins.line/term.line` 和 VM `chunk:line:` 前缀，但无局部变量/字段名、无完整 traceback、`error(msg, level>=2)`/xpcall 扩展参数/库 raise 全面定位未完成；部分合成终结符行号为 0。
 - **builtins/GC/API 不完整**：缺 coroutine/io/os/debug/ffi/bit/jit/utf8/buffer/package/load/loadfile/string.dump/hot full table/math APIs；guest GC/弱表/`__gc`/OOM 隔离未实现，嵌套 VM 弱表旁路可能强引用；collectgarbage 代理宿主。
 - **pattern/format 非完整纯 Lua**：pattern 是纯 Lua 有界回溯（60000 work/180 depth，无 memo，可能比宿主更早拒绝复杂合法模式；与 C 重写引擎不共享实现）；format 依赖宿主 formatter primitive（`%s` 不调用 guest `__tostring`，`%a/%p` 拒绝）；不是功能完整替代。
