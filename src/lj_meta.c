@@ -134,6 +134,22 @@ static TValue *mmcall(lua_State *L, ASMFunction cont, cTValue *mo,
   return top;  /* Return new base. */
 }
 
+/* Setup call to metamethod with an extra boolean true argument. */
+static TValue *mmcall3(lua_State *L, ASMFunction cont, cTValue *mo,
+		     cTValue *a, cTValue *b)
+{
+  TValue *top = L->top;
+  if (curr_funcisL(L)) top = curr_topL(L);
+  setcont(top++, cont);
+  if (LJ_FR2) setnilV(top++);
+  copyTV(L, top++, mo);
+  if (LJ_FR2) setnilV(top++);
+  copyTV(L, top, a);
+  copyTV(L, top+1, b);
+  setboolV(top+2, 1);
+  return top;
+}
+
 /* -- C helpers for some instructions, called from assembler VM ----------- */
 
 /* Helper for TGET*. __index chain and metamethod. */
@@ -257,8 +273,8 @@ static LJ_AINLINE MMS bitop_mm(BCReg op)
 }
 
 /* Helper for bit operators. Numeric fast path, then metamethod. */
-TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
-		      BCReg op)
+static TValue *meta_bitop_aux(lua_State *L, TValue *ra, cTValue *rb,
+			      cTValue *rc, BCReg op, int compound)
 {
 #if LJ_HASFFI
   CTypeID id = 0, id_ignore = 0;
@@ -343,7 +359,8 @@ mm:
       if (op != BC_BNOT) {
 	mo = lj_meta_lookup(L, rc, mm);
 	if (!tvisnil(mo))
-	  return mmcall(L, lj_cont_ra, mo, rb, rc);
+	  return compound ? mmcall3(L, lj_cont_ra, mo, rb, rc) :
+			    mmcall(L, lj_cont_ra, mo, rb, rc);
       }
       {
 #if LJ_HASFFI
@@ -355,7 +372,97 @@ mm:
       }
       return NULL;  /* unreachable */
     }
-    return mmcall(L, lj_cont_ra, mo, rb, op == BC_BNOT ? rb : rc);
+    return compound ? mmcall3(L, lj_cont_ra, mo, rb, op == BC_BNOT ? rb : rc) :
+		      mmcall(L, lj_cont_ra, mo, rb, op == BC_BNOT ? rb : rc);
+  }
+}
+
+TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
+		      BCReg op)
+{
+  return meta_bitop_aux(L, ra, rb, rc, op, 0);
+}
+
+/* Concatenate two string-coercible values into ra. */
+static void meta_cat2(lua_State *L, TValue *ra, cTValue *a, cTValue *b)
+{
+  uint64_t tlen = (tvisstr(a) ? strV(a)->len :
+		   tvisbuf(a) ? sbufxlen(bufV(a)) : STRFMT_MAXBUF_NUM) +
+		  (tvisstr(b) ? strV(b)->len :
+		   tvisbuf(b) ? sbufxlen(bufV(b)) : STRFMT_MAXBUF_NUM);
+  SBuf *sb;
+  if (tlen >= LJ_MAX_STR) lj_err_msg(L, LJ_ERR_STROV);
+  sb = lj_buf_tmp_(L);
+  lj_buf_more(sb, (MSize)tlen);
+  {
+    cTValue *o[2]; int i;
+    o[0] = a; o[1] = b;
+    for (i = 0; i < 2; i++) {
+      if (tvisstr(o[i])) {
+	GCstr *s = strV(o[i]);
+	lj_buf_putmem(sb, strdata(s), s->len);
+      } else if (tvisbuf(o[i])) {
+	SBufExt *sbx = bufV(o[i]);
+	lj_buf_putmem(sb, sbx->r, sbufxlen(sbx));
+      } else if (tvisint(o[i])) {
+	lj_strfmt_putint(sb, intV(o[i]));
+      } else {
+	lj_strfmt_putfnum(sb, STRFMT_G14, numV(o[i]));
+      }
+    }
+  }
+  setstrV(L, ra, lj_buf_str(L, sb));
+  if (LJ_UNLIKELY(G(L)->gc.total >= G(L)->gc.threshold))
+    lj_gc_step(L);
+}
+
+/* Helper for compound assignment: compute ra = ra <op> rb, passing true as
+** third argument if a metamethod is invoked.
+*/
+TValue *lj_meta_compound(lua_State *L, TValue *ra, cTValue *rb, BCReg op)
+{
+  if (op == BC_CAT) {
+    if ((tvisstr(ra) || tvisnumber(ra) || tvisbuf(ra)) &&
+	(tvisstr(rb) || tvisnumber(rb) || tvisbuf(rb))) {
+      meta_cat2(L, ra, ra, rb);
+      return NULL;
+    } else {
+      cTValue *mo = lj_meta_lookup(L, ra, MM_concat);
+      if (tvisnil(mo)) {
+	mo = lj_meta_lookup(L, rb, MM_concat);
+	if (tvisnil(mo)) {
+	  if (tvisstr(ra) || tvisnumber(ra)) rb = ra;
+	  lj_err_optype(L, rb, LJ_ERR_OPCAT);
+	  return NULL;
+	}
+      }
+      return mmcall3(L, lj_cont_ra, mo, ra, rb);
+    }
+  } else if (op >= BC_BAND && op <= BC_BSAR) {
+    return meta_bitop_aux(L, ra, ra, rb, op, 1);
+  } else {
+    MMS mm = op == BC_IDIV ? MM_idiv : bcmode_mm(op);
+    TValue tempb, tempc;
+    cTValue *b, *c;
+    if ((b = str2num(ra, &tempb)) != NULL &&
+	(c = str2num(rb, &tempc)) != NULL) {
+      if (mm == MM_idiv)
+	setnumV(ra, lj_vm_idiv(numV(b), numV(c)));
+      else
+	setnumV(ra, lj_vm_foldarith(numV(b), numV(c), (int)mm-MM_add));
+      return NULL;
+    } else {
+      cTValue *mo = lj_meta_lookup(L, ra, mm);
+      if (tvisnil(mo)) {
+	mo = lj_meta_lookup(L, rb, mm);
+	if (tvisnil(mo)) {
+	  if (str2num(ra, &tempb) == NULL) rb = ra;
+	  lj_err_optype(L, rb, LJ_ERR_OPARITH);
+	  return NULL;
+	}
+      }
+      return mmcall3(L, lj_cont_ra, mo, ra, rb);
+    }
   }
 }
 

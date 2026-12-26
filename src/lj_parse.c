@@ -2437,6 +2437,8 @@ static int parse_compound(LexState *ls, ExpDesc *e)
   FuncState *fs;
   ExpDesc estore, v;
   BinOpr opr;
+  BCOp subop;
+  BCReg ra, rb;
   if (!(e->k >= VLOCAL && e->k <= VINDEXED)) return 0;
   opr = token2binop(ls->tok);
   /* '^=' aka exponentiation assignment is deliberately omitted to avoid
@@ -2461,9 +2463,27 @@ static int parse_compound(LexState *ls, ExpDesc *e)
     expr_discharge(fs, e);
     fs->freereg = freg;  /* Undo bcreg_free of info and/or aux. */
   }
-  if (opr == OPR_CONCAT) expr_tonextreg(fs, e); else expr_toanyreg(fs, e);
+  ra = expr_toanyreg(fs, e);
   expr(ls, &v, 0);
-  bcemit_binop(fs, opr, e, &v);
+  rb = expr_toanyreg(fs, &v);
+  /* Map BinOpr to compound subop bytecode. */
+  if (opr == OPR_CONCAT) {
+    subop = BC_CAT;
+  } else if (opr >= OPR_ADD && opr <= OPR_MOD) {
+    subop = (BCOp)(BC_ADDVV + (int)(opr - OPR_ADD));
+  } else if (opr == OPR_IDIV) {
+    subop = BC_IDIV;
+  } else if (opr >= OPR_BAND && opr <= OPR_BSAR) {
+    subop = (BCOp)(BC_BAND + (int)(opr - OPR_BAND));
+  } else {
+    lj_assertX(0, "bad compound op %d", opr);
+    subop = BC_ADDVV;
+  }
+  fs->flags |= PROTO_NOJIT;
+  bcemit_ABC(fs, BC_COMPOUND, ra, rb, subop);
+  if (v.k == VNONRELOC && v.u.s.info >= fs->nactvar)
+    fs->freereg--;
+  expr_init(e, VNONRELOC, ra);
   bcemit_store(fs, &estore, e);
   /* Don't bother to free VINDEXED info+aux. Done by parse_chunk(). */
   return 1;
