@@ -182,6 +182,24 @@ GCfunc *lj_func_newL_gc(lua_State *L, GCproto *pt, GCfuncL *parent)
   return fn;
 }
 
+#if LJ_HASJIT
+/* Create a closure from a trace. Only prototypes without local upvalues are
+** allowed here, so all upvalues can be inherited directly from the parent.
+*/
+GCfunc *lj_func_newL_trace(lua_State *L, GCproto *pt, GCfunc *parent)
+{
+  GCfunc *fn = func_newL(L, pt, tabref(parent->l.env));
+  MSize i, nuv = pt->sizeuv;
+  for (i = 0; i < nuv; i++) {
+    uint32_t v = proto_uv(pt)[i];
+    lj_assertL(!(v & PROTO_UV_LOCAL), "local upvalue in trace closure");
+    setgcref(fn->l.uvptr[i], gcref(parent->l.uvptr[v]));
+  }
+  fn->l.nupvalues = (uint8_t)nuv;
+  return fn;
+}
+#endif
+
 void LJ_FASTCALL lj_func_free(global_State *g, GCfunc *fn)
 {
   MSize size = isluafunc(fn) ? sizeLfunc((MSize)fn->l.nupvalues) :

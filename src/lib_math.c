@@ -75,7 +75,7 @@ LJLIB_ASM(math_atan2)		LJLIB_REC(.)
   return FFH_RETRY;
 }
 LJLIB_ASM_(math_pow)		LJLIB_REC(.)
-LJLIB_ASM_(math_fmod)
+LJLIB_ASM_(math_fmod)		LJLIB_REC(.)
 
 LJLIB_ASM(math_ldexp)		LJLIB_REC(.)
 {

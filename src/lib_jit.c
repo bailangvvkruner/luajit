@@ -27,6 +27,7 @@
 #include "lj_ircall.h"
 #include "lj_iropt.h"
 #include "lj_target.h"
+#include "lj_ff.h"
 #endif
 #include "lj_trace.h"
 #include "lj_dispatch.h"
@@ -158,6 +159,95 @@ LJLIB_PUSH(top-2) LJLIB_SET(version)
 /* -- jit.util.* functions ------------------------------------------------ */
 
 #define LJLIB_MODULE_jit_util
+
+/* Optional JIT fallback/abort statistics (jit.util.stats()). */
+LJLIB_CF(jit_util_stats)
+{
+#if LJ_HASJIT
+  static const char *const errname[] = {
+#define TREDEF(name, msg)	#name,
+#include "lj_traceerr.h"
+  };
+  static const char *const bcname[] = {
+#define BCENUM(name, ma, mb, mc, mt)	#name,
+BCDEF(BCENUM)
+#undef BCENUM
+  };
+  static const char *const ffname[] = {
+    "lua", "c",
+#define FFDEF(name)	#name,
+#include "lj_ffdef.h"
+  };
+  static const char *const linkname[] = {
+    "none", "root", "loop", "tail-recursion", "up-recursion", "down-recursion",
+    "interpreter", "return", "stitch"
+  };
+  JitStats *st = lj_jit_stats();
+  jit_State *J = L2J(L);
+  uint32_t i;
+  lua_createtable(L, 0, 12);
+  lua_pushboolean(L, (J->flags & JIT_F_ON) != 0);
+  lua_setfield(L, -2, "on");
+  lua_pushnumber(L, (lua_Number)st->started);
+  lua_setfield(L, -2, "started");
+  lua_pushnumber(L, (lua_Number)st->compiled);
+  lua_setfield(L, -2, "compiled");
+  lua_pushnumber(L, (lua_Number)st->aborted);
+  lua_setfield(L, -2, "aborted");
+  lua_pushnumber(L, (lua_Number)st->mcode_retry);
+  lua_setfield(L, -2, "mcode_retry");
+  lua_pushnumber(L, (lua_Number)st->blacklisted);
+  lua_setfield(L, -2, "blacklisted");
+  lua_pushnumber(L, (lua_Number)st->penalties);
+  lua_setfield(L, -2, "penalties");
+  lua_createtable(L, 0, 8);
+  for (i = 0; i < JIT_STAT_ERR_MAX; i++)
+    if (st->abort_reason[i]) {
+      lua_pushnumber(L, (lua_Number)st->abort_reason[i]);
+      lua_setfield(L, -2, i < sizeof(errname)/sizeof(errname[0]) ?
+			   errname[i] : "?");
+    }
+  lua_setfield(L, -2, "abort");
+  lua_createtable(L, 0, 8);
+  for (i = 0; i < JIT_STAT_BC_MAX; i++)
+    if (st->nyi_bc[i]) {
+      lua_pushnumber(L, (lua_Number)st->nyi_bc[i]);
+      lua_setfield(L, -2, i < sizeof(bcname)/sizeof(bcname[0]) ?
+			   bcname[i] : "?");
+    }
+  lua_setfield(L, -2, "nyi_bytecode");
+  lua_createtable(L, 0, 8);
+  for (i = 0; i < JIT_STAT_FF_MAX; i++)
+    if (st->nyi_ff[i]) {
+      lua_pushnumber(L, (lua_Number)st->nyi_ff[i]);
+      lua_setfield(L, -2, i < sizeof(ffname)/sizeof(ffname[0]) ?
+			   ffname[i] : "?");
+    }
+  lua_setfield(L, -2, "fallback_ff");
+  lua_createtable(L, 0, 8);
+  for (i = 0; i < LJ_TRLINK__MAX; i++)
+    if (st->links[i]) {
+      lua_pushnumber(L, (lua_Number)st->links[i]);
+      lua_setfield(L, -2, linkname[i]);
+    }
+  lua_setfield(L, -2, "links");
+  return 1;
+#else
+  lua_createtable(L, 0, 1);
+  lua_pushboolean(L, 0);
+  lua_setfield(L, -2, "on");
+  return 1;
+#endif
+}
+
+LJLIB_CF(jit_util_statsreset)
+{
+#if LJ_HASJIT
+  lj_jit_stats_reset();
+#endif
+  return 0;
+}
+
 
 /* -- Reflection API for Lua functions ------------------------------------ */
 

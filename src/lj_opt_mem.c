@@ -72,18 +72,29 @@ static AliasRet aa_table(jit_State *J, IRRef ta, IRRef tb)
   return aa_escape(J, taba, tabb);
 }
 
-/* Check whether there's no aliasing table.clear. */
-static int fwd_aa_tab_clear(jit_State *J, IRRef lim, IRRef ta)
+/* Check whether there's a conflicting table.clear/tab.insert call. */
+static IRRef fwd_aa_tab_write(jit_State *J, IRRef lim, IRRef ta)
 {
   IRRef ref = J->chain[IR_CALLS];
   while (ref > lim) {
     IRIns *calls = IR(ref);
-    if (calls->op2 == IRCALL_lj_tab_clear &&
-	(ta == calls->op1 || aa_table(J, ta, calls->op1) != ALIAS_NO))
-      return 0;  /* Conflict. */
+    if (calls->op2 == IRCALL_lj_tab_clear ||
+	calls->op2 == IRCALL_lj_tab_insert) {
+      IRRef arg = calls->op1;
+      while (IR(arg)->o == IR_CARG)  /* First arg is the table. */
+	arg = IR(arg)->op1;
+      if (ta == arg || aa_table(J, ta, arg) != ALIAS_NO)
+	return ref;  /* Conflict. */
+    }
     ref = calls->prev;
   }
-  return 1;  /* No conflict. Can safely FOLD/CSE. */
+  return 0;  /* No conflict. Can safely FOLD/CSE. */
+}
+
+/* Check whether there's no aliasing table.clear/tab.insert. */
+static int fwd_aa_tab_clear(jit_State *J, IRRef lim, IRRef ta)
+{
+  return fwd_aa_tab_write(J, lim, ta) == 0;
 }
 
 /* Check whether there's no aliasing NEWREF/table.clear for the left operand. */
@@ -165,9 +176,16 @@ static TRef fwd_ahload(jit_State *J, IRRef xref)
   IRRef lim = xref;  /* Search limit. */
   IRRef ref;
 
+  /* Conflicting table.clear/insert calls block older stores/loads. */
+  {
+    IRIns *ir0 = (xr->o == IR_HREFK || xr->o == IR_AREF) ? IR(xr->op1) : xr;
+    IRRef cref = fwd_aa_tab_write(J, xref, ir0->op1);
+    if (cref) lim = cref;
+  }
+
   /* Search for conflicting stores. */
   ref = J->chain[fins->o+IRDELTA_L2S];
-  while (ref > xref) {
+  while (ref > lim) {
     IRIns *store = IR(ref);
     switch (aa_ahref(J, xr, IR(store->op1))) {
     case ALIAS_NO:   break;  /* Continue searching. */
@@ -325,6 +343,9 @@ int LJ_FASTCALL lj_opt_fwd_href_nokey(jit_State *J)
 {
   IRRef lim = fins->op1;  /* Search limit. */
   IRRef ref;
+
+  if (fwd_aa_tab_write(J, lim, lim))
+    return 0;  /* Table.clear/insert may have added the key. */
 
   /* The key for an ASTORE may end up in the hash part after a NEWREF. */
   if (irt_isnum(fright->t) && J->chain[IR_NEWREF] > lim) {
@@ -517,6 +538,16 @@ TRef LJ_FASTCALL lj_opt_fwd_uload(jit_State *J)
   IRRef lim = REF_BASE;  /* Search limit. */
   IRIns *xr = IR(uref);
   IRRef ref;
+
+  /* Closing upvalues may invalidate open upvalue pointers. */
+  ref = J->chain[IR_CALLS];
+  while (ref > uref) {
+    if (IR(ref)->op2 == IRCALL_lj_func_closeuv) {
+      lim = ref;
+      break;
+    }
+    ref = IR(ref)->prev;
+  }
 
   /* Search for conflicting stores. */
   ref = J->chain[IR_USTORE];

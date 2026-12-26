@@ -161,6 +161,7 @@ static void recff_stitch(jit_State *J)
 /* Fallback handler for fast functions that are not recorded (yet). */
 static void LJ_FASTCALL recff_nyi(jit_State *J, RecordFFData *rd)
 {
+  lj_jit_stats()->nyi_ff[J->fn->c.ffid]++;
   if (J->cur.nins < (IRRef)J->param[JIT_P_minstitch] + REF_BASE) {
     lj_trace_err_info(J, LJ_TRERR_TRACEUV);
   } else {
@@ -711,6 +712,14 @@ static void LJ_FASTCALL recff_math_pow(jit_State *J, RecordFFData *rd)
   UNUSED(rd);
 }
 
+static void LJ_FASTCALL recff_math_fmod(jit_State *J, RecordFFData *rd)
+{
+  TRef tr1 = lj_ir_tonum(J, J->base[0]);
+  TRef tr2 = lj_ir_tonum(J, J->base[1]);
+  J->base[0] = lj_ir_call(J, IRCALL_fmod, tr1, tr2);
+  UNUSED(rd);
+}
+
 static void LJ_FASTCALL recff_math_minmax(jit_State *J, RecordFFData *rd)
 {
   TRef tr = lj_ir_tonumber(J, J->base[0]);
@@ -1124,9 +1133,28 @@ static void recff_format(jit_State *J, RecordFFData *rd, TRef hdr, int sbufx)
       break;
     case STRFMT_STR:
       if (!tref_isstr(tra)) {
-	recff_nyiu(J, rd);  /* NYI: __tostring and non-string types for %s. */
-	/* NYI: also buffers. */
-	return;
+	if (tref_isnumber(tra) || tref_ispri(tra)) {
+	  /* Numbers/primitives: convert without invoking __tostring.
+	  ** Guard the metamethod lookup so a later change exits the trace.
+	  */
+	  RecordIndex mix;
+	  mix.tab = tra;
+	  copyTV(J->L, &mix.tabv, &rd->argv[arg]);
+	  mix.idxchain = 0;
+	  if (lj_record_mm_lookup(J, &mix, MM_tostring)) {
+	    recff_nyiu(J, rd);  /* NYI: __tostring for %s. */
+	    return;
+	  }
+	  if (tref_isnumber(tra)) {
+	    tra = lj_ir_tostr(J, tra);
+	  } else {
+	    tra = lj_ir_kstr(J, lj_strfmt_obj(J->L, &rd->argv[arg]));
+	  }
+	} else {
+	  recff_nyiu(J, rd);  /* NYI: non-string types for %s. */
+	  /* NYI: also buffers. */
+	  return;
+	}
       }
       if (sf == STRFMT_STR)  /* Shortcut for plain %s. */
 	tr = emitir(IRTG(IR_BUFPUT, IRT_PGC), tr, tra);
@@ -1502,9 +1530,10 @@ static void LJ_FASTCALL recff_table_insert(jit_State *J, RecordFFData *rd)
       setintV(&ix.keyv, lj_tab_len(t) + 1);
       ix.idxchain = 0;
       lj_record_idx(J, &ix);  /* Set new value. */
-    } else {  /* Complex case: insert in the middle. */
-      recff_nyiu(J, rd);
-      return;
+    } else if (J->base[2]) {  /* Insert in the middle: t[pos] = v. */
+      TRef trpos = lj_opt_narrow_toint(J, J->base[1]);
+      TRef trval = recff_tmpref(J, J->base[2], IRTMPREF_IN1);
+      lj_ir_call(J, IRCALL_lj_tab_insert, ix.tab, trpos, trval);
     }
   }  /* else: Interpreter will throw. */
 }

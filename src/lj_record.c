@@ -2754,14 +2754,39 @@ void lj_record_ins(jit_State *J)
     lj_ffrecord_func(J);
     break;
 
+  case BC_FNEW: {
+    GCproto *pt = gco2pt(proto_kgc(J->pt, ~(ptrdiff_t)rc));
+    MSize i;
+    for (i = 0; i < pt->sizeuv; i++) {
+      if (proto_uv(pt)[i] & PROTO_UV_LOCAL)
+	goto nyi_fnew;  /* Local upvalues need open upvalue handling. */
+    }
+    /* All upvalues (if any) are inherited from the parent closure. */
+    rc = lj_ir_call(J, IRCALL_lj_func_newL_trace,
+		    lj_ir_kgc(J, obj2gco(pt), IRT_PROTO), getcurrf(J));
+    break;
+  nyi_fnew:
+    setintV(&J->errinfo, (int32_t)op);
+    lj_trace_err_info(J, LJ_TRERR_NYIBC);
+    break;
+  }
+
+  case BC_UCLO: {
+    /* Close open upvalues of the current frame. The recorded IR call
+    ** performs the same runtime action as the interpreter bytecode.
+    */
+    int32_t ofs = 8 * ((int32_t)J->baseslot + (int32_t)ra - 1 - LJ_FR2);
+    TRef level = emitir(IRT(IR_ADD, IRT_PGC), REF_BASE,
+			lj_ir_kintpgc(J, ofs));
+    lj_ir_call(J, IRCALL_lj_func_closeuv, level);
+    break;
+  }
+
   default:
     if (op >= BC__MAX) {
       lj_ffrecord_func(J);
       break;
     }
-    /* fallthrough */
-  case BC_UCLO:
-  case BC_FNEW:
     setintV(&J->errinfo, (int32_t)op);
     lj_trace_err_info(J, LJ_TRERR_NYIBC);
     break;
