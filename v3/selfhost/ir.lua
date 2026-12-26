@@ -33,6 +33,7 @@ local OPCODE_NAMES = {
   "GETTABLE", "SETTABLE", "NEWTABLE", "SETLISTM",
   "CALL0", "CALL1", "CALLM", "CLOSURE",
   "JMP", "BR", "RETURN",
+  "IDIV", "BAND", "BOR", "BXOR", "SHL", "SHR", "SAR", "BNOT", "VARGT",
 }
 
 local function is_int(v)
@@ -425,10 +426,13 @@ local function verify_one(proto, O, depth, budget, seen)
       local op = ins[1]
       if op == O.ADD or op == O.SUB or op == O.MUL or op == O.DIV or
          op == O.MOD or op == O.POW or op == O.CONCAT or
+         op == O.IDIV or op == O.BAND or op == O.BOR or op == O.BXOR or
+         op == O.SHL or op == O.SHR or op == O.SAR or
          op == O.EQ or op == O.NE or op == O.LT or op == O.LE or
          op == O.GT or op == O.GE then
         check_use(ins[3], bi, ii); check_use(ins[4], bi, ii)
-      elseif op == O.UNM or op == O.NOT or op == O.LEN then
+        if ins[5] ~= nil and ins[5] ~= true then fail("bad compound flag") end
+      elseif op == O.UNM or op == O.NOT or op == O.LEN or op == O.BNOT then
         check_use(ins[3], bi, ii)
       elseif op == O.TONUM then
         check_use(ins[3], bi, ii)
@@ -440,7 +444,7 @@ local function verify_one(proto, O, depth, budget, seen)
       elseif op == O.TUPLEGET then
         check_use(ins[3], bi, ii)
         if not is_int(ins[4]) or ins[4] < 0 then fail("bad TUPLEGET index") end
-      elseif op == O.VARARG1 or op == O.VARARGM then
+      elseif op == O.VARARG1 or op == O.VARARGM or op == O.VARGT then
         -- only dst
       elseif op == O.CELLNEW then
         check_use(ins[3], bi, ii)
@@ -607,10 +611,13 @@ local function dump_one(proto, O, names, indent, out, depth)
       local s
       if op == O.ADD or op == O.SUB or op == O.MUL or op == O.DIV or
          op == O.MOD or op == O.POW or op == O.CONCAT or
+         op == O.IDIV or op == O.BAND or op == O.BOR or op == O.BXOR or
+         op == O.SHL or op == O.SHR or op == O.SAR or
          op == O.EQ or op == O.NE or op == O.LT or op == O.LE or
          op == O.GT or op == O.GE then
         s = v(ins[2]) .. " = " .. n(op) .. " " .. v(ins[3]) .. ", " .. v(ins[4])
-      elseif op == O.UNM or op == O.NOT or op == O.LEN then
+        if ins[5] then s = s .. " [compound]" end
+      elseif op == O.UNM or op == O.NOT or op == O.LEN or op == O.BNOT then
         s = v(ins[2]) .. " = " .. n(op) .. " " .. v(ins[3])
       elseif op == O.TONUM then
         s = v(ins[2]) .. " = TONUM(" .. tostring(ins[4]) .. ") " .. v(ins[3])
@@ -622,6 +629,8 @@ local function dump_one(proto, O, names, indent, out, depth)
         s = v(ins[2]) .. " = VARARG1"
       elseif op == O.VARARGM then
         s = v(ins[2]) .. " = VARARGM"
+      elseif op == O.VARGT then
+        s = v(ins[2]) .. " = VARGT"
       elseif op == O.CELLNEW then
         s = v(ins[2]) .. " = CELLNEW " .. v(ins[3])
       elseif op == O.CELLGET then

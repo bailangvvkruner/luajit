@@ -31,6 +31,8 @@ local unpack = unpack
 local setmetatable = setmetatable
 local rawget = rawget
 local rawset = rawset
+local math_floor = math.floor
+local math_frexp = math.frexp
 
 local M = {}
 
@@ -65,6 +67,16 @@ end
 local function call_mm(self, h, a, b)
   local res = self:call(h, { n = 2, [1] = a, [2] = b })
   return res[1]
+end
+
+local function call_mm3(self, h, a, b, c)
+  local res = self:call(h, { n = 3, [1] = a, [2] = b, [3] = c })
+  return res[1]
+end
+
+local function call_mm_op(self, h, a, b, compound)
+  if compound then return call_mm3(self, h, a, b, true) end
+  return call_mm(self, h, a, b)
 end
 
 local function getmeta_field(self, v, name)
@@ -217,8 +229,9 @@ local function fn_mul(a, b) return a * b end
 local function fn_div(a, b) return a / b end
 local function fn_mod(a, b) return a % b end
 local function fn_pow(a, b) return a ^ b end
+local function fn_idiv(a, b) return math_floor(a / b) end
 
-local function arith_value(self, a, b, mm, fn)
+local function arith_value(self, a, b, mm, fn, compound)
   local na = to_number(a)
   local nb = to_number(b)
   if na ~= nil and nb ~= nil then
@@ -226,13 +239,130 @@ local function arith_value(self, a, b, mm, fn)
   end
   local h = getmeta_field(self, a, mm)
   if h == nil then h = getmeta_field(self, b, mm) end
-  if h ~= nil then return call_mm(self, h, a, b) end
+  if h ~= nil then return call_mm_op(self, h, a, b, compound) end
   local bad = type(a)
   if na ~= nil then bad = type(b) end
   rt_error(self, "attempt to perform arithmetic on a " .. bad .. " value")
 end
 
-local function concat_value(self, a, b)
+-- Lua BitOp / LuaJIT v3 numeric conversions (2^52+2^51 magic rounding).
+local U32 = 4294967296
+local I32 = 2147483648
+local TOBIT_MAGIC = 6755399441055744
+local HUGE = math.huge
+
+local function tobit(x)
+  if x ~= x or x == HUGE or x == -HUGE then return 0 end
+  local y = x + TOBIT_MAGIC
+  if y ~= y or y == HUGE or y == -HUGE then return 0 end
+  if y == 0 then return 0 end
+  local m = math_frexp(y)
+  if m < 0 then m = -m end
+  -- Low 32 raw mantissa bits, matching lj_vm_tobit()/movd low half.
+  local mant = math_floor(m * 9007199254740992)
+  local lo = mant % U32
+  if lo < 0 then lo = lo + U32 end
+  if lo >= I32 then return lo - U32 end
+  return lo
+end
+
+local NIB_AND, NIB_OR, NIB_XOR = {}, {}, {}
+for a = 0, 15 do
+  local ra, ro, rx = {}, {}, {}
+  for b = 0, 15 do
+    local xa, xb = a, b
+    local va, vo, vx, bit = 0, 0, 0, 1
+    for k = 1, 4 do
+      local ba = xa % 2; xa = math_floor(xa / 2)
+      local bb = xb % 2; xb = math_floor(xb / 2)
+      if ba == 1 and bb == 1 then va = va + bit end
+      if ba == 1 or bb == 1 then vo = vo + bit end
+      if ba ~= bb then vx = vx + bit end
+      bit = bit * 2
+    end
+    ra[b] = va; ro[b] = vo; rx[b] = vx
+  end
+  NIB_AND[a] = ra; NIB_OR[a] = ro; NIB_XOR[a] = rx
+end
+
+local function to_unsigned(x)
+  local n = tobit(x)
+  if n < 0 then return n + U32 end
+  return n
+end
+
+local function to_signed(u)
+  if u >= I32 then return u - U32 end
+  return u
+end
+
+local function bitwise(a, b, tbl)
+  local ua = to_unsigned(a)
+  local ub = to_unsigned(b)
+  local res, mul = 0, 1
+  for i = 1, 8 do
+    local xa = ua % 16
+    local xb = ub % 16
+    res = res + tbl[xa][xb] * mul
+    ua = math_floor(ua / 16)
+    ub = math_floor(ub / 16)
+    mul = mul * 16
+  end
+  return to_signed(res)
+end
+
+local function bit_shl(a, b)
+  local u = to_unsigned(a)
+  local sh = to_unsigned(b) % 32
+  for i = 1, sh do
+    u = u * 2
+    if u >= U32 then u = u - U32 end
+  end
+  return to_signed(u)
+end
+
+local function bit_shr(a, b)
+  local u = to_unsigned(a)
+  local sh = to_unsigned(b) % 32
+  for i = 1, sh do u = math_floor(u / 2) end
+  return to_signed(u)
+end
+
+local function bit_sar(a, b)
+  local u = tobit(a)
+  local sh = to_unsigned(b) % 32
+  for i = 1, sh do u = math_floor(u / 2) end
+  return u
+end
+
+local function fn_band(a, b) return bitwise(a, b, NIB_AND) end
+local function fn_bor(a, b) return bitwise(a, b, NIB_OR) end
+local function fn_bxor(a, b) return bitwise(a, b, NIB_XOR) end
+local function fn_shl(a, b) return bit_shl(a, b) end
+local function fn_shr(a, b) return bit_shr(a, b) end
+local function fn_sar(a, b) return bit_sar(a, b) end
+local function fn_bnot(a) return -1 - tobit(a) end
+
+local function bitop_value(self, a, b, mm, fn, compound)
+  if type(a) == "number" and type(b) == "number" then
+    return fn(a, b)
+  end
+  local h = getmeta_field(self, a, mm)
+  if h == nil then h = getmeta_field(self, b, mm) end
+  if h ~= nil then return call_mm_op(self, h, a, b, compound) end
+  local bad = type(a)
+  if type(a) == "number" then bad = type(b) end
+  rt_error(self, "attempt to perform arithmetic on a " .. bad .. " value")
+end
+
+local function bnot_value(self, a)
+  if type(a) == "number" then return fn_bnot(a) end
+  local h = getmeta_field(self, a, "__bnot")
+  if h ~= nil then return call_mm(self, h, a, a) end
+  rt_error(self, "attempt to perform arithmetic on a " .. type(a) .. " value")
+end
+
+local function concat_value(self, a, b, compound)
   local ta, tb = type(a), type(b)
   if (ta == "string" or ta == "number") and (tb == "string" or tb == "number") then
     local sa
@@ -243,7 +373,7 @@ local function concat_value(self, a, b)
   end
   local h = getmeta_field(self, a, "__concat")
   if h == nil then h = getmeta_field(self, b, "__concat") end
-  if h ~= nil then return call_mm(self, h, a, b) end
+  if h ~= nil then return call_mm_op(self, h, a, b, compound) end
   local bad = ta
   if ta == "string" or ta == "number" then bad = tb end
   rt_error(self, "attempt to concatenate a " .. bad .. " value")
@@ -441,7 +571,7 @@ while true do
       if type(a) == "number" and type(bb) == "number" then
         vals[ins[2]] = a + bb
       else
-        vals[ins[2]] = arith_value(self, a, bb, "__add", fn_add)
+        vals[ins[2]] = arith_value(self, a, bb, "__add", fn_add, ins[5])
       end
     elseif op == O.SUB then
       local a = vals[ins[3]]
@@ -449,7 +579,7 @@ while true do
       if type(a) == "number" and type(bb) == "number" then
         vals[ins[2]] = a - bb
       else
-        vals[ins[2]] = arith_value(self, a, bb, "__sub", fn_sub)
+        vals[ins[2]] = arith_value(self, a, bb, "__sub", fn_sub, ins[5])
       end
     elseif op == O.MUL then
       local a = vals[ins[3]]
@@ -457,7 +587,7 @@ while true do
       if type(a) == "number" and type(bb) == "number" then
         vals[ins[2]] = a * bb
       else
-        vals[ins[2]] = arith_value(self, a, bb, "__mul", fn_mul)
+        vals[ins[2]] = arith_value(self, a, bb, "__mul", fn_mul, ins[5])
       end
     elseif op == O.DIV then
       local a = vals[ins[3]]
@@ -465,15 +595,19 @@ while true do
       if type(a) == "number" and type(bb) == "number" then
         vals[ins[2]] = a / bb
       else
-        vals[ins[2]] = arith_value(self, a, bb, "__div", fn_div)
+        vals[ins[2]] = arith_value(self, a, bb, "__div", fn_div, ins[5])
       end
+    elseif op == O.IDIV then
+      local a = vals[ins[3]]
+      local bb = vals[ins[4]]
+      vals[ins[2]] = arith_value(self, a, bb, "__idiv", fn_idiv, ins[5])
     elseif op == O.MOD then
       local a = vals[ins[3]]
       local bb = vals[ins[4]]
       if type(a) == "number" and type(bb) == "number" then
         vals[ins[2]] = a % bb
       else
-        vals[ins[2]] = arith_value(self, a, bb, "__mod", fn_mod)
+        vals[ins[2]] = arith_value(self, a, bb, "__mod", fn_mod, ins[5])
       end
     elseif op == O.POW then
       local a = vals[ins[3]]
@@ -481,8 +615,22 @@ while true do
       if type(a) == "number" and type(bb) == "number" then
         vals[ins[2]] = a ^ bb
       else
-        vals[ins[2]] = arith_value(self, a, bb, "__pow", fn_pow)
+        vals[ins[2]] = arith_value(self, a, bb, "__pow", fn_pow, ins[5])
       end
+    elseif op == O.BAND then
+      vals[ins[2]] = bitop_value(self, vals[ins[3]], vals[ins[4]], "__band", fn_band, ins[5])
+    elseif op == O.BOR then
+      vals[ins[2]] = bitop_value(self, vals[ins[3]], vals[ins[4]], "__bor", fn_bor, ins[5])
+    elseif op == O.BXOR then
+      vals[ins[2]] = bitop_value(self, vals[ins[3]], vals[ins[4]], "__bxor", fn_bxor, ins[5])
+    elseif op == O.SHL then
+      vals[ins[2]] = bitop_value(self, vals[ins[3]], vals[ins[4]], "__shl", fn_shl, ins[5])
+    elseif op == O.SHR then
+      vals[ins[2]] = bitop_value(self, vals[ins[3]], vals[ins[4]], "__shr", fn_shr, ins[5])
+    elseif op == O.SAR then
+      vals[ins[2]] = bitop_value(self, vals[ins[3]], vals[ins[4]], "__sar", fn_sar, ins[5])
+    elseif op == O.BNOT then
+      vals[ins[2]] = bnot_value(self, vals[ins[3]])
     elseif op == O.CONCAT then
       local a = vals[ins[3]]
       local bb = vals[ins[4]]
@@ -492,7 +640,7 @@ while true do
         if tb == "number" then bb = tostring(bb) end
         vals[ins[2]] = a .. bb
       else
-        vals[ins[2]] = concat_value(self, a, bb)
+        vals[ins[2]] = concat_value(self, a, bb, ins[5])
       end
     elseif op == O.EQ then
       vals[ins[2]] = eq_value(self, vals[ins[3]], vals[ins[4]])
@@ -566,6 +714,14 @@ while true do
     elseif op == O.VARARGM then
       local va = frame.varargs
       if va ~= nil then vals[ins[2]] = va else vals[ins[2]] = EMPTY_TUPLE end
+    elseif op == O.VARGT then
+      local va = frame.varargs
+      local n = 0
+      if va ~= nil then n = va.n or 0 end
+      local t = {}
+      for i = 1, n do t[i] = va[i] end
+      t.n = n
+      vals[ins[2]] = t
     elseif op == O.CELLNEW then
       vals[ins[2]] = { v = vals[ins[3]] }
     elseif op == O.CELLGET then
