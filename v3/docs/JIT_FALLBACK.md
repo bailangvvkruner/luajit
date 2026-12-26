@@ -226,10 +226,19 @@ non-base-10 `tonumber`, `math.frexp`, pattern string functions,
 * `UCLO` close-upvalue paths with new local captures (reached only through
   the local-upvalue `FNEW` fallback); existing `lj_func_closeuv` call is
   recorded for safe inherited-scope paths.
-* Non-base-10 `tonumber` (including base 2/16), `math.frexp`/other multiple
-  result math helpers, pattern `string.find/match/gsub/gmatch`, `table.sort`,
-  `table.remove`, coroutine `wrap_aux/yield` stitching, and unrecorded
-  `print` fallback.
+* Governed fallback edges for the now-recorded operations: non-base-10
+  `tonumber(s, base)` records string first arguments with base 2..36 guards
+  and non-constant base != 10 guards, but falls back to the interpreter for
+  non-string first arguments (including numeric coercions), invalid/out-of-range
+  bases (interpreter raises `base out of range`), and non-numeric base values;
+  `table.remove` records valid 1-arg/2-arg table operations, but falls back for
+  non-table arguments and invalid/out-of-range/NaN/fractional position types
+  (return/error semantics preserved).  `..=` records string/number and
+  `__concat` metamethod paths; unsupported errors still go through the
+  interpreter path.
+* Still intentionally governed: `math.frexp`/other multiple result math
+  helpers, pattern `string.find/match/gsub/gmatch`, `table.sort`, coroutine
+  `wrap_aux/yield` stitching, and unrecorded `print` fallback.
 * Deep call-unroll/loop-leaving/return-to-lower-frame root aborts
   (`CUNROLL`, `LLEAVE`, `LINNER`, `NYIRETL`) and register-pressure/mcode/
   snapshot limits remain governed by the normal penalty/blacklist logic.
@@ -274,10 +283,11 @@ practical next steps are:
 * `lj_func_newL_trace` requires all proto upvalues to be inherited; the
   recorder guards this before emitting the call and the helper asserts it.
   Local-upvalue FNEW remains the safe interpreter/stitch fallback.
-* `lj_tab_insert` is a side-effect `IR_CALLS`; `lj_opt_mem.c` must keep
-  treating it as a table write barrier (including walking `CARG` for the
-  table argument).  Future table-mutating C helpers recorded as `IR_CALLS`
-  must get the same treatment or use first-class IR stores.
+* `lj_tab_insert`, `lj_tab_remove` and `lj_tab_remove_last` are side-effect
+  `IR_CALLS`; `lj_opt_mem.c` treats all of them as table write barriers
+  (including walking `CARG` for the table argument).  Future table-mutating C
+  helpers recorded as `IR_CALLS` must get the same treatment or use
+  first-class IR stores.
 * `BC_UCLO` level arithmetic depends on the FR2/base-slot layout; revisit
   if frame layout changes in the XI-SSA VM.  `lj_opt_fwd_uload` also treats
   `lj_func_closeuv` as a clobber barrier.
@@ -295,9 +305,13 @@ practical next steps are:
   metamethod calls are recorded with the compound third argument `true`
   (`rec_mm_arith3`). Tests: `v3/tests/jit_syntax_record.lua`.
 * Governed new-syntax fallbacks retained:
-  * `BC_COMPOUND` with `BC_CAT` (`..=`) keeps `PROTO_NOJIT` in the parser and
-    on bytecode load; this avoids repeated trace abort/GC interaction found in
-    the interpreter concat path. Normal `..` is unchanged.
+  * `BC_COMPOUND` with `BC_CAT` (`..=`) was previously forced `PROTO_NOJIT` in
+    the parser and on bytecode load; it is now recorded in `lj_record.c` via
+    `TOSTR`/`BUFHDR`/`BUFPUT`/`BUFSTR` for string/number operands and
+    `rec_mm_arith3(..., MM_concat)` for metamethod/non-string operands (third
+    argument `true` preserved). `lj_parse.c` and `lj_bcread.c` no longer set
+    `PROTO_NOJIT` for this subop; loader validation of `BCDUMP_F_EXT` and valid
+    `BC_COMPOUND` subops remains, and ordinary `..` is unchanged.
   * `BC_VARGT` (`...name` named vararg) keeps `PROTO_NOJIT` because it builds a
     fresh table with frame-dependent varargs at function entry; bytecode load
     restores `PROTO_NOJIT` from the `BCDUMP_F_EXT` scan. Its interpreter path
@@ -317,5 +331,32 @@ practical next steps are:
   extended opcodes without `BCDUMP_F_EXT`, invalid `BC_COMPOUND` subops,
   `BC_VARGT` on non-vararg protos, and unknown header flags.
 * `PROTO_NOJIT` is not serialized in phead flags (upstream boundary); explicit
-  `jit.off`/breakpoint state is local to the loaded function, while syntax
-  fallbacks (`BC_VARGT`/`..=` compound) are reconstructed by the loader.
+  `jit.off`/breakpoint state is local to the loaded function, while the
+  unsupported `BC_VARGT` syntax fallback is reconstructed by the loader.
+  `BC_COMPOUND` `BC_CAT`/`BC_IDIV`/arithmetic/bit subops remain JIT-able across
+  dump/load; unsupported subops still fail loader validation.
+
+## 8. JIT frontier recording additions (v3/enhance-jit-frontier)
+
+* `table.remove` is now a recorded C fast function (`LJLIB_CF(table_remove)`
+  with `recff_table_remove`), replacing the `LJLIB_LUA` bytecode body.
+  `lj_tab_remove`/`lj_tab_remove_last` perform raw array/hash shifting with
+  pre-created target slots for GC safety and return status/old value through
+  an out-pointer. The recorder guards table type, numeric/string position
+  coercion, tracked length/status and old-value type; it records both the
+  1-argument last-element and 2-argument indexed forms. Non-table, invalid/NaN
+  position and error paths abort/stitch to the interpreter; out-of-range and
+  sparse tables preserve return-count/no-op semantics. `lj_opt_mem.c` lists
+  the remove calls as alias/write barriers for `ALEN`/`ALOAD`/`HLOAD`
+  forwarding. Tests: `v3/tests/jit_table_remove.lua`.
+* Non-decimal `tonumber(s, base)` is recorded via
+  `lj_strscan_base`/`IRCALL_lj_strscan_base`; integer bases 2..36 are guarded
+  (including `base != 10` for non-constant bases), whitespace/sign/prefix/
+  invalid parsing matches the interpreter `strtoull` path, and non-string
+  first arguments or invalid base values use interpreter fallback. Tests:
+  `v3/tests/jit_tonumber_base.lua`.
+* `..=` recording and dump/load JIT-ability covered by
+  `v3/tests/jit_concat_compound.lua`; per-state fallback budget gate covered
+  by `v3/tests/jit_fallback_budget.lua` (valid hot loops must have zero
+  unexpected NYIBC/COMPOUND/table_remove/tonumber fallbacks; NaN/non-string
+  edge fallback counters are asserted separately).
