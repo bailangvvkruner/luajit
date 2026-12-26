@@ -3,7 +3,9 @@
 日期：2026-12-26  
 范围：`v3/selfhost/` 纯 Lua 5.1 兼容原型；未修改官方 C 源码。
 定位：**可运行垂直切片/教学级原型**，不是生产 VM，不声称是已发布的 LuaJIT 3.0。
-当前分支 `v3/enhance-selfbuild-fixedpoint` 在 `v3/enhance-selfhost-syntax` 基础上补齐：
+当前分支 `v3/enhance-selfhost-phi` 在 fixedpoint/syntax 基础上补充 P1-2 优化：
+确定性 trivial/dead PHI 清理与值 id 紧致重映射、VM 每前驱 PHI 参数计划缓存、
+帧常量共享（不拷贝 `proto.consts`）及 bench 值一致性/统计断言。此前已具备：
 确定性行号/元数据 dump、verifier 严格化、版本化二进制 IR codec v1、全模块
 C0/C1/C2 固定点、stage3 使用 guest C2 编译 lib/vm/guest 测试并构造 VM2、codec
 guest C2/VM0 smoke、负向固定点注入自检，以及文档纠偏。
@@ -53,6 +55,9 @@ trailing statement、命名 vararg const 赋值/重声明、循环外 break、`^
 - 控制流：`if/elseif/else` 分支汇合 `merge_env` 在值分歧处插入 PHI；`while/repeat/
   fornum/forin` 在头块对活跃变量建 PHI 并补回边；break/条件出口在 exit 汇合；
   所有分支终止的 merge 用不可达 `RETURN` 终结避免不可达前驱污染 PHI。
+- **PHI 清理**：finalize 后做确定性清理：所有非 self 入参相同的 trivial PHI 转发到
+  源值；无剩余使用的 PHI 删除；剩余值按升序紧致重映射到 `nconst+1..nvalues`，常量
+  仍占 `1..nconst`。IR schema/布局不变，verifier 仍检查全部定义/支配/PHI 前驱。
 - 表达式：`and/or` 用 CFG+PHI 返回操作数本身；表构造末项多返回用 `SETLISTM`；
   调用/返回末项 `multi` 展开；赋值/`for in` 用 `eval_explist_adjust`；括号截断单值。
 - **行号**：语句 `stmt.line` 在 `compile_stmt` 设置 `fs.line`，`emit/terminate`
@@ -134,11 +139,14 @@ smoke（bound host `ir0` verify）。
 
 ## 4. SSA 解释器（`vm.lua`）
 
-- 帧 `{closure, proto, vals, varargs, block, prevblock, pc, tmp, ret_frame, ret_mode,
-  ret_dst, line}`；`vals` 按 SSA id，帧入口拷入 `consts[1..nconst]`；显式帧栈
-  `max_frames=10000`，guest→guest 调用不递归宿主栈；超限报 `stack overflow`。
-- PHI 块入口并行复制：全部读入 `tmp` 再统一写回，交换依赖正确；`enter_block`
-  同时更新 stats。
+- 帧 `{closure, proto, vals, varargs, plans, block, prevblock, pc, tmp, ret_frame,
+  ret_mode, ret_dst, line}`；`vals` 按 SSA id，但常量 `1..nconst` 不拷入帧，通过每
+  proto 的共享 `__index = proto.consts` 元表从不可变常量表解析（verifier 保证 dst
+  均 `> nconst`）；显式帧栈 `max_frames=10000`，guest→guest 调用不递归宿主栈；
+  超限报 `stack overflow`。
+- PHI 块入口并行复制：全部读入 `tmp` 再统一写回，交换依赖正确；每 proto 惰性构建
+  并缓存 `block -> pred -> {src ids}` 与 dst 计划（存在 VM 弱键表中，不序列化/
+  不改 dump/固定点），`enter_block` 直接按前驱查表更新 stats，避免逐 PHI 扫 args。
 - 闭包身份用占位宿主函数 + 旁路 `closures`；guest 表普通表 + 旁路 `metatables`；
   nested VM 时弱表/GC 不独立（缺口）。
 - 元方法：`__index/__newindex`、算术/位运算/`IDIV`/`CONCAT`/一元、`__eq`
@@ -225,47 +233,51 @@ guest GC/builtins/TCO。全模块固定点范围是 IR 生成确定性（C0/C1/C
 
 本机 `/workspace/luajit3/integ/src/luajit`，所有运行串行并加 flock/timeout：
 
-- 测试文件 **17**：guest 差分 **14**（`01..13`、`16_v3_syntax.lua`）+ host-only
-  **3**（`14_verifier_bad_ir.lua` 60 checks、`15_compiler_negative.lua`、
-  `17_ir_codec.lua` 47 checks）。`run_tests.sh` host-only 分类不送入 guest 编译。
-- host 默认 JIT 与 `-joff` 跑 14 guest 测试输出逐字节一致（341 行）；host-only 各自
-  default==-joff。
-- stage0..3 × default/`-joff` 14 guest 输出与宿主一致；stage2/3 打印 per-module +
+- 测试文件 **18**：guest 差分 **15**（`01..13`、`16_v3_syntax.lua`、
+  `18_phi_semantics.lua`）+ host-only **3**（`14_verifier_bad_ir.lua` 60 checks、
+  `15_compiler_negative.lua`、`17_ir_codec.lua` 47 checks）。`run_tests.sh` host-only
+  分类不送入 guest 编译。
+- host 默认 JIT 与 `-joff` 跑 15 guest 测试输出逐字节一致（行数由输出统计）；
+  host-only 各自 default==-joff。
+- stage0..3 × default/`-joff` 15 guest 输出与宿主一致；stage2/3 打印 per-module +
   all-module fixedpoint ok（5 模块，dump bytes/hash 动态计算，不硬编码）；stage2/3
   selfcheck 报 C0==C1p==C2p；stage3 报 `nested VM2 built`、`C2-compiled
   lib.lua+vm.lua IR`、`guest C2/VM0 ir_codec smoke ok`、`compiler=C2+nestedVM`。
 - 负例：stage0/1/2/3 编译失败（非 vararg `...`、trailing、break 等）非零/无 stdout/
   诊断正确/无宿主 traceback/compiler 路径；bootstrap 参数负例；fixedpoint
   module+line mutation selftest（default/-joff）；standalone `--selfcheck --quiet`。
-- 一轮完整 `run_tests.sh` 实测总耗时 **245s**（含 stage3 codec smoke；stage0
-  0.356/0.137s，stage1 2.595/3.855s，stage2 26.024/41.708s，stage3 35.529/59.194s，
-  按 default/`-joff`，具体以每次 stderr elapsed 为准），全部通过；测试预算保持在
-  300s 内串行。
+- P1-2 后一轮完整 `run_tests.sh` 全部通过（含 stage3 codec smoke；stage0 约 0.14s，
+  stage1 3.06/5.01s，stage2 29.06/49.25s，stage3 38.77/63.64s，按 default/`-joff`，
+  具体以每次 stderr elapsed 为准）；全模块固定点仍为 C0==C1==C2（5 模块），
+  compiler C0==C1p==C2p。
 - 语料：`16_v3_syntax.lua` 覆盖 `//`/位运算/复合赋值/元方法第三参/命名 vararg/短
   lambda；`17_ir_codec.lua` 覆盖 5 模块生成 proto、edge constants、复杂 CFG/PHI/
   closures/多返回/vararg roundtrip+执行、截断/bitflip/oversize/bad tag/坏 opcode/
-  count bombs/version/schema/opcode map/hash 拒绝、重复 serialize；`14` 覆盖 verifier
-  行/字段/names/dump 行灵敏度/资源上限；`15` 覆盖 parser 负例/v3 语法错误/运行期行号；
-  `01..13` 覆盖语义/库/pattern 差分/压力。
+  count bombs/version/schema/opcode map/hash 拒绝、重复 serialize；`18_phi_semantics.lua`
+  覆盖 dead/trivial PHI、swap/parallel assignment、嵌套控制流、闭包捕获循环变量、
+  break/repeat、多返回/vararg/table 展开；`14` 覆盖 verifier 行/字段/names/dump 行
+  灵敏度/资源上限；`15` 覆盖 parser 负例/v3 语法错误/运行期行号；`01..13` 覆盖
+  语义/库/pattern 差分/压力。
 
-## 8. 基准与 SSA 开销（旧测量，未在本轮重新测）
+## 8. 基准与 SSA 开销（P1-2 实测）
 
-`bench.lua` 串行测 host JIT/`-joff` vs SSA JIT/`-joff`。此前一轮代表值（不同运行
-±5–15%；本轮固定点/codec 改动**未**重跑基准，仅作量级参考，性能 relmeasure 待办）：
+`bench.lua --stats` 串行测 host JIT/`-joff` vs SSA JIT/`-joff`，打印静态/动态 PHI、
+`phi_exec`、frames 等计数并断言四模式结果值一致。P1-2 后实测（本机串行 flock，
+不同运行有波动）：
 
-| 基准 | host_jit | host_off | ssa_jit | ssa_off | ssa_jit/host_jit | ssa_jit/host_off |
-|---|---:|---:|---:|---:|---:|---:|
-| fib(22) | 0.00046s | 0.00146s | 0.1468s | 0.2076s | ~310× | ~99× |
-| numloop 100k | 0.00051s | 0.00178s | 0.0585s | 0.2090s | ~116× | ~33× |
-| tableloop 20k | 0.00029s | 0.00075s | 0.0266s | 0.0826s | ~92× | ~36× |
+| 基准 | host_jit | host_off | ssa_jit | ssa_off | ssa_jit/host_jit | ssa_jit/host_off | ssa_off/host_off |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| fib(22) | 0.000443s | 0.001372s | 0.091955s | 0.227657s | 207.7× | 67.0× | 165.9× |
+| numloop 100k | 0.000505s | 0.001772s | 0.048879s | 0.228899s | 96.8× | 27.6× | 129.1× |
+| tableloop 20k | 0.000287s | 0.000741s | 0.017579s | 0.085173s | 61.2× | 23.7× | 115.0× |
 
-此前动态计数：`numloop(100k)` 500,013 instr / 300,004 blocks / 700,012 phi_exec /
-200,003 phi_blocks；每迭代 5 IR 指令 + 7 PHI 槽 + 3 块进入，PHI 约占“指令+PHI”
-微操作 58%（保守 all-active PHI 有冗余）。`tableloop` 180,618 instr / 80,005
-blocks / 280,018 phi_exec；`fib(22)` 257,919 instr / 143,285 blocks / 9 phi_exec /
-57,314 frames。结论：绝对倍率主要来自纯 Lua 单文件解释器/帧常量拷贝/块分发成本；
-SSA 内部额外开销主要是循环 PHI 并行复制与冗余 PHI。后续 pruned/live PHI、trivial
-PHI 消除、槽合并、常量共享、分派表/线程化解释器可降低，但本分支未实施/未重测。
+动态/静态计数（单工作单元）：`numloop(100k)` 500,013 instr / 300,004 blocks /
+300,003 phi_exec（基线 700,012，-57.1%）/ 6 static phis（基线 19）；`tableloop` 180,618
+instr / 80,005 blocks / 80,003 phi_exec（基线 280,018，-71.4%）/ 7 static phis
+（基线 32）；`fib(22)` 257,919 instr / 143,285 blocks / 2 phi_exec（基线 9）/ 57,314
+frames。SSA 时间相对 P1-2 前约：fib -36.8%/-10.4%，numloop -21.6%/-19.5%，
+tableloop -30.8%/-22.4%（ssa_jit/ssa_off），无 SSA 回退。绝对倍率主要来自纯 Lua
+单文件解释器/块分发；后续槽合并、分派表/线程化解释器、非 PHI DCE 仍可继续优化。
 
 ## 9. 限制、风险与后续
 
@@ -277,5 +289,6 @@ PHI 消除、槽合并、常量共享、分派表/线程化解释器可降低，
   IR loader/独立 guest bootstrap；codec guest smoke verify 仍绑定 host ir0。
 - codec v1 为固定 schema，拒绝不同 opcode 编号 map（不迁移重编号）；无压缩/流式/
   完整 fuzz/ASan 覆盖；OOM/恶意构造虽有分配前长度/数量/深度检查，仍非生产安全审计。
-- 未在本轮重跑基准/无性能回归阈值；测试总时长 ~4 分钟需保持串行/timeout/外部
-  flock；CI 中 selfhost 仍为原型门禁而非完整 #1092 交付。
+- P1-2 已实现 PHI 清理/计划缓存/帧常量共享/bench 值校验；仍无非 PHI 死代码
+  消除、块合并、槽合并、线程化解释器/JIT、性能 CI 阈值；测试与 benchmark 需保持
+  串行/timeout/外部 flock；CI 中 selfhost 仍为原型门禁而非完整 #1092 交付。

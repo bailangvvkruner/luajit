@@ -1998,28 +1998,20 @@ local function compile_program(ast, chunkname, O)
     close_scope(fs, mark)
   end
 
-  -- Finalize: remap provisional value ids (>0 -> nconst+v) and constant
-  -- operands (<0 -> -x) to a dense value id space with constants 1..nconst.
-  local function finalize_proto(proto, fs)
-    local nc = proto.nconst
-    local nv = fs.nextval - 1
-    proto.nvalues = nc + nv
-    local function rv(x)
-      if x == nil then return nil end
-      if x < 0 then return -x end
-      return nc + x
-    end
+  -- Walk every value operand slot in a finalized proto and replace it via
+  -- mapval. Constants (id <= proto.nconst) are included; mapval handles them.
+  local function map_proto_operands(proto, mapval)
     local params = proto.params
-    for i = 1, #params do params[i] = rv(params[i]) end
+    for i = 1, #params do params[i] = mapval(params[i]) end
     local blocks = proto.blocks
     for bi = 1, #blocks do
       local b = blocks[bi]
       local phis = b.phis
       for pi = 1, #phis do
         local phi = phis[pi]
-        phi.dst = rv(phi.dst)
+        phi.dst = mapval(phi.dst)
         local args = phi.args
-        for ai = 1, #args do args[ai].val = rv(args[ai].val) end
+        for ai = 1, #args do args[ai].val = mapval(args[ai].val) end
       end
       local instrs = b.instrs
       for ii = 1, #instrs do
@@ -2031,49 +2023,51 @@ local function compile_program(ast, chunkname, O)
            op == O.SHL or op == O.SHR or op == O.SAR or
            op == O.EQ or op == O.NE or op == O.LT or op == O.LE or
            op == O.GT or op == O.GE then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3]); ins[4] = rv(ins[4])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3]); ins[4] = mapval(ins[4])
         elseif op == O.UNM or op == O.NOT or op == O.LEN or op == O.BNOT then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
         elseif op == O.TONUM then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
         elseif op == O.FORCMP then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3]); ins[4] = rv(ins[4]); ins[5] = rv(ins[5])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
+          ins[4] = mapval(ins[4]); ins[5] = mapval(ins[5])
         elseif op == O.TUPLEGET then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
         elseif op == O.VARARG1 or op == O.VARARGM or op == O.VARGT then
-          ins[2] = rv(ins[2])
+          ins[2] = mapval(ins[2])
         elseif op == O.CELLNEW or op == O.CELLGET then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
         elseif op == O.CELLSET then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
         elseif op == O.GETGLOBAL or op == O.SETGLOBAL then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
         elseif op == O.GETUPVAL then
-          ins[2] = rv(ins[2])
+          ins[2] = mapval(ins[2])
         elseif op == O.SETUPVAL then
-          ins[3] = rv(ins[3])
+          ins[3] = mapval(ins[3])
         elseif op == O.GETTABLE or op == O.SETTABLE then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3]); ins[4] = rv(ins[4])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
+          ins[4] = mapval(ins[4])
         elseif op == O.NEWTABLE then
-          ins[2] = rv(ins[2])
+          ins[2] = mapval(ins[2])
         elseif op == O.SETLISTM then
-          ins[2] = rv(ins[2]); ins[4] = rv(ins[4])
+          ins[2] = mapval(ins[2]); ins[4] = mapval(ins[4])
         elseif op == O.CALL0 then
-          ins[2] = rv(ins[2])
+          ins[2] = mapval(ins[2])
           local args = ins[3]
-          for ai = 1, #args do args[ai] = rv(args[ai]) end
-          ins[4] = rv(ins[4])
+          for ai = 1, #args do args[ai] = mapval(args[ai]) end
+          ins[4] = mapval(ins[4])
         elseif op == O.CALL1 or op == O.CALLM then
-          ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
+          ins[2] = mapval(ins[2]); ins[3] = mapval(ins[3])
           local args = ins[4]
-          for ai = 1, #args do args[ai] = rv(args[ai]) end
-          ins[5] = rv(ins[5])
+          for ai = 1, #args do args[ai] = mapval(args[ai]) end
+          ins[5] = mapval(ins[5])
         elseif op == O.CLOSURE then
-          ins[2] = rv(ins[2])
+          ins[2] = mapval(ins[2])
           local srcs = ins[4]
           for si = 1, #srcs do
             local src = srcs[si]
-            if src.kind == 0 then src.val = rv(src.val) end
+            if src.kind == 0 then src.val = mapval(src.val) end
           end
         else
           error("finalize: unknown opcode " .. tostring(op))
@@ -2082,14 +2076,172 @@ local function compile_program(ast, chunkname, O)
       local term = b.term
       if term ~= nil then
         if term[1] == O.BR then
-          term.cond = rv(term.cond)
+          term.cond = mapval(term.cond)
         elseif term[1] == O.RETURN then
           local vals = term.vals
-          for vi = 1, #vals do vals[vi] = rv(vals[vi]) end
-          term.multi = rv(term.multi)
+          for vi = 1, #vals do vals[vi] = mapval(vals[vi]) end
+          term.multi = mapval(term.multi)
         end
       end
     end
+  end
+
+  -- Post-construction PHI cleanup: forward trivial PHIs (all non-self incoming
+  -- values equal), drop PHIs with no remaining users, and compact the value id
+  -- space so defined values stay dense in ascending id order. Constants remain
+  -- 1..nconst and the IR schema/layout is unchanged.
+  local function cleanup_proto(proto)
+    if proto.nvalues <= proto.nconst then return end
+    local blocks = proto.blocks
+    local phis = {}
+    local nphis = 0
+    for bi = 1, #blocks do
+      local bp = blocks[bi].phis
+      for pi = 1, #bp do
+        nphis = nphis + 1
+        phis[nphis] = bp[pi]
+      end
+    end
+    if nphis == 0 then return end
+    local nc = proto.nconst
+    local subst = {}
+    local function resolve(v)
+      if v <= nc then return v end
+      local cur = v
+      local guard = 0
+      while true do
+        local nx = subst[cur]
+        if nx == nil then return cur end
+        cur = nx
+        if cur <= nc then return cur end
+        guard = guard + 1
+        if guard > nphis then return cur end
+      end
+    end
+    local changed = true
+    while changed do
+      changed = false
+      for i = 1, nphis do
+        local phi = phis[i]
+        local dst = phi.dst
+        if subst[dst] == nil then
+          local args = phi.args
+          local base = nil
+          local trivial = true
+          for ai = 1, #args do
+            local v = resolve(args[ai].val)
+            if v ~= dst then
+              if base == nil then
+                base = v
+              elseif base ~= v then
+                trivial = false
+                break
+              end
+            end
+          end
+          if trivial and base ~= nil and base ~= dst then
+            subst[dst] = base
+            changed = true
+          end
+        end
+      end
+    end
+    local removed = {}
+    for i = 1, nphis do
+      local dst = phis[i].dst
+      if subst[dst] ~= nil then removed[dst] = true end
+    end
+    -- Collect uses outside PHI args by temporarily hiding block PHI lists.
+    local saved = {}
+    for bi = 1, #blocks do
+      saved[bi] = blocks[bi].phis
+      blocks[bi].phis = {}
+    end
+    local base_used = {}
+    map_proto_operands(proto, function(v)
+      if v ~= nil and v > nc then
+        local rv = resolve(v)
+        if not removed[rv] then base_used[rv] = true end
+      end
+      return v
+    end)
+    for bi = 1, #blocks do blocks[bi].phis = saved[bi] end
+    local dead_changed = true
+    while dead_changed do
+      dead_changed = false
+      local used = {}
+      for v = nc + 1, proto.nvalues do
+        if base_used[v] then used[v] = true end
+      end
+      for i = 1, nphis do
+        local phi = phis[i]
+        local dst = phi.dst
+        if not removed[dst] then
+          local args = phi.args
+          for ai = 1, #args do
+            local rv = resolve(args[ai].val)
+            if rv > nc and rv ~= dst and not removed[rv] then
+              used[rv] = true
+            end
+          end
+        end
+      end
+      for i = 1, nphis do
+        local dst = phis[i].dst
+        if not removed[dst] and not used[dst] then
+          removed[dst] = true
+          dead_changed = true
+        end
+      end
+    end
+    for bi = 1, #blocks do
+      local old = blocks[bi].phis
+      local new = {}
+      local n = 0
+      for pi = 1, #old do
+        local phi = old[pi]
+        if not removed[phi.dst] then
+          n = n + 1
+          new[n] = phi
+        end
+      end
+      blocks[bi].phis = new
+    end
+    local map = {}
+    local nextid = nc
+    for v = nc + 1, proto.nvalues do
+      if not removed[v] then
+        nextid = nextid + 1
+        map[v] = nextid
+      end
+    end
+    map_proto_operands(proto, function(v)
+      if v == nil then return nil end
+      if v <= nc then return v end
+      local rv = resolve(v)
+      if rv <= nc then return rv end
+      if removed[rv] then
+        error("compiler cleanup: operand references removed value v" .. tostring(v))
+      end
+      return map[rv]
+    end)
+    proto.nvalues = nextid
+  end
+
+  -- Finalize: remap provisional value ids (>0 -> nconst+v) and constant
+  -- operands (<0 -> -x) to a dense value id space with constants 1..nconst,
+  -- then run the safe trivial/dead PHI cleanup pass.
+  local function finalize_proto(proto, fs)
+    local nc = proto.nconst
+    local nv = fs.nextval - 1
+    proto.nvalues = nc + nv
+    local function rv(x)
+      if x == nil then return nil end
+      if x < 0 then return -x end
+      return nc + x
+    end
+    map_proto_operands(proto, rv)
+    cleanup_proto(proto)
   end
 
   compile_function = function(parent_fs, fnode)
