@@ -67,10 +67,17 @@ assert(t.fib10 == 55 and msg == "fib(10)=55" and q == 3 and bits == 1)
 | `ctfe.is_pure(source, opts)` | `true` if sandbox evaluation succeeds and result is serializable; else `false, reason`. |
 | `ctfe.fold(source, opts)` | Evaluate a single-value pure expression/chunk to a deterministic Lua literal string. |
 | `ctfe.serialize(value, opts)` | Deterministic Lua-literal encoding of scalar/acyclic table values. |
-| `ctfe.to_json(value, opts)` | Deterministic JSON encoder (independent of the serializer branch). |
+| `ctfe.to_json(value, opts)` | Deterministic JSON encoder (independent of the serializer branch; empty tables encode as `[]`, numbers use `%.17g`). |
 | `ctfe.dump(...)` | Tab-joined serialized arguments. |
 | `ctfe.new(defaults)` | Evaluator object with its own default options, cache and `stats`. |
 | `ctfe.clear_cache()` | Clear the optional module-level cache used by `opts.cache = true`. |
+
+The CTFE JSON/Lua-literal encoders are not replaced by `v3.serializer`: consistency
+with `v3.serializer.json` and the versioned `v3.serializer.envelope` v1 wrapper
+is checked for the supported subset by `test/v3/serializer_fuzz.lua` (see
+[`v3/docs/SERIALIZER_ENVELOPE.md`](../docs/SERIALIZER_ENVELOPE.md)). Unsupported
+features and encoding differences (empty table `[]` vs `{}`, `%.17g` numbers)
+remain intentionally separate prototype behavior.
 
 Default limits: `max_steps=200000`, `max_time=1.0` CPU s, `max_depth=64`,
 `max_mem=1 MiB`, `max_string=65536`, `max_output=65536`,

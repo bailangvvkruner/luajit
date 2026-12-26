@@ -100,7 +100,7 @@ static LJ_NOINLINE char *serialize_ru124_(char *r, char *w, uint32_t *pv)
     if (r >= w) return NULL;
     v = ((v & 0x1f) << 8) + *(uint8_t *)r + 0xe0; r++;
   } else {
-    if (r + 4 > w) return NULL;
+    if ((size_t)(w - r) < 4) return NULL;
     v = lj_getu32(r); r += 4;
 #if LJ_BE
     v = lj_bswap(v);
@@ -342,15 +342,15 @@ static char *serialize_get(char *r, SBufExt *sbx, TValue *o)
   r = serialize_ru124(r, w, &tp); if (LJ_UNLIKELY(!r)) goto eob;
   if (LJ_LIKELY(tp >= SER_TAG_STR)) {
     uint32_t len = tp - SER_TAG_STR;
-    if (LJ_UNLIKELY(len > (uint32_t)(w - r))) goto eob;
+    if (LJ_UNLIKELY((size_t)len > (size_t)(w - r))) goto eob;
     setstrV(sbufL(sbx), o, lj_str_new(sbufL(sbx), r, len));
     r += len;
   } else if (tp == SER_TAG_INT) {
-    if (LJ_UNLIKELY(r + 4 > w)) goto eob;
+    if (LJ_UNLIKELY((size_t)(w - r) < 4)) goto eob;
     setintV(o, (int32_t)(LJ_BE ? lj_bswap(lj_getu32(r)) : lj_getu32(r)));
     r += 4;
   } else if (tp == SER_TAG_NUM) {
-    if (LJ_UNLIKELY(r + 8 > w)) goto eob;
+    if (LJ_UNLIKELY((size_t)(w - r) < 8)) goto eob;
     memcpy(o, r, 8); r += 8;
 #if LJ_BE
     o->u64 = lj_bswap64(o->u64);
@@ -362,6 +362,8 @@ static char *serialize_get(char *r, SBufExt *sbx, TValue *o)
     GCtab *dict_str;
     uint32_t idx;
     r = serialize_ru124(r, w, &idx); if (LJ_UNLIKELY(!r)) goto eob;
+    if (LJ_UNLIKELY(idx == 0xffffffffu))
+      lj_err_callerv(sbufL(sbx), LJ_ERR_BUFFER_BADDICTX, idx);
     idx++;
     dict_str = tabref(sbx->dict_str);
     if (dict_str && idx < dict_str->asize && tvisstr(arrayslot(dict_str, idx)))
@@ -377,6 +379,8 @@ static char *serialize_get(char *r, SBufExt *sbx, TValue *o)
       GCtab *dict_mt;
       uint32_t idx;
       r = serialize_ru124(r, w, &idx); if (LJ_UNLIKELY(!r)) goto eob;
+      if (LJ_UNLIKELY(idx == 0xffffffffu))
+        lj_err_callerv(sbufL(sbx), LJ_ERR_BUFFER_BADDICTX, idx);
       idx++;
       dict_mt = tabref(sbx->dict_mt);
       if (dict_mt && idx < dict_mt->asize && tvistab(arrayslot(dict_mt, idx)))
@@ -388,15 +392,18 @@ static char *serialize_get(char *r, SBufExt *sbx, TValue *o)
     }
     if (tp >= SER_TAG_TAB+2) {
       r = serialize_ru124(r, w, &narray); if (LJ_UNLIKELY(!r)) goto eob;
+      if (LJ_UNLIKELY(narray == 0)) goto badtag;
     }
     if ((tp & 1)) {
       r = serialize_ru124(r, w, &nhash); if (LJ_UNLIKELY(!r)) goto eob;
+      if (LJ_UNLIKELY(nhash == 0)) goto badtag;
     }
+    if (tp >= SER_TAG_TAB+4 && narray < 2) goto badtag;
     {  /* Reject counts which cannot fit into the remaining bytes. */
       uint32_t narcount = narray;
       if (tp >= SER_TAG_TAB+4 && narcount) narcount--;
-      if (LJ_UNLIKELY(narcount > (uint32_t)(w - r))) goto eob;
-      if (LJ_UNLIKELY(nhash > (uint32_t)(w - r) / 2)) goto eob;
+      if (LJ_UNLIKELY((size_t)narcount > (size_t)(w - r))) goto eob;
+      if (LJ_UNLIKELY((size_t)nhash > (size_t)(w - r) / 2)) goto eob;
     }
     t = lj_tab_new(sbufL(sbx), narray, hsize2hbits(nhash));
     /* NOBARRIER: The table is new (marked white). */
@@ -422,7 +429,7 @@ static char *serialize_get(char *r, SBufExt *sbx, TValue *o)
   } else if (tp >= SER_TAG_INT64 &&  tp <= SER_TAG_COMPLEX) {
     uint32_t sz = tp == SER_TAG_COMPLEX ? 16 : 8;
     GCcdata *cd;
-    if (LJ_UNLIKELY(r + sz > w)) goto eob;
+    if (LJ_UNLIKELY((size_t)(w - r) < sz)) goto eob;
     if (LJ_UNLIKELY(!ctype_ctsG(G(sbufL(sbx))))) goto badtag;
     cd = lj_cdata_new_(sbufL(sbx),
 	   tp == SER_TAG_INT64 ? CTID_INT64 :
@@ -444,13 +451,13 @@ static char *serialize_get(char *r, SBufExt *sbx, TValue *o)
   } else if (tp <= (LJ_64 ? SER_TAG_LIGHTUD64 : SER_TAG_LIGHTUD32)) {
     uintptr_t ud = 0;
     if (tp == SER_TAG_LIGHTUD32) {
-      if (LJ_UNLIKELY(r + 4 > w)) goto eob;
+      if (LJ_UNLIKELY((size_t)(w - r) < 4)) goto eob;
       ud = (uintptr_t)(LJ_BE ? lj_bswap(lj_getu32(r)) : lj_getu32(r));
       r += 4;
     }
 #if LJ_64
     else if (tp == SER_TAG_LIGHTUD64) {
-      if (LJ_UNLIKELY(r + 8 > w)) goto eob;
+      if (LJ_UNLIKELY((size_t)(w - r) < 8)) goto eob;
       memcpy(&ud, r, 8); r += 8;
 #if LJ_BE
       ud = lj_bswap64(ud);

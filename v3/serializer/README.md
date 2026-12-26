@@ -5,14 +5,19 @@ the #1092 "extensible compiler / serializer" work item. It is not loaded by
 default and does not change the behavior or the wire format of the official
 C serializer in `src/lj_serialize.c` / `string.buffer`.
 
-The first module is a deterministic JSON codec:
+The first module is a deterministic JSON codec; a second module wraps JSON
+payloads (or raw bytes) in a versioned, checksummed envelope:
 
 ```lua
 package.path = "/path/to/luajit/?.lua;" .. package.path
 local json = require("v3.serializer.json")
+local envelope = require("v3.serializer.envelope")
 
 local text = json.encode({ b = 2, a = 1 })  -- {"a":1,"b":2}
 local value = json.decode(text)             -- { a = 1, b = 2 }
+local framed = envelope.encode({ b = 2, a = 1 })
+local meta = select(2, envelope.unframe(framed))
+-- meta.version == 1, meta.schema == "value", meta.checksum == ...
 ```
 
 Tests:
@@ -22,6 +27,8 @@ Tests:
 ./src/luajit -joff test/v3/serializer_json.lua
 ./src/luajit test/v3/serializer_buffer.lua
 ./src/luajit -joff test/v3/serializer_buffer.lua
+./src/luajit test/v3/serializer_fuzz.lua
+./src/luajit -joff test/v3/serializer_fuzz.lua
 ```
 
 ## API
@@ -182,6 +189,72 @@ by the decoder include `syntax`, `eof`, `array`, `object`, `string`, `escape`,
   absent array slot/object field; prefer the default sentinel or a custom
   `null_value` when round-trip fidelity matters.
 
+## Versioned envelope (`v3.serializer.envelope`)
+
+`v3/serializer/envelope.lua` is a pure Lua 5.1 module providing a
+self-describing, length-delimited, checksummed frame around a payload. It is
+intended for versioned exchange of serializer output; the JSON codec and the
+C `string.buffer` wire format are unchanged. Format documentation, limits and
+remaining gaps are also in `v3/docs/SERIALIZER_ENVELOPE.md`.
+
+### Frame format, version 1 (big-endian integers)
+
+| Offset (1-based) | Size | Field |
+|---|---:|---|
+| `1..4` | 4 | magic bytes `"LJ3S"` (`4c 4a 33 53`) |
+| `5` | 1 | format version, currently `1` |
+| `6` | 1 | flags, currently `0`; any other value is rejected |
+| `7` | 1 | schema length `S` (`1..64`) |
+| `8..7+S` | `S` | schema token, ASCII `[A-Za-z0-9_.-]` |
+| `8+S..11+S` | 4 | payload length `P`, unsigned 32-bit big-endian |
+| `12+S..11+S+P` | `P` | payload bytes (usually compact JSON from `json.encode`) |
+| `12+S+P..15+S+P` | 4 | ADLER-32 checksum (u32 big-endian) over bytes `1..11+S+P` |
+
+Total size is `15 + S + P` bytes. The checksum covers magic, version, flags,
+schema, length header and payload; it detects accidental corruption, not
+malicious tampering (it is not a MAC). The decoder enforces exact declared
+length (so trailing or concatenated bytes are rejected), validates magic,
+version, flags, schema and payload length before checksum work, and rejects
+truncated input as well as declared/actual payload sizes above `max_payload`.
+
+### API
+
+| Function | Behavior |
+|---|---|
+| `envelope.encode(value [, opts]) -> string` | Deterministically encode `value` through `json.encode`, then `frame`. Raises on any failure. |
+| `envelope.decode(data [, opts]) -> value` | `unframe` then `json.decode`. Raises stable `envelope ... error [category]: ...` strings on failure. |
+| `envelope.try_encode(value [, opts]) -> frame \| nil, err` | Same as `encode`, never raises; returns `nil, err` on failure. |
+| `envelope.try_decode(data [, opts]) -> value \| nil, err` | Same as `decode`, never raises; returns `nil, err` on failure. A valid top-level JSON `null` with `null_mode="nil"` also returns Lua `nil`; use `decode`/check `err` if that matters. |
+| `envelope.frame(payload [, opts]) -> string` | Frame arbitrary payload bytes (no JSON validation); raises on bad type/options/size. |
+| `envelope.unframe(data [, opts]) -> payload, meta` | Validate one complete frame; returns raw payload and `{ version, flags, schema, payload_len, checksum, total_size }`. Raises on any corruption. |
+
+Envelope options (other option keys are passed through to `json.encode`/
+`json.decode` and validated there):
+
+| Option | Default | Values / behavior |
+|---|---|---|
+| `schema` | `"value"` on encode/frame; unconstrained on decode/unframe | ASCII token length `1..64`, bytes `[A-Za-z0-9_.-]`. Encode/frame rejects invalid tokens; decode/unframe validates the header token and requires an exact match if `opts.schema` is supplied. |
+| `max_payload` | `1048576` (1 MiB) | Integer `1..2147483647`. Caps payload bytes on encode/frame and the declared/actual payload on decode/unframe before checksum processing. |
+
+Stable error categories include `type`, `truncated`, `magic`, `version`,
+`flags`, `schema`, `size`, `trailing`, `checksum`, and `payload` (the latter
+wraps the underlying JSON error). Option/schema validation failures on the
+encode side use `envelope encode option error: ...`.
+
+Constants exported: `_VERSION = "v3-envelope 0.1"`, `FORMAT_VERSION = 1`,
+`MAGIC = "LJ3S"`, `MAX_SCHEMA_LEN = 64`, `MAX_OVERHEAD = 79`,
+`DEFAULT_MAX_PAYLOAD = 1048576`, `MAX_PAYLOAD_CAP = 2147483647`,
+`DEFAULT_SCHEMA = "value"`. The JSON module's public API/version (`v3-json
+0.1`) is unchanged.
+
+C serializer hardening in this branch (`src/lj_serialize.c`) keeps the binary
+wire format unchanged: bounds checks avoid pointer arithmetic past the end,
+dictionary indices `0xffffffff` cannot wrap on increment, and table tags with
+zero counts or inconsistent leading-hole counts are rejected alongside the
+existing remaining-byte count bounds. `test/v3/serializer_fuzz.lua` runs a
+deterministic PRNG mutation matrix over envelope, JSON and C binary streams and
+checks CTFE JSON/protected-value consistency for its supported subset.
+
 ## Difference from official `lj_serialize.c` / `string.buffer`
 
 | Aspect | `string.buffer` binary serializer (`src/lj_serialize.c`) | `v3.serializer.json` |
@@ -195,8 +268,8 @@ by the decoder include `syntax`, `eof`, `array`, `object`, `string`, `escape`,
 | cdata / FFI | Encodes FFI `int64_t`, `uint64_t`, `complex` (16 bytes); rejects other cdata; lightuserdata supported | Rejects all unsupported types by default; optional `cdata` conversion (`string`/`number`/`null`/callback); no lightuserdata support |
 | References | Shared references become distinct copies; cycles fail via depth limit | Explicit `[cycle]` vs `[shared]` errors; `allow_shared=true` allows acyclic copies |
 | Errors | Lua errors such as `cannot serialize ...`, `too deep to serialize`, `unexpected end of buffer`, `duplicate table key`; standalone decode also checks `left-over data` | Typed categories, encode path, decode byte/line/column positions |
-| Limits | Depth 100; no explicit output/input size option; malformed short data with huge table counts is hardened in this branch before allocation | Configurable `max_depth`/`max_size` for both directions |
-| Extras | `dict` string-key dictionary, `metatable` dictionary, buffer methods, streaming | No dictionaries/streaming yet; explicit `array_mt`/`object_mt` markers |
+| Limits | Depth 100; no explicit output/input size option; malformed short data with huge or inconsistent table counts, dictionary index overflow and short bounds are hardened in this branch before allocation | Configurable `max_depth`/`max_size` for both directions; optional versioned `envelope` adds magic/version/schema/payload length/checksum and `max_payload` |
+| Extras | `dict` string-key dictionary, `metatable` dictionary, buffer methods, streaming | No dictionaries/streaming yet; explicit `array_mt`/`object_mt` markers; `v3.serializer.envelope` frame wrapper |
 
 Both modules use pure Lua/C without changing default Lua semantics. JSON is
 for interoperability, inspection, and stable deterministic exchange; the
@@ -204,14 +277,14 @@ binary encoder remains the high-throughput internal choice.
 
 ## Future plan (stable IR / version fields)
 
-The prototype is intentionally small, but the module layout anticipates a
-versioned serializer layer:
+The prototype is intentionally small. The versioned envelope is now
+implemented as `v3.serializer.envelope` (format version 1, schema token,
+length and ADLER-32 checksum); remaining work:
 
-1. **Stable IR envelope**: define a wrapper such as
-   `{ "$format": "luajit-v3-serializer", "$version": 1, "kind": "...",
-      "payload": ... }` for AST/SSA/bytecode/compiler metadata, with explicit
-   version and capability fields. Decoders should reject unknown major
-   versions and ignore/record unknown optional fields.
+1. **IR-specific schemas and migration**: define payload schemas such as
+   `ir`/`ssa`/`bytecode` for AST/SSA/compiler metadata with explicit
+   capability fields and version migration hooks. The envelope schema token
+   identifies the payload kind but does not validate its internal structure.
 2. **Shared reference / graph model**: promote the current cycle/shared checks
    into an optional reference table (`$ref`) for preserving DAG identity and
    a versioned schema for tables, cdata, and prototype constants.
@@ -224,8 +297,14 @@ versioned serializer layer:
    keeping `encode`/`decode` dependency-free.
 5. **Streaming and lower allocation**: incremental/SAX-style decode and a
    piecewise encoder for large datasets, plus limits applied per chunk.
-6. **Optional acceleration**: only after the Lua contract and tests are
-   stable, consider a C fast path (e.g. JSON string/number scanning) as an
-   opt-in module, without altering `lj_serialize.c`'s binary format.
-7. **Fuzzing/corpus**: differential roundtrip tests, malformed-input fuzzing,
-   and cross-`jit`/`-joff` output equality for all serializer tests.
+   `envelope.unframe` treats one frame as one complete record and rejects
+   trailing bytes; a multi-frame stream API is not implemented.
+6. **Optional acceleration / C integration**: only after the Lua contract and
+   tests are stable, consider a C fast path (e.g. JSON string/number scanning)
+   as an opt-in module, or C-side envelope support without changing
+   `lj_serialize.c`'s existing binary format. Currently the envelope is
+   Lua-only and is not wired into the C compiler/IR/`string.buffer`.
+7. **Fuzzing/corpus**: deterministic PRNG mutation/fuzz coverage for
+   envelope/JSON/C binary streams and CTFE subset consistency is in
+   `test/v3/serializer_fuzz.lua`; larger external corpora, differential
+   cross-implementation vectors and optional coverage-guided fuzzing remain.
