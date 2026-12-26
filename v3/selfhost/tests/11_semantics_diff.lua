@@ -193,6 +193,9 @@ cmp("cmp-mixed-num-str", 1, "x")
 cmp("cmp-two-tables", {}, {})
 cmp("cmp-two-nil", nil, nil)
 cmp("cmp-bool", true, false)
+local ok_loc, err_loc = pcall(function() return ({} < {}) end)
+print("runtime-location-prefix",
+      string.find(tostring(err_loc), ": attempt to compare", 1, true) ~= nil)
 
 -- SH-06: valid block-ending forms (trailing statements are negative cases in
 -- the host-side compiler harness and bootstrap negative checks).

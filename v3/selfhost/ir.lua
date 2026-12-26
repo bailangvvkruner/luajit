@@ -534,11 +534,9 @@ function M.verify(proto, O)
     if type(proto) ~= "table" then
       error("IR verify [" .. pname .. "]: proto is not a table", 0)
     end
-    local OO = normalize_ops(O, pname)
+    local OO, oerr = normalize_ops(O, pname)
     if OO == nil then
-      -- normalize_ops returns two values on failure; fetch error explicitly.
-      local _, oerr = normalize_ops(O, pname)
-      error(oerr, 0)
+      error(oerr or ("IR verify [" .. pname .. "]: bad opcode map"), 0)
     end
     local budget = { protos = 0, blocks = 0, values = 0, consts = 0,
                      instrs = 0, phis = 0 }

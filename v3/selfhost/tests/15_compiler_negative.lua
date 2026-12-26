@@ -96,4 +96,53 @@ for i = 1, #valid do
   pass_count = pass_count + 1
 end
 
+-- SH-07 minimal runtime location metadata: VM errors carry chunk:line prefix.
+local loc_cases = {
+  {
+    "index",
+    "local function f()\n  local t = nil\n  return t.x\nend\nreturn pcall(f)\n",
+    3, "attempt to index",
+  },
+  {
+    "arith",
+    "local function f()\n  return 1 + {}\nend\nreturn pcall(f)\n",
+    2, "attempt to perform arithmetic",
+  },
+  {
+    "compare",
+    "local function f()\n  return {} < {}\nend\nreturn pcall(f)\n",
+    2, "attempt to compare",
+  },
+  {
+    "for-init",
+    "local function f()\n  for i = 'x', 3 do end\nend\nreturn pcall(f)\n",
+    2, "'for' initial value",
+  },
+}
+for i = 1, #loc_cases do
+  local name = loc_cases[i][1]
+  local src = loc_cases[i][2]
+  local line = loc_cases[i][3]
+  local verb = loc_cases[i][4]
+  local host_fn, host_err = loadstring(src, "@loc.lua")
+  if host_fn == nil then error("host rejected location case: " .. tostring(host_err)) end
+  local hres = { host_fn() }
+  local hmsg = tostring(hres[2])
+  local prefix = "loc.lua:" .. tostring(line) .. ": " .. verb
+  if string.find(hmsg, prefix, 1, true) == nil then
+    error("host location mismatch for " .. name .. ": " .. hmsg)
+  end
+  local proto = comp.compile(src, "loc.lua", O)
+  local vok, verr = ir.verify(proto, ops)
+  if not vok then error("location IR invalid: " .. tostring(verr)) end
+  local gres = vm:call_proto(proto, { n = 0 })
+  local gmsg = tostring(gres[2])
+  if gres[1] ~= false or string.find(gmsg, prefix, 1, true) == nil then
+    error("guest location mismatch for " .. name .. ": " .. tostring(gres[1]) ..
+          " " .. gmsg)
+  end
+  print("PASS runtime-location", name, gmsg)
+  pass_count = pass_count + 1
+end
+
 print("ALL COMPILER NEGATIVE TESTS PASSED", pass_count)

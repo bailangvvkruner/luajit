@@ -540,7 +540,7 @@ local function parse_tokens(toks, chunkname)
     return t == "end" or t == "else" or t == "elseif" or t == "until" or t == "eof"
   end
 
-  local function parse_statement()
+  local function parse_statement_inner()
     local t = tok().t
     if t == "local" then
       advance()
@@ -708,6 +708,13 @@ local function parse_tokens(toks, chunkname)
         perror("syntax error: unexpected expression statement")
       end
     end
+  end
+
+  local function parse_statement()
+    local line = tok().line
+    local st = parse_statement_inner()
+    st.line = line
+    return st
   end
 
   parse_block = function()
@@ -1027,11 +1034,13 @@ local function compile_program(ast, chunkname, O)
   local function emit(fs, ins)
     local b = fs.cur
     local n = #b.instrs + 1
+    if fs.line ~= nil then ins.line = fs.line end
     b.instrs[n] = ins
     return ins
   end
 
   local function terminate(fs, term)
+    if fs.line ~= nil then term.line = fs.line end
     fs.cur.term = term
     return term
   end
@@ -1460,6 +1469,7 @@ local function compile_program(ast, chunkname, O)
   end
 
   compile_stmt = function(fs, stmt)
+    fs.line = stmt.line or 0
     local k = stmt.k
     if k == "local" then
       local decls = stmt.decls
