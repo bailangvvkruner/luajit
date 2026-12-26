@@ -13,21 +13,29 @@ that the independent harness must falsify or confirm at execution time.
   read), `string_const` and `string_cmp` were M0 rejects but are now verified as
   required accepted M1 shapes (with dump invariance, reload, differential
   results and no-fallback counters). They were removed from the mandatory M0
-  negative corpus, and M1 store-to-input/store-to-loaded/template-table reject
-  probes were added (the rejected count is computed dynamically instead of the
-  historical 23).
+  negative corpus, and M1 store-to-input/store-to-loaded reject probes were
+  added (the rejected count is computed dynamically instead of the historical
+  23).
 * `fb_not` and `fb_identity` now use general-TValue expectations (non-numbers
   execute on the XI path with no fallback); numeric-required functions
   (`fb_add1`, `fb_mul2`, `fb_cond`, `fb_bool`, `fb_modcond`) retain strict entry
   fallback with unchanged `executed`/`xi_insns`.
 * GC/repeat rejection probes that used `local t = {x}` were changed to a
-  still-rejected template-table function (`{1,2}`) so they remain rejected
-  under M1.
+  still-rejected input-table-store function (`t.x = v; return v`) so they remain
+  rejected under M1.
+* Lead contract amendment: `BC_TDUP`/template tables are accepted positive M1
+  shapes (proto KGc template index + fresh `lj_tab_dup` local copy), not
+  rejects. The adapted M0 harness removed its template-table negative and adds
+  positive TDUP array/hash/mixed/nested differential cases, template
+  immutability/input/alias checks and GC lifetime checks. Hash-template dump
+  byte-identity uses deterministic `string.dump(fn,"d")`; default dump compile
+  invariance and reload semantics are also checked.
 * The full independent M1 harness is `test/v3/xi_ssa_m1_diff.lua` with the
   falsifiable M1 protocol in `v3/docs/XI_SSA_M1_PROOF.md` (H11–H18), covering
-  general TValue params/returns, string constants, local TNEW tables/hints, raw
-  table ops, external-effect rejection, entry/metatable/runtime guards,
-  effect safety, GC/rooting, stats/reuse/selftest and regression.
+  general TValue params/returns, string constants, local TNEW/TDUP template
+  tables/hints, raw table ops, external-effect rejection,
+  entry/metatable/runtime guards, effect safety, GC/rooting, stats/reuse/
+  selftest and regression.
 
 Independent harness: `test/v3/xi_ssa_diff.lua` (pure Lua 5.1/LuaJIT syntax,
 deterministic output, no timings). It is authored from the public API contract

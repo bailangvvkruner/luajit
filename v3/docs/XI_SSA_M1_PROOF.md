@@ -1,10 +1,22 @@
 # XI-SSA M1 Independent Verification Plan and Proof (H11–H18)
 
-**Status: VERIFIED — FAIL (single contract defect: TDUP/template tables are
-accepted; all other executed checks pass).** The pre-run protocol and
-hypotheses H11–H18 are preserved below; measured results, verdicts, exact logs,
-source audit notes and transparent harness amendments are recorded in the
-final execution section appended after the remote runs.
+**Status: VERIFIED — PASS (H11–H18 all pass under the lead-amended M1 contract
+accepting `BC_TDUP`/template tables).** The pre-run protocol and hypotheses
+H11–H18 are preserved below with the amendment marked explicitly; measured
+results, verdicts, exact logs, source audit notes and transparent harness
+amendments are recorded in the final execution section appended after the
+remote runs.
+
+**Contract amendment (lead decision):** `BC_TDUP`/template tables are accepted
+as a documented positive M1 extension rather than a rejection shape. The
+implementation represents a template by its prototype KGc table index in the
+sidecar IR (no GC pointer in IR), duplicates it at runtime with `lj_tab_dup`,
+and treats the returned copied table as a local table for write-barrier and
+provenance purposes. The original pre-amendment verification (commit
+`cab8f06`) recorded H13/H18 FAIL solely for TDUP rejection expectations; that
+result is superseded by lead decision and transparent harness updates
+`6ccb609`/`725f84d`, followed by a full independent build/test/ASan rerun
+recorded in section 6.
 
 Independent verifier worktree: `/workspace/luajit3/wt_xi_m1_verify` on branch
 `v3/core-xi-m1-verify`, base `3c3f669`. Implementation worktree (read-only for
@@ -132,14 +144,18 @@ M1 extends the M0 sidecar CFG-SSA IR from numeric scalars to real Lua TValues:
 
 * General TValue params/returns; string constants referenced via the proto GC
   constant index (no GC pointers stored in IR); local `TNEW` tables with correct
-  array/hash hints; raw table gets/sets `TGETS/TGETB/TGETV/TSETS/TSETB/TSETV`.
+  array/hash hints; accepted positive `TDUP`/template tables referenced via
+  the proto KGc table index and duplicated into fresh local tables via
+  `lj_tab_dup`; raw table gets/sets `TGETS/TGETB/TGETV/TSETS/TSETB/TSETV`.
 * External-effect invariant: stores are allowed only to tables allocated by
-  `TNEW` in the same function, including through PHI local-table provenance.
-  Stores to input or loaded tables are rejected at compile time (`nil, err`).
-  Calls, globals, upvalues, varargs, closures, multiple returns, FFI,
-  coroutines, `^`, `//`, bitwise ops, numeric `for`, TDUP/template tables,
-  `LEN`, `CAT`, etc. reject cleanly. Accepted/rejected functions keep
-  byte-identical dumps, reload independently, and have no XI serialization.
+  `TNEW` or `TDUP` in the same function, including through MOV/PHI local-table
+  provenance. Stores to input or loaded tables are rejected at compile time
+  (`nil, err`). Calls, globals, upvalues, varargs, closures, multiple returns,
+  FFI, coroutines, `^`, `//`, bitwise ops, numeric `for`, `LEN`, `CAT`, etc.
+  reject cleanly. Accepted/rejected functions keep dump invariance (TDUP hash
+  template byte-identity is verified in deterministic `string.dump(fn,"d")`
+  mode; default dump compile invariance and reload semantics are also checked),
+  reload independently, and have no XI serialization.
 * Entry guards (M0 contract preserved): functions with statically
   numeric-required fixed parameters fall back to the original function with
   exact arguments/results **before any XI execution/effects** when a fixed
@@ -212,6 +228,13 @@ equal to the original bytecode function under both default JIT and `-joff`:
   `{[k]=v}` hash hints, nested table values, PHI local-table provenance across
   branches and loop-carried locals, returned table contents/intact empty/missing
   nil, and mixed TValue values in table fields.
+* Local `TDUP`/template tables (accepted positive M1 extension): constant
+  array/hash templates including strings/booleans/numbers/nil markers, variable
+  overlay (`{1,2,x=v,[k]=v}`), shared template immutability across calls and
+  returned-copy mutation, fresh independent table per call, alias/MOV and PHI
+  provenance, loop overlay, nested templates, input-table values written into
+  the local copy without mutating input/template, compile reuse, dump/reload,
+  and `jit.util.funck` audit that a prototype KGc table template exists.
 * Raw reads from metatable-free input tables: `TGETS/TGETB/TGETV` return
   present/missing values exactly and leave the input table byte-for-byte
   unchanged.
@@ -230,8 +253,10 @@ identical before/after rejection and after reload, reloaded originals work for
 non-upvalue functions, and no XI serialization appears in dumps. Required
 rejects include stores to input/loaded tables, calls/globals, upvalues,
 varargs, closures/child protos, multiple returns, FFI, coroutines, `^`, `//`,
-all bitwise ops, numeric/generic `for`, TDUP/template tables, `LEN`, `CAT`,
-metamethod/call shapes, and repeated rejection of the same function.
+all bitwise ops, numeric/generic `for`, `LEN`, `CAT`, metamethod/call shapes,
+and repeated rejection of the same function. `BC_TDUP`/template tables are
+**not** in the reject corpus after the lead contract amendment; they are
+accepted positive shapes verified under H12/H16 instead.
 Non-function compile inputs (`nil`, bool, number, string, table, C function,
 missing arg) reject without throwing and leave the module usable.
 
@@ -308,6 +333,11 @@ stepmul thresholds (when supported):
 * Dynamically loaded functions with many distinct string constants compile,
   run, dump-check, survive GC when wrappers are kept after originals dropped,
   and still return exact string values.
+* TDUP template tables/string constants remain intact across GC when wrappers
+  are kept after originals drop (template retrieved through wrapper
+  upvalue/proto); fresh copies mutate independently; TDUP results used as weak
+  keys clear after strong references drop; TDUP write-barrier stress storing
+  fresh strings/tables across GC preserves values and template raw fields.
 * Returned local tables with string-constant fields survive GC, work as weak
   keys while strongly referenced, and clear from weak tables after strong refs
   drop; weak-table input reads with metatable are GC-safe.
@@ -349,9 +379,10 @@ in both modes; adapted `test/v3/xi_ssa_diff.lua` passes both modes with all M0
 numeric/fallback/dump/verifier checks preserved; M1 harness passes both modes
 and repeats with identical output; `test_idiv_bitmm.lua`,
 `test_syntax_edges.lua`, `dump_compat.lua` pass both modes; full
-`V3_QUICK=1 test/v3/run.sh` passes; `v3/scripts/doc_check.sh` passes; optional
-ASan/UBSan build runs selected xi tests without new `lj_xi*` UBSan errors or
-ASan failures (pre-existing core recover-mode limitations tolerated and named).
+`sh test/v3/run.sh` passes (50 test files x 2 modes); `v3/scripts/doc_check.sh`
+passes; ASan/UBSan build runs the full scripted suite (51 files x 2 modes plus
+selfhost) without new `lj_xi*` UBSan errors or ASan failures (pre-existing core
+recover-mode limitations tolerated and named).
 
 Falsified by: build warning/error, ROLLING/non-numeric version, any regression
 test failure, doc check failure, nondeterministic mode output, or sanitizer
@@ -394,6 +425,14 @@ failure in `lj_xi*`.
   silent pass).
 * Expected check count is not fixed in advance; determinism is verified by
   byte-identical harness output across default JIT, `-joff` and repeated runs.
+* TDUP/template tables are required accepted positive shapes under the lead
+  amendment. Relative to pre-amendment text, the four TDUP rejection probes
+  were removed from both harnesses and positive differential/dump/GC/alias/
+  input-template vectors were added. Hash-template dump byte-identity uses
+  deterministic `string.dump(fn,"d")`; default `string.dump` writes hash slots
+  in physical order (base v3 dump behavior), so only default compile invariance
+  and default-dump reload behavior are required, while deterministic mode tests
+  canonical reload/recompile byte identity.
 
 ## 5. Reporting and acceptance
 
@@ -408,7 +447,7 @@ with exact file/line and classification even if functional checks pass.
 
 ---
 
-## 6. Final execution record (measured against implementation HEAD `3d6b80a`)
+## 6. Final execution record (lead-amended contract; candidate HEAD `3d6b80a`)
 
 ### 6.1 Provenance and exact build
 
@@ -417,201 +456,207 @@ with exact file/line and classification even if functional checks pass.
 | Implementation worktree | `/workspace/luajit3/wt_xi_m1`, branch `v3/core-xi-m1`, clean |
 | Implementation commits validated | `4f74207` skeleton, `6a78100` tests, `5c306e6` GC steps/tests, `3d6b80a` docs + padding |
 | Candidate HEAD | `3d6b80a098a59042a1a203063e9cb5bb45af3f2a` |
-| Candidate `.relver` epoch | `1798310321` (from `git show -s --format=%ct HEAD`) |
+| Candidate `.relver` epoch | `1798310321` (from `git show -s --format=%ct HEAD`; archive contains numeric `.relver`) |
 | Verifier worktree / branch | `/workspace/luajit3/wt_xi_m1_verify` / `v3/core-xi-m1-verify` |
-| Verifier harness commits | `1b44cb6`, `4081c8c`, `90f5c95`, `f90f62f`, `ab96dd4`; proof update committed after runs |
+| Verifier commits | `1b44cb6`, `4081c8c`, `90f5c95`, `f90f62f`, `ab96dd4`, `cab8f06` (initial pre-amendment record), `6ccb609` (TDUP accepted positive coverage / negative removal), `725f84d` (deterministic dump mode for hash-template byte identity), final proof/track commit after runs |
 | Remote workspace | `luajit3_verify_m1` (`/workspace` in container), only workspace used |
 | Candidate construction | `git -C /workspace/luajit3/wt_xi_m1 archive HEAD` into `/tmp/xi_m1_candidate`, then overlay verifier-owned `test/v3/xi_ssa_m1_diff.lua`, `test/v3/xi_ssa_diff.lua`, `v3/docs/XI_SSA_M1_PROOF.md`, `v3/docs/XI_SSA_PROOF.md` |
-| Sync command | `flock /workspace/luajit3/run.lock timeout 180 .../owbuild.py sync /tmp/xi_m1_candidate --name luajit3_verify_m1 --clean --exclude .git --exclude '*.o' --exclude src/luajit --exclude '*.a'` |
-| Build | `printf '%s\n' "$SRC_EPOCH" > .relver; make clean && make -j8` (remote) |
-| Build result | `build_rc=0`; `LuaJIT 2.1.1798310321 -- Copyright (C) 2005-2026 Mike Pall`; `warn_count=0` |
+| Sync command | `flock /workspace/luajit3/run.lock timeout 180 .../owbuild.py sync --name luajit3_verify_m1 --clean /tmp/xi_m1_candidate` |
+| Build command | `make clean >/dev/null 2>&1; make -j8` in `/workspace` remote container (numeric `.relver` already materialized in archive; no local build/test) |
+| Build result | `build_rc=0`; `warn_count=0`; `LuaJIT 2.1.1798310321 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/` |
 | Binary SHA-256 | `97d80bf2c9d8729959719b8d735de314c53ddb1c157489acff92fccaeaae0fb7  src/luajit` |
+| Logs retained remotely | `xi_build.log`, `xi_binary.sha256`, `xi_ssa_m1_diff_{default,joff}_r{1,2,3}.out`, `xi_ssa_diff_{default,joff}_r{1,2}.out`, `xi_ssa_{m0,m1}_{default,joff}.out`, `xi_v3_tests.log`, `xi_doc_check.log`, `xi_asan.log`, `asan_build/test-xi_ssa*.log` |
 
 ### 6.2 Test results (both modes, serialized remote runs)
 
-All tests run with `LUA_PATH= LUA_INIT=` and `./src/luajit` default JIT or
-`-joff`.
+All tests run with `./src/luajit` default JIT or `-joff`.
 
 | Test | Default JIT | `-joff` | Notes |
 | --- | --- | --- | --- |
-| `test/v3/xi_ssa_m1.lua` | PASS (`PASS xi_ssa_m1`) | PASS | Implementation-owned test |
-| `test/v3/xi_ssa_m0.lua` | PASS (`PASS xi_ssa_m0`) | PASS | M0 numeric/fallback/stats preserved |
-| `test/v3/xi_ssa_m1_diff.lua` | FAIL `checks=6366 failures=14` (repeated r1/r2 identical) | FAIL `checks=6366 failures=14` (repeated r1/r2 identical) | 14 checks are exactly TDUP rejection/counter cascade in `negative_case` for `template_array`, `template_hash_const`, `template_hash_dyn`; other 6352 checks pass |
-| `test/v3/xi_ssa_diff.lua` | FAIL `checks=12707 failures=6` | FAIL `checks=12707 failures=6` | 6 checks are exactly `neg template_table` rejection/counter cascade; other 12701 checks pass |
-| `test/v3/test_idiv_bitmm.lua` | PASS | PASS | |
-| `test/v3/test_syntax_edges.lua` | PASS | PASS | |
-| `test/v3/dump_compat.lua` | PASS | PASS | |
-| `V3_QUICK=1 sh test/v3/run.sh` | rc=1 at `xi_ssa_diff` | n/a (script runs both modes per file) | Same single TDUP contract failure; script stops before later files |
-| Filtered all other `test/v3/*.lua` (46 files, skipping benchmarks and the two failing xi diff harnesses) | 46/46 pass | 46/46 pass | No other regression failures |
-| `bash v3/scripts/doc_check.sh` | PASS (`doc_check: failures=0`, `DOC CHECK PASSED`) | n/a | |
+| `test/v3/xi_ssa_m1.lua` | PASS (`PASS xi_ssa_m1`) | PASS (`PASS xi_ssa_m1`) | Implementation-owned M1 test |
+| `test/v3/xi_ssa_m0.lua` | PASS (`PASS xi_ssa_m0`) | PASS (`PASS xi_ssa_m0`) | M0 numeric/fallback/stats preserved |
+| `test/v3/xi_ssa_m1_diff.lua` | PASS `checks=8273 failures=0` (r1/r2/r3 identical) | PASS `checks=8273 failures=0` (r1/r2/r3 identical) | All 6 output files share SHA-256 `01cc9548677f95ac7b71737581963c68cf94f3ee5d4ac138ebd1122498969d4b` |
+| `test/v3/xi_ssa_diff.lua` | PASS `checks=13285 failures=0` (r1/r2 identical) | PASS `checks=13285 failures=0` (r1/r2 identical) | All 4 output files share SHA-256 `60377e85443286198a575c201962364eb6e5635ad77d4ded9e769b6e2ad29694` |
+| `sh test/v3/run.sh` (full, not `V3_QUICK`) | rc=0 | script runs each file in both modes | 100 `==` entries (50 files x 2 modes), 0 `FAIL`; includes `xi_ssa_m1_diff`, `xi_ssa_diff`, `xi_ssa_m0`, `xi_ssa_m1`, `test_idiv_bitmm`, `test_syntax_edges`, `dump_compat` |
+| `bash v3/scripts/doc_check.sh` | rc=0 | n/a | `doc_check: failures=0`; `DOC CHECK PASSED` |
+| ASan/UBSan full script (`V3_ASAN_STRICT_UB=0`) | rc=0 | script runs both modes | `PASS ASan/UBSan build (70s; version=1798310321)`; 51 test files x 2 modes all PASS; selfhost ASan/UBSan PASS; `ASAN/UBSAN CHECKS PASSED` |
 
-Exact failure list for `xi_ssa_m1_diff.lua` (identical in default/`-joff` and
-both repeats):
+Prior pre-amendment history: the first run against `3d6b80a` with the
+pre-amendment harnesses failed only the TDUP rejection expectations
+(`xi_ssa_m1_diff` `checks=6366 failures=14`; `xi_ssa_diff` `checks=12707
+failures=6`; all other checks passed). After lead decision that TDUP/template
+tables are accepted, commits `6ccb609`/`725f84d` updated the harness and this
+final rerun passed cleanly. The pre-amendment FAIL record remains in verifier
+git history (`cab8f06`) and is superseded, not hidden.
 
-```
-FAIL neg template_array: reject returns nil (got <function>)
-FAIL neg template_array: reject returns non-empty error string
-FAIL neg template_array: stats.rejected expected 15 got 14
-FAIL neg template_array: stats.compiled expected 0 got 1
-FAIL neg template_hash_const: reject returns nil (got <function>)
-FAIL neg template_hash_const: reject returns non-empty error string
-FAIL neg template_hash_const: stats.rejected expected 15 got 14
-FAIL neg template_hash_const: stats.compiled expected 1 got 2
-FAIL neg template_hash_dyn: reject returns nil (got <function>)
-FAIL neg template_hash_dyn: reject returns non-empty error string
-FAIL neg template_hash_dyn: stats.rejected expected 15 got 14
-FAIL neg template_hash_dyn: stats.compiled expected 2 got 3
-FAIL negative corpus compiled: stats.compiled expected 0 got 3
-FAIL negative corpus rejected count: stats.rejected expected 44 got 41
-```
+### 6.3 TDUP contract amendment and positive verification
 
-Exact failure list for adapted `xi_ssa_diff.lua`:
+Lead decision: `BC_TDUP`/template tables are accepted as a documented M1
+extension, not an implementation defect. Implementation evidence and source
+audit:
 
-```
-FAIL neg template_table: reject returns nil (got <function>)
-FAIL neg template_table: reject returns non-empty error string
-FAIL neg template_table: stats.rejected expected 8 got 7
-FAIL neg template_table: stats.compiled expected 0 got 1
-FAIL negative corpus compiled: stats.compiled expected 0 got 1
-FAIL negative corpus rejected count: stats.rejected expected 22 got 21
-```
+* `src/lj_xi.h` IR `XI_OP_TDUP` stores only an integer proto KGc index (no GC
+  pointer in sidecar IR); `src/lj_xi_lower.c` accepts `BC_TDUP`, emits
+  `XI_OP_TDUP`, verifier `xi_vtab` checks bounds/tag, and local-table provenance
+  treats `XI_OP_TDUP` as local alongside `XI_OP_TNEW` through MOV/PHI.
+* `src/lj_xi.c` runtime executes `lj_tab_dup` into a fresh table; template is
+  rooted by the owning prototype; returned table is a local table with normal
+  `TSET*` write barriers.
+* Base dump support (`src/lj_bcwrite.c` `BCDUMP_KGC_TAB`, `src/lj_bcread.c`
+  `bcread_ktab`) already serializes/restores template tables; deterministic
+  mode `string.dump(fn,"d")` sorts hash keys canonically.
 
-### 6.3 Defect report (single root cause: H13)
+Independent positive coverage added (commits `6ccb609`, `725f84d`):
 
-**Defect: `BC_TDUP`/`XI_OP_TDUP` template tables are accepted and executed,
-contrary to the M1 contract that TDUP/template tables reject cleanly with
-`nil, non-empty err`.**
+* M1 harness removed `template_array`/`template_hash_const`/
+  `template_hash_dyn` negative probes and added:
+  `td_array_const`, `td_hash_const` (nil marker + pairs count), `td_mixed_overlay`,
+  `td_nil_marker_overlay`, `td_alias_phi`, `td_nested_templates`,
+  `td_input_overlay`, `td_loop_overlay`; dedicated `td_shared` (template
+  audit, shared template immutability under returned-copy mutation/GC, fresh
+  per-call copies, compile reuse, deterministic dump/reload plus default-dump
+  reload behavior), `td_alias_shared` (MOV/branch), `td_input_holder` (input/
+  template unchanged); GC tests `gc_tdup_*` kept wrappers with template
+  constants intact after originals dropped, `gc_tdup_weak` clearing, and
+  `gc_tdup_barrier` fresh table/string stores across aggressive GC.
+* Adapted M0 diff harness removed `template_table` negative and added
+  `m1_tdup_array/hash/mixed/nested` accepted expanded cases plus
+  shared/alias/input template checks and GC kept-wrapper/weak-key checks.
+* Template presence audited independently via official `jit.util.funck`
+  negative KGc indices (table values in prototype constant pool).
 
-Exact minimal reproducer (run in candidate binary):
+Results: all positive TDUP differential, template immutability, fresh-copy
+isolation, nil-marker, variable/input/loop overlay, alias/PHI, nested-template,
+compile-reuse, dump/reload/recompile, weak-key and GC/write-barrier checks pass
+under default JIT and `-joff`, repeated runs, and ASan/UBSan. No TDUP runtime
+defect (marker/scalar semantics, GC rooting, write barriers, or dump behavior)
+was observed.
 
-```lua
-local xi = require("jit.xi")
-local f1 = function() local t = {1, 2}; return t[1] + 1 end
-local f2 = function() local t = {a = 1}; return t.a + 1 end
-local f3 = function(x) local t = {a = x}; return t.a end
-print(xi.compile(f1))  -- actual: function (wrapper), nil; expected: nil, string
-print(xi.compile(f2))  -- actual: function (wrapper), nil; expected: nil, string
-print(xi.compile(f3))  -- actual: function (wrapper), nil; expected: nil, string
-```
-
-Observed stats: `compiled` increments by 1 and `rejected` does not increment
-for each of `f1`/`f2`/`f3`; wrappers execute and match original results
-semantically, but compile acceptance violates the stated external-effect /
-unsupported-feature rejection invariant. Implementation evidence:
-
-* `src/lj_xi_lower.c`: `xi_op_supported()` lists `BC_TDUP`; `xi_lower_data()`
-  emits `XI_OP_TDUP`; verifier accepts `XI_OP_TDUP` with `xi_vtab`; local-table
-  provenance explicitly treats `XI_OP_TDUP` as local.
-* `src/lj_xi.c`: `XI_OP_TDUP` runtime path calls `lj_tab_dup`; `test/v3/xi_ssa_m1.lua`
-  compiles `mkconst`/`mkbyte`/template tests; `v3/docs/XI_SSA_M1.md` documents
-  `BC_TDUP` as an accepted M1 bytecode.
-* `test/v3/xi_ssa_m0.lua` was changed by implementation commit `4f74207` from
-  `reject_table` with template `{1, 2}; a+t[1]` to `{1, 2}; a+#t` to avoid
-  this rejection.
-
-Action needed from main: either (a) implementation rejects `BC_TDUP`/template
-tables (and restores a template-table negative test) so the original M1
-contract holds, or (b) explicitly amend the M1 contract to accept TDUP as a
-documented extension; in case (b) verifier must transparently remove the TDUP
-negatives from both diff harnesses, add positive TDUP differential/GC/dump
-coverage, and rerun. Verifier did not edit implementation or silently relax the
-contract.
+**Dump-order observation (harness amendment `725f84d`):** default
+`string.dump(fn)` serializes hash-template nodes in physical hash-slot order
+(`src/lj_bcwrite.c` uses sorted order only when `BCDUMP_F_DETERMINISTIC` flag
+`"d"` is requested). Reloading a hash-template dump can therefore arrange
+hash slots differently, so default dump bytes after reload are not guaranteed
+byte-identical even though compile does not alter dumps and reloaded behavior
+is exact. This is existing base v3 dump behavior (implementation docs/test
+explicitly use deterministic `string.dump(...,"d")` for TDUP templates), not a
+TDUP semantics/compile defect. The harness uses deterministic mode for
+hash-template byte-identity reload/recompile checks while separately checking
+default dump invariance across compile and default-dump reload semantics.
 
 ### 6.4 Hypothesis verdicts
 
 | Hypothesis | Verdict | Evidence |
 | --- | --- | --- |
-| H11 API/stats/selftest | PASS | Harness 6366-check run verifies module/API, required six stats fields, reset zero, reuse deltas, extra `midfallbacks`/`deopts` semantics, selftest true start/end. Source audit confirms verifier selftest known-good M0/M1/M1-PHI templates and listed negative mutations; minor non-blocking note: selftest does not exercise the verifier's bad-TDUP-index mutation, and verifier does not cross-check `numparams`/`framesize`/`proto_sizebc` against owning proto (IR is internal, not Lua-reachable). |
-| H12 M1 accepted semantics | PASS | All positive M1 differential/identity/string/local-table/PHI/raw-read vectors pass default/`-joff`, including general TValue types, returned mixed tables, string constants/escapes/equality, input table immutability, reload/dump identity; no result mismatches. |
-| H13 external-effect/rejection invariant | **FAIL** | All required rejects pass except TDUP/template tables (`template_array`, `template_hash_const`, `template_hash_dyn`, adapted `template_table`); exact reproducer in 6.3. |
-| H14 entry guards / metatable reads | PASS | Numeric-required entry fallback history preserved (`executed`/`xi_insns` unchanged), general TValue params accepted, metatable table reads exact `__index` side effects/fallback, non-table reads exact via fallback, input tables unchanged. |
-| H15 runtime guards / deferred fallback | PASS | Arithmetic/mod/unm/ordered non-number and metamethod cases match exact pcall result/error and side-effect counts; scalar equality exact, non-scalar/`__eq` fallback exact; truthiness/NOT all-types exact; unsupported keys exact fallback/errors; local mutations before mid-run fallback safe and input unchanged; tightened counters (`fallbacks+1`, `executed` unchanged, dynamic `xi_insns` partial increase, optional mid-run counters +1) all pass. |
-| H16 GC/rooting/weak/large | PASS | 2000-table loop, kept/dropped wrappers/string constants, weak-key clearing, weak-table input reads, large ndefs/60 local tables, 120 dynamic and 40 rejection stress calls all match original after GC; source audit confirms stack-slot rooting, recomputed `vals` after GC/allocation paths, write barriers on every TSET, proto-rooted constants; no sanitizer errors in xi code. |
-| H17 hook honesty/stats/determinism | PASS | Zero original-source line events on accepted XI calls; fallback line sequences match direct original; hook/fallback/success stats exact; hot 3000 accepted/4000 mixed (800 fallback) results and counters exact; deterministic identical output default/`-joff` and repeats. |
-| H18 build/regression/sanitizer integrity | **FAIL (blocked solely by H13)** | Build clean, version numeric, m0/m1/three focused regression tests and 46 filtered `test/v3` files pass both modes, doc_check passes; full `run.sh` and sanitizer aggregate fail only because the two strict TDUP diff expectations fail; no `lj_xi*` sanitizer findings. |
+| H11 API/stats/selftest | PASS | Final 8273-check run verifies module/API, required six stats fields, reset zero, reuse deltas, extra `midfallbacks`/`deopts` semantics, selftest true start/end. Source audit confirms verifier selftest known-good M0/M1/M1-PHI templates and negative mutations for string const tag/index, TNEW hbits, raw table ops/types/operands/keys, non-local table store and PHI local-table merge. One non-blocking coverage gap noted under remaining risks: selftest lacks a dedicated bad-TDUP-index/tag mutation (the live verifier does check `xi_vtab` for `XI_OP_TDUP`) and does not cross-check `numparams`/`framesize`/`proto_sizebc` against owning proto (IR internal only). |
+| H12 M1 accepted semantics | PASS | All positive differential/identity/string/local-TNEW/PHI/raw-read and accepted TDUP/template differential vectors pass default/`-joff` with exact results and no fallback; includes array/hash/nil-marker/variable-overlay/nested/alias/loop/input-template shapes, template audit, fresh copies, dump/reload/recompile and compile reuse. |
+| H13 external-effect/rejection invariant | PASS | All required rejects (stores to input/loaded/PHI-nonlocal tables, calls/globals/upvalues/varargs/closures/multi-return/FFI/coroutines/ops/numeric-for/LEN/CAT/metamethod shapes) cleanly reject with nil+nonempty error string, exact counters, dump invariance/reload; non-function inputs reject without throw; TDUP is accepted positive extension per amendment and excluded from reject corpus. |
+| H14 entry guards / metatable reads | PASS | Numeric-required entry fallback preserved (`fallbacks+1`, `executed`/`xi_insns` unchanged), general TValue params accepted on XI path, metatable table reads exact `__index` side effects/fallback, non-table reads exact via fallback, input tables unchanged. |
+| H15 runtime guards / deferred fallback | PASS | Arithmetic/mod/unm/ordered non-number and metamethod cases match exact pcall result/error and side-effect counts; scalar equality exact, non-scalar/`__eq` fallback exact; truthiness/NOT all-types exact; unsupported keys exact fallback/errors; local mutations before mid-run fallback safe and input unchanged; documented mid-run counters (`fallbacks+1`, `midfallbacks+1`, `deopts+1`, `executed` unchanged, dynamic `xi_insns` partial increase / static unchanged) all pass. |
+| H16 GC/rooting/weak/large | PASS | 2000-table loop, kept/dropped wrappers/string constants, TDUP template constants after originals dropped, TDUP weak-result clearing, TDUP write-barrier stress, weak-table input reads, large ndefs/60 local tables, 120 dynamic and 40 rejection stress calls all match original/expected after GC; source audit confirms stack-slot rooting, recomputed `vals` after GC/allocation, template proto rooting, write barriers on every TSET; no sanitizer errors in xi code. |
+| H17 hook honesty/stats/determinism | PASS | Zero original-source line events on accepted XI calls; fallback line sequences match direct original; hook/fallback/success stats exact; hot 3000 accepted/4000 mixed (800 fallback) results and counters exact; byte-identical harness output across default/`-joff` and repeated runs (`m1_diff` 6 runs identical; `xi_ssa_diff` 4 runs identical). |
+| H18 build/regression/sanitizer integrity | PASS | Build clean `build_rc=0`, `warn_count=0`, numeric version `2.1.1798310321`; `xi_ssa_m0`/`xi_ssa_m1` pass both modes; adapted `xi_ssa_diff` passes both modes (13285 checks); `xi_ssa_m1_diff` passes both modes (8273 checks) with identical outputs; full `sh test/v3/run.sh` rc=0 with 100 entries/0 failures; `doc_check.sh` rc=0; full ASan/UBSan script rc=0 (`ASAN/UBSAN CHECKS PASSED`), no `lj_xi*` findings. |
 
 ### 6.5 Source audit notes (correctness / UB / GC / rooting / barriers)
 
 * IR contains no GC pointers: constants store scalar values or prototype KGc
-  indices; `xi_kgc`/`xi_kstr`/`xi_vstr` validate/bounds-check against
-  `pt->sizekgc`; TNEW/TDUP encoding matches `vm_x64.dasc` including the
+  indices; `xi_kgc`/`xi_kstr`/`xi_vstr`/`xi_vtab` validate/bounds-check against
+  `pt->sizekgc` and expected tags; `XIConst` padding is zeroed (commit
+  `3d6b80a`). TNEW/TDUP encoding matches `vm_x64.dasc` including the
   `0x7ff -> 0x801` array-size rule and `hbits = d >> 11`.
 * TNEW/TDUP call `lj_gc_check_fixtop(L)` before allocation like VM, and
   recompute `vals = L->top - ndefs` after GC step/allocation; all SSA values
-  remain in `TValue` slots rooted by `L->top`. A finalizer call on the same
-  thread restores the stack top to the pre-call marker (verified against
-  `gc_call_finalizer`/`lj_vm_pcall` layout), so slot recovery remains correct.
+  remain in `TValue` slots rooted by `L->top`. TDUP template tables are rooted
+  through the owning prototype (never exposed to Lua computations); a finalizer
+  call on the same thread restores the stack top to the pre-call marker
+  (verified against `gc_call_finalizer`/`lj_vm_pcall` layout), so slot recovery
+  remains correct.
 * Raw TGET/TSET paths guard table type and `metatable == NULL`, key guards
   reject nil/NaN/table/function keys via exact fallback, and TGETS/TGETB use
   raw lookup helpers. TSET paths recompute `vals` after `lj_tab_set` (which can
   allocate/rehash/GC), copy the value from rooted slots, and call
   `lj_gc_barriert(L, t, dst)` on every store. Local-table provenance is a
-  greatest fixed point over MOV/PHI; all non-local TSET bases reject.
-* `XI_OP_TDUP` acceptance is the contract defect above; its runtime handling
-  (`lj_tab_dup`, template rooted by proto) did not produce semantic or GC
-  failures in tested vectors.
+  greatest fixed point over MOV/PHI, including TNEW and TDUP; all non-local
+  TSET bases reject.
+* TDUP runtime path: `lj_tab_dup` copies same asize/hmask, removes `nomm`,
+  replaces template nil-marker table values with nil, relocates `next`, and
+  returns a fresh local table; TSET barriers and GC rooting apply identically
+  to TNEW tables. Template hash serialization/dump behavior is as noted in 6.3.
 * Fallback resets `L->top = L->base + nargs`, checks stack space, pushes the
-  original closure and original arguments, invokes `lua_call` with multret,
-  and returns exact result count; entry and mid-run counters match
+  original closure and arguments, invokes `lua_call` with multret, and returns
+  exact result count; entry and mid-run counters match
   `v3/docs/XI_SSA_M1.md` (entry: `fallbacks++`, no XI insns; mid-run:
   `fallbacks++`, `midfallbacks++`, `deopts++`, partial `xi_insns`, `executed`
-  unchanged; successful return `executed++`). This supersedes the
-  pre-observation loose delta in section 4; harness commit `ab96dd4`
-  tightened to the documented/source policy and all non-TDUP vectors pass.
+  unchanged; successful return `executed++`). Harness commit `ab96dd4` encodes
+  this and all vectors pass.
 * No UB/ASan findings in `src/lj_xi*.c`/`lj_xi.h` in source inspection or
   sanitizer runs; only pre-existing core recover-mode UBSan diagnostics
-  observed (`lj_emit_x86.h`, `lj_asm_x86.h`, `lj_parse.c`, `lj_func.c:153`,
-  `lib_jit.c:850`).
+  observed (`lj_emit_x86.h`, `lj_asm_x86.h`, `lj_asm.c`, `lj_parse.c`,
+  `lj_func.c:153`, `lib_jit.c:850`).
 
 ### 6.6 ASan/UBSan record
 
-Remote command (workspace preserved under `/workspace/asan_build`):
+Remote command actually run:
 
 ```sh
-V3_ASAN_BUILD_DIR=/workspace/asan_build V3_ASAN_KEEP_BUILD=1 \
-  V3_ASAN_SKIP_SELFHOST=1 V3_JOBS=8 ASAN_OPTIONS=detect_leaks=0 \
-  V3_ASAN_STRICT_UB=0 V3_TEST_TIMEOUT=180 bash v3/scripts/asan.sh
+flock /workspace/luajit3/run.lock timeout 900 \
+  python3 /home/node/.pi/agent/skills/openwrt-docker-build/scripts/owbuild.py \
+  run --name luajit3_verify_m1 -- bash -lc \
+  'cd /workspace; V3_ASAN_BUILD_DIR=/workspace/asan_build \
+   V3_ASAN_STRICT_UB=0 bash v3/scripts/asan.sh > xi_asan.log 2>&1'
 ```
 
-* Build: `PASS ASan/UBSan build (76s; version=1798310321)`.
-* Selected 51 test files x 2 modes; all non-XI tests pass; `xi_ssa_m0.lua` and
-  `xi_ssa_m1.lua` PASS both modes (`ub=41/5` and `42/5` recoverable legacy core
-  diagnostics, no ASan errors).
-* `xi_ssa_m1_diff.lua` and adapted `xi_ssa_diff.lua` fail only the same TDUP
-  contract checks (`checks=6366 failures=14` and `checks=12707 failures=6`);
-  `AddressSanitizer|LeakSanitizer` hits = 0 in all xi logs; UBSan source
-  references are only pre-existing core files, none in `lj_xi*` or
-  `lj_xi_lower.c`.
-* Script aggregate `ASAN/UBSAN CHECKS FAILED` is caused solely by the TDUP
-  harness failures in recover mode; no new sanitizer finding for M1 code.
+* Build: `PASS ASan/UBSan build (70s; version=1798310321)`; script finished
+  `asan_rc=0` and `ASAN/UBSAN CHECKS PASSED`.
+* Selected 51 test files x 2 modes; all pass in recover mode, including new
+  TDUP/GC/dump coverage; selfhost ASan/UBSan tests also pass.
+* XI logs (`asan_build/test-xi_ssa*.log`): `AddressSanitizer`/`LeakSanitizer`
+  hits = 0 for every XI test/mode. UBSan recover-mode diagnostic line counts:
+  `xi_ssa_diff` 55 default / 8 `-joff`; `xi_ssa_m0` 41 / 5; `xi_ssa_m1` 43 / 5;
+  `xi_ssa_m1_diff` 58 / 8. Source references are only pre-existing core files
+  (`lj_emit_x86.h`, `lj_asm_x86.h`, `lj_asm.c`, `lj_parse.c`, `lj_func.c:153`,
+  `lib_jit.c:850`), **none in `lj_xi*` or `lj_xi_lower.c`**.
+* Recover-mode legacy core UBSan diagnostics are known/tolerated by
+  `asan.sh` with `V3_ASAN_STRICT_UB=0`; no M1-specific sanitizer finding.
 
-### 6.7 Transparent post-observation harness amendments
+### 6.7 Transparent harness/proof amendments
 
-* `90f5c95`: fixed vector packing (`A(vc[2])` not two positional args),
-  corrected `__add` metamethod expected result `55`, and split hook fallback
-  checks into entry vs runtime (`executed`/partial `xi_insns`).
-* `f90f62f`: isolated the adapted M0 diff TDUP negative probe by changing
-  repeat/GC negative loops from template-table constructions to still-rejected
-  input-table stores, so only one explicit template-table probe reports the
-  contract mismatch instead of 65 cascaded counter failures.
-* `ab96dd4`: after reading final implementation docs/source, tightened
-  mid-run counters (`executed` unchanged, dynamic `xi_insns` strictly increases,
-  static unchanged, optional `midfallbacks`/`deopts` exact increments) and
-  table-key guard expectations (valid scalar keys accepted on XI path,
-  nil/NaN/table/function keys exact fallback); all tightened non-TDUP checks
-  pass in both modes.
-* No implementation files were modified. Proof/harness updates are committed
-  only on `v3/core-xi-m1-verify`; candidate copy used `git archive` plus
-  verifier overlay.
+* `90f5c95`: fixed vector packing, `__add` metamethod expected result, and
+  split hook fallback checks into entry vs runtime.
+* `f90f62f`: isolated adapted M0 diff TDUP negative probe by changing repeat/GC
+  negative loops to still-rejected input-table stores.
+* `ab96dd4`: tightened documented mid-run counters and table-key guard
+  expectations after source/doc inspection; all non-TDUP vectors passed.
+* `6ccb609`: after lead decision, removed TDUP rejection probes from both
+  harnesses and added independent positive TDUP differential, template
+  immutability/fresh-copy/alias/PHI/nested/input/loop, compile reuse, dump,
+  and GC/weak/barrier coverage.
+* `725f84d`: after observing that default `string.dump` hash-template bytes
+  can differ after reload due to physical hash-slot ordering while semantic
+  checks passed, switched hash-template byte-identity reload/recompile checks
+  to deterministic mode `string.dump(fn,"d")`; retained default dump compile
+  invariance and default-dump reload behavior checks. This exposes base v3
+  dump ordering behavior rather than weakening any semantic or TDUP oracle.
+* No implementation files were modified by the verifier. Proof/harness
+  updates are committed only on `v3/core-xi-m1-verify`; candidate copy used
+  `git archive` plus verifier overlay.
 
 ### 6.8 Remaining risks / gaps
 
-* TDUP contract decision above is the blocking issue.
-* GC finalizers during internal local-table allocation can run arbitrary user
-  code at GC scheduling points; the implementation docs acknowledge this and
+* No functional defect remains under the lead-amended contract; H11–H18 all
+  pass.
+* Default `string.dump(fn)` for hash template tables is non-canonical in hash
+  node order (existing base v3 behavior); deterministic `"d"` mode is
+  canonical and reload/recompile byte-identical. Both default and deterministic
+  dumps reload and execute correctly; documented in `v3/docs/XI_SSA_M1.md`.
+* GC finalizers during internal local-table/TDUP allocation can run arbitrary
+  user code at GC scheduling points; implementation docs acknowledge this and
   no external Lua reference exists to local tables before return, but finalizer
   side-effect ordering relative to a mid-run fallback is not explicitly
-  differential-tested in this harness (weak-table GC behavior is tested).
-* Verifier hardening gaps noted in H11 (proto metadata cross-check and TDUP
-  negative selftest) are not reachable through public API because IR attachment
-  is internal only.
+  differential-tested in this harness.
+* Minor non-blocking selftest coverage gap: verifier validates bad TDUP
+  constant index/tag (`xi_vtab`) and string constant indices, but
+  `lj_xi_verify_selftest` has no dedicated known-good/negative TDUP template
+  mutation, and does not cross-check `numparams`/`framesize`/`proto_sizebc`
+  against owning proto; these paths are internal-only and not reachable through
+  public Lua API.
