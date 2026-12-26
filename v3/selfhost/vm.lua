@@ -1,0 +1,745 @@
+-- v3/selfhost/vm.lua
+-- Executable SSA IR interpreter written in pure Lua 5.1.
+--
+-- Design highlights:
+--  * Values live in a per-call array indexed by static SSA value id. Constants
+--    occupy ids 1..proto.nconst and are copied in at frame entry.
+--  * PHIs at block entry are executed as parallel copies: all incoming values
+--    are read into a reusable temporary array before any phi destination is
+--    written (required for swap cycles across loop backedges).
+--  * Guest closures are host function objects tagged in a weak-keyed (or
+--    out-of-band if the host itself is this VM) table, so type()/identity work.
+--  * Guest tables are ordinary host tables. Guest metatables are kept in an
+--    out-of-band map so layered self-hosting never collides with host metas.
+--  * Captured locals are heap cells ({v=...}); closures capture cell objects.
+--  * Calls between VM closures use an explicit frame stack (no host recursion
+--    for guest->guest calls); pcall re-enters run_closure safely on the host
+--    stack (bootstrap floor).
+--
+-- Load-time bootstrap primitives (resolved from the enclosing runtime's
+-- globals, so the same source runs on host LuaJIT and inside another copy of
+-- this VM):
+--   type, tostring, tonumber, error, select, unpack, setmetatable,
+--   rawget, rawset, next
+
+local type = type
+local tostring = tostring
+local tonumber = tonumber
+local error = error
+local select = select
+local unpack = unpack
+local setmetatable = setmetatable
+local rawget = rawget
+local rawset = rawset
+
+local M = {}
+
+local function pack(...)
+  return { n = select("#", ...), ... }
+end
+
+local EMPTY_TUPLE = { n = 0 }
+
+local function init_vals(proto)
+  local vals = {}
+  local cs = proto.consts
+  local nc = proto.nconst or 0
+  for i = 1, nc do
+    vals[i] = cs[i]
+  end
+  return vals
+end
+
+-- ---------------------------------------------------------------------------
+-- Metamethod / value helpers
+-- ---------------------------------------------------------------------------
+local function call_mm(self, h, a, b)
+  local res = self:call(h, { n = 2, [1] = a, [2] = b })
+  return res[1]
+end
+
+local function getmeta_field(self, v, name)
+  local mt = self.metatables[v]
+  if mt == nil then
+    local tv = type(v)
+    if tv == "string" then mt = self.string_meta end
+  end
+  if mt == nil then return nil end
+  return mt[name]
+end
+
+local function to_number(v)
+  local tv = type(v)
+  if tv == "number" then return v end
+  if tv == "string" then return tonumber(v) end
+  return nil
+end
+
+local function gettable_depth(self, t, k, depth)
+  if depth > 200 then error("loop in gettable", 0) end
+  local tv = type(t)
+  if tv == "table" then
+    local v = t[k]
+    if v ~= nil then return v end
+  elseif tv == "string" then
+    -- fall through to string metatable __index
+  else
+    error("attempt to index a " .. tv .. " value", 0)
+  end
+  local h = getmeta_field(self, t, "__index")
+  if h ~= nil then
+    if type(h) == "table" then
+      return gettable_depth(self, h, k, depth + 1)
+    elseif type(h) == "function" then
+      local res = self:call(h, { n = 2, [1] = t, [2] = k })
+      return res[1]
+    else
+      local res = self:call(h, { n = 2, [1] = t, [2] = k })
+      return res[1]
+    end
+  end
+  return nil
+end
+
+local function settable_depth(self, t, k, v, depth)
+  if depth > 200 then error("loop in settable", 0) end
+  local tv = type(t)
+  if tv ~= "table" then
+    error("attempt to index a " .. tv .. " value", 0)
+  end
+  local old = t[k]
+  if old ~= nil then
+    t[k] = v
+    return
+  end
+  local m = self.metatables[t]
+  local h = nil
+  if m ~= nil then h = m.__newindex end
+  if h ~= nil then
+    if type(h) == "table" then
+      return settable_depth(self, h, k, v, depth + 1)
+    elseif type(h) == "function" then
+      self:call(h, { n = 3, [1] = t, [2] = k, [3] = v })
+      return
+    else
+      self:call(h, { n = 3, [1] = t, [2] = k, [3] = v })
+      return
+    end
+  end
+  t[k] = v
+end
+
+local function eq_value(self, a, b)
+  if a == b then return true end
+  if type(a) == "table" and type(b) == "table" then
+    local ha = getmeta_field(self, a, "__eq")
+    local hb = getmeta_field(self, b, "__eq")
+    if ha ~= nil and hb ~= nil and ha == hb then
+      local r = call_mm(self, ha, a, b)
+      return (r ~= nil and r ~= false)
+    end
+  end
+  return false
+end
+
+local function lt_value(self, a, b)
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then return a < b end
+  if ta == "string" and tb == "string" then return a < b end
+  local h = getmeta_field(self, a, "__lt")
+  if h == nil then h = getmeta_field(self, b, "__lt") end
+  if h ~= nil then
+    local r = call_mm(self, h, a, b)
+    return (r ~= nil and r ~= false)
+  end
+  error("attempt to compare " .. ta .. " with " .. tb, 0)
+end
+
+local function le_value(self, a, b)
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then return a <= b end
+  if ta == "string" and tb == "string" then return a <= b end
+  local h = getmeta_field(self, a, "__le")
+  if h == nil then h = getmeta_field(self, b, "__le") end
+  if h ~= nil then
+    local r = call_mm(self, h, a, b)
+    return (r ~= nil and r ~= false)
+  end
+  -- Lua 5.1 fallback: a <= b  <=>  not (b < a)
+  local hlt = getmeta_field(self, a, "__lt")
+  if hlt == nil then hlt = getmeta_field(self, b, "__lt") end
+  if hlt ~= nil then
+    return not lt_value(self, b, a)
+  end
+  error("attempt to compare " .. ta .. " with " .. tb, 0)
+end
+
+local function fn_add(a, b) return a + b end
+local function fn_sub(a, b) return a - b end
+local function fn_mul(a, b) return a * b end
+local function fn_div(a, b) return a / b end
+local function fn_mod(a, b) return a % b end
+local function fn_pow(a, b) return a ^ b end
+
+local function arith_value(self, a, b, mm, fn)
+  local na = to_number(a)
+  local nb = to_number(b)
+  if na ~= nil and nb ~= nil then
+    return fn(na, nb)
+  end
+  local h = getmeta_field(self, a, mm)
+  if h == nil then h = getmeta_field(self, b, mm) end
+  if h ~= nil then return call_mm(self, h, a, b) end
+  local bad = type(a)
+  if na ~= nil then bad = type(b) end
+  error("attempt to perform arithmetic on a " .. bad .. " value", 0)
+end
+
+local function concat_value(self, a, b)
+  local ta, tb = type(a), type(b)
+  if (ta == "string" or ta == "number") and (tb == "string" or tb == "number") then
+    local sa
+    if ta == "string" then sa = a else sa = tostring(a) end
+    local sb
+    if tb == "string" then sb = b else sb = tostring(b) end
+    return sa .. sb
+  end
+  local h = getmeta_field(self, a, "__concat")
+  if h == nil then h = getmeta_field(self, b, "__concat") end
+  if h ~= nil then return call_mm(self, h, a, b) end
+  local bad = ta
+  if ta == "string" or ta == "number" then bad = tb end
+  error("attempt to concatenate a " .. bad .. " value", 0)
+end
+
+-- ---------------------------------------------------------------------------
+-- Frame / call machinery
+-- ---------------------------------------------------------------------------
+local function make_frame_args(clos, args)
+  local p = clos.proto
+  local vals = init_vals(p)
+  local np = p.nparams or 0
+  local an = args.n or 0
+  local params = p.params
+  for i = 1, np do
+    if i <= an then vals[params[i]] = args[i] else vals[params[i]] = nil end
+  end
+  local va = nil
+  if p.is_vararg then
+    va = { n = 0 }
+    local k = 0
+    for i = np + 1, an do
+      k = k + 1
+      va[k] = args[i]
+    end
+    va.n = k
+  end
+  return {
+    closure = clos, proto = p, vals = vals, varargs = va,
+    block = 1, prevblock = 0, pc = 1, tmp = {},
+    ret_frame = nil, ret_mode = 0, ret_dst = nil,
+  }
+end
+
+local function make_frame_call(clos, caller_vals, fixed, multi_id)
+  local p = clos.proto
+  local vals = init_vals(p)
+  local nf = #fixed
+  local mt = nil
+  if multi_id ~= nil then mt = caller_vals[multi_id] end
+  local nm = 0
+  if mt ~= nil then nm = mt.n or 0 end
+  local nact = nf + nm
+  local function arg_at(i)
+    if i <= nf then return caller_vals[fixed[i]] end
+    local j = i - nf
+    if mt ~= nil and j <= nm then return mt[j] end
+    return nil
+  end
+  local np = p.nparams or 0
+  local params = p.params
+  for i = 1, np do
+    if i <= nact then vals[params[i]] = arg_at(i) else vals[params[i]] = nil end
+  end
+  local va = nil
+  if p.is_vararg then
+    va = { n = 0 }
+    local k = 0
+    for i = np + 1, nact do
+      k = k + 1
+      va[k] = arg_at(i)
+    end
+    va.n = k
+  end
+  return {
+    closure = clos, proto = p, vals = vals, varargs = va,
+    block = 1, prevblock = 0, pc = 1, tmp = {},
+    ret_frame = nil, ret_mode = 0, ret_dst = nil,
+  }
+end
+
+local function enter_block(frame, bid, prev, stats)
+  frame.block = bid
+  frame.prevblock = prev
+  frame.pc = 1
+  local b = frame.proto.blocks[bid]
+  local phis = b.phis
+  local n = #phis
+  if stats ~= nil then
+    stats.blocks = stats.blocks + 1
+    if n > 0 then
+      stats.phi_blocks = stats.phi_blocks + 1
+      stats.phi_exec = stats.phi_exec + n
+    end
+  end
+  if n > 0 then
+    local tmp = frame.tmp
+    local vals = frame.vals
+    for i = 1, n do
+      local phi = phis[i]
+      local args = phi.args
+      local v = nil
+      for j = 1, #args do
+        local a = args[j]
+        if a.pred == prev then
+          v = vals[a.val]
+          break
+        end
+      end
+      tmp[i] = v
+    end
+    for i = 1, n do
+      vals[phis[i].dst] = tmp[i]
+    end
+  end
+end
+
+local function resolve_callable(self, f, args)
+  local tries = 0
+  while type(f) ~= "function" do
+    local h = getmeta_field(self, f, "__call")
+    if h == nil then
+      error("attempt to call a " .. type(f) .. " value", 0)
+    end
+    local n = args.n or 0
+    local na = { n = n + 1 }
+    na[1] = f
+    for i = 1, n do na[i + 1] = args[i] end
+    args = na
+    f = h
+    tries = tries + 1
+    if tries > 64 then error("'__call' chain too long", 0) end
+  end
+  return f, args
+end
+
+local function write_result(frame, dst, mode, res)
+  if mode == 1 then
+    frame.vals[dst] = res[1]
+  elseif mode == 2 then
+    frame.vals[dst] = res
+  end
+end
+
+local function build_args_table(caller_vals, fixed, multi_id, prepend)
+  local n = 0
+  local a = {}
+  if prepend ~= nil then
+    n = 1
+    a[1] = prepend
+  end
+  for j = 1, #fixed do
+    n = n + 1
+    a[n] = caller_vals[fixed[j]]
+  end
+  if multi_id ~= nil then
+    local mt = caller_vals[multi_id]
+    if mt ~= nil then
+      local nm = mt.n or 0
+      for j = 1, nm do
+        n = n + 1
+        a[n] = mt[j]
+      end
+    end
+  end
+  a.n = n
+  return a
+end
+
+local function run_closure(self, fn, clos, args)
+local O = self.O
+local closures = self.closures
+local stats = self.stats
+if stats ~= nil then stats.frames = stats.frames + 1 end
+local frames = {}
+local nframes = 1
+local frame = make_frame_args(clos, args)
+frames[1] = frame
+enter_block(frame, 1, 0, stats)
+
+while true do
+  local proto = frame.proto
+  local vals = frame.vals
+  local b = proto.blocks[frame.block]
+  local instrs = b.instrs
+  local pc = frame.pc
+  if pc <= #instrs then
+    local ins = instrs[pc]
+    frame.pc = pc + 1
+    local op = ins[1]
+    if stats ~= nil then stats.instr = stats.instr + 1 end
+    if op == O.ADD then
+      local a = vals[ins[3]]
+      local bb = vals[ins[4]]
+      if type(a) == "number" and type(bb) == "number" then
+        vals[ins[2]] = a + bb
+      else
+        vals[ins[2]] = arith_value(self, a, bb, "__add", fn_add)
+      end
+    elseif op == O.SUB then
+      local a = vals[ins[3]]
+      local bb = vals[ins[4]]
+      if type(a) == "number" and type(bb) == "number" then
+        vals[ins[2]] = a - bb
+      else
+        vals[ins[2]] = arith_value(self, a, bb, "__sub", fn_sub)
+      end
+    elseif op == O.MUL then
+      local a = vals[ins[3]]
+      local bb = vals[ins[4]]
+      if type(a) == "number" and type(bb) == "number" then
+        vals[ins[2]] = a * bb
+      else
+        vals[ins[2]] = arith_value(self, a, bb, "__mul", fn_mul)
+      end
+    elseif op == O.DIV then
+      local a = vals[ins[3]]
+      local bb = vals[ins[4]]
+      if type(a) == "number" and type(bb) == "number" then
+        vals[ins[2]] = a / bb
+      else
+        vals[ins[2]] = arith_value(self, a, bb, "__div", fn_div)
+      end
+    elseif op == O.MOD then
+      local a = vals[ins[3]]
+      local bb = vals[ins[4]]
+      if type(a) == "number" and type(bb) == "number" then
+        vals[ins[2]] = a % bb
+      else
+        vals[ins[2]] = arith_value(self, a, bb, "__mod", fn_mod)
+      end
+    elseif op == O.POW then
+      local a = vals[ins[3]]
+      local bb = vals[ins[4]]
+      if type(a) == "number" and type(bb) == "number" then
+        vals[ins[2]] = a ^ bb
+      else
+        vals[ins[2]] = arith_value(self, a, bb, "__pow", fn_pow)
+      end
+    elseif op == O.CONCAT then
+      local a = vals[ins[3]]
+      local bb = vals[ins[4]]
+      local ta, tb = type(a), type(bb)
+      if (ta == "string" or ta == "number") and (tb == "string" or tb == "number") then
+        if ta == "number" then a = tostring(a) end
+        if tb == "number" then bb = tostring(bb) end
+        vals[ins[2]] = a .. bb
+      else
+        vals[ins[2]] = concat_value(self, a, bb)
+      end
+    elseif op == O.EQ then
+      vals[ins[2]] = eq_value(self, vals[ins[3]], vals[ins[4]])
+    elseif op == O.NE then
+      vals[ins[2]] = not eq_value(self, vals[ins[3]], vals[ins[4]])
+    elseif op == O.LT then
+      vals[ins[2]] = lt_value(self, vals[ins[3]], vals[ins[4]])
+    elseif op == O.LE then
+      vals[ins[2]] = le_value(self, vals[ins[3]], vals[ins[4]])
+    elseif op == O.GT then
+      vals[ins[2]] = lt_value(self, vals[ins[4]], vals[ins[3]])
+    elseif op == O.GE then
+      vals[ins[2]] = le_value(self, vals[ins[4]], vals[ins[3]])
+    elseif op == O.UNM then
+      local a = vals[ins[3]]
+      if type(a) == "number" then
+        vals[ins[2]] = -a
+      else
+        local na = to_number(a)
+        if na ~= nil then
+          vals[ins[2]] = -na
+        else
+          local h = getmeta_field(self, a, "__unm")
+          if h ~= nil then
+            vals[ins[2]] = call_mm(self, h, a, a)
+          else
+            error("attempt to perform arithmetic on a " .. type(a) .. " value", 0)
+          end
+        end
+      end
+    elseif op == O.NOT then
+      local a = vals[ins[3]]
+      vals[ins[2]] = (a == nil or a == false)
+    elseif op == O.LEN then
+      local a = vals[ins[3]]
+      local ta = type(a)
+      if ta == "string" or ta == "table" then
+        vals[ins[2]] = #a
+      else
+        error("attempt to get length of a " .. ta .. " value", 0)
+      end
+    elseif op == O.TONUM then
+      local v = vals[ins[3]]
+      local n = tonumber(v)
+      if n == nil then
+        local k = ins[4]
+        if k == 1 then error("'for' initial value must be a number", 0)
+        elseif k == 2 then error("'for' limit must be a number", 0)
+        else error("'for' step must be a number", 0) end
+      end
+      vals[ins[2]] = n
+    elseif op == O.FORCMP then
+      local idx = vals[ins[3]]
+      local lim = vals[ins[4]]
+      local stp = vals[ins[5]]
+      vals[ins[2]] = (stp > 0 and idx <= lim) or (stp < 0 and idx >= lim)
+    elseif op == O.TUPLEGET then
+      local t = vals[ins[3]]
+      if t ~= nil then
+        vals[ins[2]] = t[ins[4] + 1]
+      else
+        vals[ins[2]] = nil
+      end
+    elseif op == O.VARARG1 then
+      local va = frame.varargs
+      if va ~= nil then vals[ins[2]] = va[1] else vals[ins[2]] = nil end
+    elseif op == O.VARARGM then
+      local va = frame.varargs
+      if va ~= nil then vals[ins[2]] = va else vals[ins[2]] = EMPTY_TUPLE end
+    elseif op == O.CELLNEW then
+      vals[ins[2]] = { v = vals[ins[3]] }
+    elseif op == O.CELLGET then
+      local c = vals[ins[3]]
+      vals[ins[2]] = c.v
+    elseif op == O.CELLSET then
+      local c = vals[ins[2]]
+      c.v = vals[ins[3]]
+    elseif op == O.GETGLOBAL then
+      local key = vals[ins[3]]
+      vals[ins[2]] = gettable_depth(self, self.globals, key, 0)
+    elseif op == O.SETGLOBAL then
+      local key = vals[ins[2]]
+      local v = vals[ins[3]]
+      settable_depth(self, self.globals, key, v, 0)
+    elseif op == O.GETUPVAL then
+      local uv = frame.closure.upvals[ins[3]]
+      vals[ins[2]] = uv.v
+    elseif op == O.SETUPVAL then
+      local uv = frame.closure.upvals[ins[2]]
+      uv.v = vals[ins[3]]
+    elseif op == O.GETTABLE then
+      vals[ins[2]] = gettable_depth(self, vals[ins[3]], vals[ins[4]], 0)
+    elseif op == O.SETTABLE then
+      settable_depth(self, vals[ins[2]], vals[ins[3]], vals[ins[4]], 0)
+    elseif op == O.NEWTABLE then
+      vals[ins[2]] = {}
+    elseif op == O.SETLISTM then
+      local t = vals[ins[2]]
+      local start = ins[3]
+      local tp = vals[ins[4]]
+      if tp ~= nil then
+        for j = 1, tp.n do
+          t[start + j - 1] = tp[j]
+        end
+      end
+    elseif op == O.CALL0 or op == O.CALL1 or op == O.CALLM then
+      if stats ~= nil then stats.calls = stats.calls + 1 end
+      local mode, dst, callee, fixed, mid
+      if op == O.CALL0 then
+        mode = 0; dst = nil; callee = vals[ins[2]]; fixed = ins[3]; mid = ins[4]
+      elseif op == O.CALL1 then
+        mode = 1; dst = ins[2]; callee = vals[ins[3]]; fixed = ins[4]; mid = ins[5]
+      else
+        mode = 2; dst = ins[2]; callee = vals[ins[3]]; fixed = ins[4]; mid = ins[5]
+      end
+      if type(callee) == "function" then
+        local clos2 = closures[callee]
+        if clos2 ~= nil then
+          local child = make_frame_call(clos2, vals, fixed, mid)
+          child.ret_frame = frame
+          child.ret_mode = mode
+          child.ret_dst = dst
+          nframes = nframes + 1
+          frames[nframes] = child
+          frame = child
+          if stats ~= nil then
+            stats.vm_calls = stats.vm_calls + 1
+            stats.frames = stats.frames + 1
+          end
+          enter_block(child, 1, 0, stats)
+        else
+          if stats ~= nil then stats.host_calls = stats.host_calls + 1 end
+          local a = build_args_table(vals, fixed, mid, nil)
+          local res = pack(callee(unpack(a, 1, a.n)))
+          write_result(frame, dst, mode, res)
+        end
+      else
+        local a = build_args_table(vals, fixed, mid, nil)
+        local fn2, na = resolve_callable(self, callee, a)
+        local clos2 = closures[fn2]
+        if clos2 ~= nil then
+          local child = make_frame_args(clos2, na)
+          child.ret_frame = frame
+          child.ret_mode = mode
+          child.ret_dst = dst
+          nframes = nframes + 1
+          frames[nframes] = child
+          frame = child
+          if stats ~= nil then
+            stats.vm_calls = stats.vm_calls + 1
+            stats.frames = stats.frames + 1
+          end
+          enter_block(child, 1, 0, stats)
+        else
+          if stats ~= nil then stats.host_calls = stats.host_calls + 1 end
+          local res = pack(fn2(unpack(na, 1, na.n)))
+          write_result(frame, dst, mode, res)
+        end
+      end
+    elseif op == O.CLOSURE then
+      local child_proto = proto.protos[ins[3]]
+      local srcs = ins[4]
+      local ups = {}
+      for si = 1, #srcs do
+        local src = srcs[si]
+        if src.kind == 0 then
+          ups[si] = vals[src.val]
+        else
+          ups[si] = frame.closure.upvals[src.idx]
+        end
+      end
+      local cf = function() end
+      closures[cf] = { proto = child_proto, upvals = ups }
+      vals[ins[2]] = cf
+    else
+      error("unknown SSA opcode: " .. tostring(op), 0)
+    end
+  else
+    local term = b.term
+    local top = term[1]
+    if top == O.JMP then
+      local prev = frame.block
+      enter_block(frame, term.target, prev, stats)
+    elseif top == O.BR then
+      local cond = vals[term.cond]
+      local target
+      if cond ~= nil and cond ~= false then target = term.t else target = term.f end
+      local prev = frame.block
+      enter_block(frame, target, prev, stats)
+    elseif top == O.RETURN then
+      local fvals = term.vals
+      local n = #fvals
+      local mt = nil
+      if term.multi ~= nil then mt = vals[term.multi] end
+      local nm = 0
+      if mt ~= nil then nm = mt.n or 0 end
+      local total = n + nm
+      local res = { n = total }
+      for i = 1, n do res[i] = vals[fvals[i]] end
+      if mt ~= nil then
+        for i = 1, nm do res[n + i] = mt[i] end
+      end
+      if stats ~= nil then stats.returns = stats.returns + 1 end
+      local parent = frame.ret_frame
+      if parent == nil then
+        return res
+      end
+      local mode = frame.ret_mode
+      local rd = frame.ret_dst
+      frames[nframes] = nil
+      nframes = nframes - 1
+      frame = parent
+      if mode == 1 then
+        frame.vals[rd] = res[1]
+      elseif mode == 2 then
+        frame.vals[rd] = res
+      end
+    else
+      error("unknown terminator opcode: " .. tostring(top), 0)
+    end
+  end
+end
+end
+
+-- ---------------------------------------------------------------------------
+-- VM object and public API
+-- ---------------------------------------------------------------------------
+local V = {}
+
+function V:getmeta(v)
+  if type(v) == "table" then
+    return self.metatables[v]
+  elseif type(v) == "string" then
+    return self.string_meta
+  end
+  return nil
+end
+
+function V:setmeta(t, mt)
+  if mt == nil then
+    self.metatables[t] = nil
+  else
+    self.metatables[t] = mt
+  end
+end
+
+function V:gettable(t, k)
+  return gettable_depth(self, t, k, 0)
+end
+
+function V:settable(t, k, v)
+  settable_depth(self, t, k, v, 0)
+end
+
+function V:call(fn, args)
+  if args == nil then args = { n = 0 } end
+  if type(fn) == "function" then
+    local clos = self.closures[fn]
+    if clos ~= nil then
+      return run_closure(self, fn, clos, args)
+    end
+  end
+  local f, na = resolve_callable(self, fn, args)
+  local clos = self.closures[f]
+  if clos ~= nil then
+    return run_closure(self, f, clos, na)
+  end
+  return pack(f(unpack(na, 1, na.n or 0)))
+end
+
+function V:call_proto(proto, args)
+  if args == nil then args = { n = 0 } end
+  local clos = { proto = proto, upvals = {} }
+  return run_closure(self, nil, clos, args)
+end
+
+function M.new(lib, opcodes)
+  local vm = {
+    O = opcodes.O,
+    names = opcodes.names,
+    lib = lib,
+    metatables = setmetatable({}, { __mode = "k" }),
+    closures = setmetatable({}, { __mode = "k" }),
+    globals = {},
+    string_meta = nil,
+    string_lib = nil,
+    stats = nil,
+  }
+  setmetatable(vm, { __index = V })
+  local G = lib.make(vm)
+  vm.globals = G
+  vm.string_lib = G.string
+  vm.string_meta = { __index = G.string }
+  return vm
+end
+
+return M
