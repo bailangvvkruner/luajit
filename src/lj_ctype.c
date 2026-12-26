@@ -593,6 +593,43 @@ GCstr *lj_ctype_repr_int64(lua_State *L, uint64_t n, int isunsigned)
   return lj_str_new(L, p, (size_t)(buf+sizeof(buf)-p));
 }
 
+/* Convert int128_t/uint128_t to string. */
+GCstr *lj_ctype_repr_int128(lua_State *L, const void *sp, int isunsigned)
+{
+  char buf[1+40];
+  char *p = buf + sizeof(buf);
+  uint64_t lo, hi;
+  uint32_t w[4];
+  int sign = 0;
+#if LJ_LE
+  memcpy(&lo, sp, 8);
+  memcpy(&hi, (const uint8_t *)sp + 8, 8);
+#else
+  memcpy(&hi, sp, 8);
+  memcpy(&lo, (const uint8_t *)sp + 8, 8);
+#endif
+  if (!isunsigned && (hi >> 63)) {
+    uint64_t oldlo = lo;
+    lo = 0 - lo;
+    hi = ~hi + (oldlo == 0 ? 1u : 0u);
+    sign = 1;
+  }
+  w[0] = (uint32_t)lo; w[1] = (uint32_t)(lo >> 32);
+  w[2] = (uint32_t)hi; w[3] = (uint32_t)(hi >> 32);
+  do {
+    uint64_t rem = 0;
+    int i;
+    for (i = 3; i >= 0; i--) {
+      uint64_t cur = (rem << 32) | w[i];
+      w[i] = (uint32_t)(cur / 10);
+      rem = cur % 10;
+    }
+    *--p = (char)('0' + (int)rem);
+  } while (w[0] | w[1] | w[2] | w[3]);
+  if (sign) *--p = '-';
+  return lj_str_new(L, p, (size_t)(buf + sizeof(buf) - p));
+}
+
 /* Convert complex to string with 'i' or 'I' suffix. */
 GCstr *lj_ctype_repr_complex(lua_State *L, void *sp, CTSize size)
 {

@@ -104,7 +104,7 @@ LJ_STATIC_ASSERT(((int)CT_STRUCT & (int)CT_ARRAY) == CT_STRUCT);
 #define CTSHIFT_MSIZEP	8
 
 /* Info bits for BITFIELD. Max. size of bitfield is 64 bits. */
-#define CTBSZ_MAX	32		/* Max. size of bitfield is 32 bit. */
+#define CTBSZ_MAX	64		/* Max. size of bitfield is 64 bit. */
 #define CTBSZ_FIELD	127		/* Temp. marker for regular field. */
 #define CTMASK_BITPOS	127
 #define CTMASK_BITBSZ	127
@@ -112,6 +112,7 @@ LJ_STATIC_ASSERT(((int)CT_STRUCT & (int)CT_ARRAY) == CT_STRUCT);
 #define CTSHIFT_BITPOS	0
 #define CTSHIFT_BITBSZ	8
 #define CTSHIFT_BITCSZ	16
+#define CTBF_OVER	0x00000080u	/* Container extends past struct end. */
 
 #define CTF_INSERT(info, field, val) \
   info = (info & ~(CTMASK_##field<<CTSHIFT_##field)) | \
@@ -475,6 +476,7 @@ LJ_FUNC CTInfo lj_ctype_info_raw(CTState *cts, CTypeID id, CTSize *szp);
 LJ_FUNC cTValue *lj_ctype_meta(CTState *cts, CTypeID id, MMS mm);
 LJ_FUNC GCstr *lj_ctype_repr(lua_State *L, CTypeID id, GCstr *name);
 LJ_FUNC GCstr *lj_ctype_repr_int64(lua_State *L, uint64_t n, int isunsigned);
+LJ_FUNC GCstr *lj_ctype_repr_int128(lua_State *L, const void *sp, int isunsigned);
 LJ_FUNC GCstr *lj_ctype_repr_complex(lua_State *L, void *sp, CTSize size);
 LJ_FUNC CTState *lj_ctype_init(lua_State *L);
 LJ_FUNC void lj_ctype_initfin(lua_State *L);

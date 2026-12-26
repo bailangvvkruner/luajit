@@ -1360,6 +1360,18 @@ static void cp_struct_layout(CPState *cp, CTypeID sid, CTInfo sattr)
   bofs = (sinfo & CTF_UNION) ? bmaxofs : bofs;
   maxalign = (8u << maxalign) - 1;
   sct->size = (((bofs + maxalign) & ~maxalign) >> 3);
+
+  /* Mark bitfields whose container extends past the struct end. */
+  fieldid = sct->sib;
+  while (fieldid) {
+    CType *ct = ctype_get(cp->cts, fieldid);
+    if (ctype_isbitfield(ct->info)) {
+      CTSize csz = ctype_bitcsz(ct->info);
+      if (ct->size + csz > sct->size)
+	ct->info |= CTBF_OVER;
+    }
+    fieldid = ct->sib;
+  }
 }
 
 /* Parse struct/union declaration. */
