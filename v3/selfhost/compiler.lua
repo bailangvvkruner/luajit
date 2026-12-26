@@ -79,7 +79,7 @@ local function lex(src, chunkname)
   end
 
   local function lex_error(msg, ln)
-    error((chunkname or "?") .. ":" .. (ln or line) .. ": " .. msg)
+    error((chunkname or "?") .. ":" .. (ln or line) .. ": " .. msg, 0)
   end
 
   local function skip_long(level, start)
@@ -294,7 +294,8 @@ end
 -- Parser -> AST
 -- ===========================================================================
 local function parse_tokens(toks, chunkname)
-  local p = { toks = toks, i = 1, chunkname = chunkname or "?" }
+  local p = { toks = toks, i = 1, chunkname = chunkname or "?",
+              vararg_stack = { true }, loop_depth = 0, breaks = {} }
 
   local function tok() return p.toks[p.i] end
   local function tok2() return p.toks[p.i + 1] end
@@ -306,12 +307,14 @@ local function parse_tokens(toks, chunkname)
   local function check(t) return p.toks[p.i].t == t end
   local function perror(msg)
     local t = p.toks[p.i]
-    error((p.chunkname) .. ":" .. t.line .. ": " .. msg)
+    error((p.chunkname) .. ":" .. t.line .. ": " .. msg, 0)
   end
   local function expect(t, what)
     local tk = p.toks[p.i]
     if tk.t ~= t then
-      perror("'" .. (what or t) .. "' expected near '" ..
+      local want = what or t
+      if want == "eof" then want = "<eof>" end
+      perror("'" .. want .. "' expected near '" ..
         (tk.v ~= nil and tostring(tk.v) or tk.t) .. "'")
     end
     p.i = p.i + 1
@@ -401,8 +404,13 @@ local function parse_tokens(toks, chunkname)
       end
     end
     expect(")")
+    local old_loop = p.loop_depth
+    p.loop_depth = 0
+    p.vararg_stack[#p.vararg_stack + 1] = vararg
     local body = parse_block()
     expect("end")
+    p.vararg_stack[#p.vararg_stack] = nil
+    p.loop_depth = old_loop
     return { k = "func", params = params, vararg = vararg, body = body }
   end
 
@@ -460,7 +468,11 @@ local function parse_tokens(toks, chunkname)
     elseif t == "nil" then advance(); return { k = "nil" }
     elseif t == "true" then advance(); return { k = "true" }
     elseif t == "false" then advance(); return { k = "false" }
-    elseif t == "..." then advance(); return { k = "vararg" }
+    elseif t == "..." then
+      if not p.vararg_stack[#p.vararg_stack] then
+        perror("cannot use '...' outside a vararg function near '...'")
+      end
+      advance(); return { k = "vararg" }
     elseif t == "function" then
       advance()
       return parse_funcbody(false)
@@ -528,7 +540,7 @@ local function parse_tokens(toks, chunkname)
     return t == "end" or t == "else" or t == "elseif" or t == "until" or t == "eof"
   end
 
-  local function parse_statement()
+  local function parse_statement_inner()
     local t = tok().t
     if t == "local" then
       advance()
@@ -600,12 +612,16 @@ local function parse_tokens(toks, chunkname)
       advance()
       local cond = parse_expr()
       expect("do")
+      p.loop_depth = p.loop_depth + 1
       local blk = parse_block()
+      p.loop_depth = p.loop_depth - 1
       expect("end")
       return { k = "while", cond = cond, block = blk }
     elseif t == "repeat" then
       advance()
+      p.loop_depth = p.loop_depth + 1
       local blk = parse_block()
+      p.loop_depth = p.loop_depth - 1
       expect("until")
       local cond = parse_expr()
       return { k = "repeat", block = blk, cond = cond }
@@ -628,7 +644,9 @@ local function parse_tokens(toks, chunkname)
           step = parse_expr()
         end
         expect("do")
+        p.loop_depth = p.loop_depth + 1
         local blk = parse_block()
+        p.loop_depth = p.loop_depth - 1
         expect("end")
         return { k = "fornum", var = first, start = start, limit = limit,
                  step = step, block = blk }
@@ -643,7 +661,9 @@ local function parse_tokens(toks, chunkname)
         expect("in")
         local exprs = parse_exprlist()
         expect("do")
+        p.loop_depth = p.loop_depth + 1
         local blk = parse_block()
+        p.loop_depth = p.loop_depth - 1
         expect("end")
         return { k = "forin", names = names, exprs = exprs, block = blk }
       end
@@ -657,8 +677,10 @@ local function parse_tokens(toks, chunkname)
       if check(";") then advance() end
       return { k = "return", exprs = exprs }
     elseif t == "break" then
-      advance()
-      return { k = "break" }
+      local tk = advance()
+      local st = { k = "break", line = tk.line, in_loop = p.loop_depth > 0 }
+      p.breaks[#p.breaks + 1] = st
+      return st
     else
       local e = parse_prefixexp()
       if check("=") or check(",") then
@@ -688,6 +710,13 @@ local function parse_tokens(toks, chunkname)
     end
   end
 
+  local function parse_statement()
+    local line = tok().line
+    local st = parse_statement_inner()
+    st.line = line
+    return st
+  end
+
   parse_block = function()
     local stmts = {}
     local ns = 0
@@ -696,8 +725,13 @@ local function parse_tokens(toks, chunkname)
         advance()
       else
         ns = ns + 1
-        stmts[ns] = parse_statement()
+        local st = parse_statement()
+        stmts[ns] = st
         if check(";") then advance() end
+        if st.k == "return" or st.k == "break" then
+          while check(";") do advance() end
+          break
+        end
       end
     end
     return { stmts = stmts }
@@ -705,6 +739,12 @@ local function parse_tokens(toks, chunkname)
 
   local root = parse_block()
   expect("eof")
+  for i = 1, #p.breaks do
+    local st = p.breaks[i]
+    if not st.in_loop then
+      error(p.chunkname .. ":" .. tostring(st.line or 0) .. ": no loop to break", 0)
+    end
+  end
   return root
 end
 
@@ -994,11 +1034,13 @@ local function compile_program(ast, chunkname, O)
   local function emit(fs, ins)
     local b = fs.cur
     local n = #b.instrs + 1
+    if fs.line ~= nil then ins.line = fs.line end
     b.instrs[n] = ins
     return ins
   end
 
   local function terminate(fs, term)
+    if fs.line ~= nil then term.line = fs.line end
     fs.cur.term = term
     return term
   end
@@ -1112,6 +1154,9 @@ local function compile_program(ast, chunkname, O)
     elseif k == "false" then return intern_const(fs, false)
     elseif k == "num" or k == "str" then return intern_const(fs, e.v)
     elseif k == "vararg" then
+      if not fs.proto.is_vararg then
+        error("cannot use '...' outside a vararg function", 0)
+      end
       local d = newval(fs)
       emit(fs, { O.VARARG1, d })
       return d
@@ -1217,6 +1262,9 @@ local function compile_program(ast, chunkname, O)
     if e.k == "call" then
       return compile_call(fs, e, 2)
     elseif e.k == "vararg" then
+      if not fs.proto.is_vararg then
+        error("cannot use '...' outside a vararg function", 0)
+      end
       local d = newval(fs)
       emit(fs, { O.VARARGM, d })
       return d
@@ -1229,6 +1277,9 @@ local function compile_program(ast, chunkname, O)
     if e.k == "call" then
       compile_call(fs, e, 0)
     elseif e.k == "vararg" then
+      if not fs.proto.is_vararg then
+        error("cannot use '...' outside a vararg function", 0)
+      end
       -- evaluating ... has no side effect
     elseif e.k == "paren" and e.e.k == "call" then
       compile_expr_single(fs, e)
@@ -1418,6 +1469,7 @@ local function compile_program(ast, chunkname, O)
   end
 
   compile_stmt = function(fs, stmt)
+    fs.line = stmt.line or 0
     local k = stmt.k
     if k == "local" then
       local decls = stmt.decls
@@ -1449,16 +1501,27 @@ local function compile_program(ast, chunkname, O)
       end
     elseif k == "assign" then
       local targets = stmt.targets
-      local vals = eval_explist_adjust(fs, stmt.exprs, #targets)
+      -- Lua fixes LHS table/index targets left-to-right before evaluating
+      -- the RHS expression list, then performs stores right-to-left.
+      local prepared = {}
       for i = 1, #targets do
         local tg = targets[i]
-        local val = vals[i]
         if tg.k == "name" then
-          assign_name(fs, tg.binding, val)
+          prepared[i] = { kind = "name", binding = tg.binding }
         else
           local t = compile_expr_single(fs, tg.t)
           local key = compile_expr_single(fs, tg.key)
-          emit(fs, { O.SETTABLE, t, key, val })
+          prepared[i] = { kind = "index", t = t, key = key }
+        end
+      end
+      local vals = eval_explist_adjust(fs, stmt.exprs, #targets)
+      for i = #targets, 1, -1 do
+        local tg = prepared[i]
+        local val = vals[i]
+        if tg.kind == "name" then
+          assign_name(fs, tg.binding, val)
+        else
+          emit(fs, { O.SETTABLE, tg.t, tg.key, val })
         end
       end
     elseif k == "callstmt" then

@@ -40,6 +40,15 @@ end
 
 local EMPTY_TUPLE = { n = 0 }
 
+local function rt_error(self, msg)
+  local line = self and self.cur_line or 0
+  local chunk = self and self.cur_chunkname
+  if chunk ~= nil and line ~= nil and line > 0 then
+    error(tostring(chunk) .. ":" .. tostring(line) .. ": " .. msg, 0)
+  end
+  error(msg, 0)
+end
+
 local function init_vals(proto)
   local vals = {}
   local cs = proto.consts
@@ -76,7 +85,7 @@ local function to_number(v)
 end
 
 local function gettable_depth(self, t, k, depth)
-  if depth > 200 then error("loop in gettable", 0) end
+  if depth > 200 then rt_error(self, "loop in gettable") end
   local tv = type(t)
   if tv == "table" then
     local v = t[k]
@@ -84,7 +93,7 @@ local function gettable_depth(self, t, k, depth)
   elseif tv == "string" then
     -- fall through to string metatable __index
   else
-    error("attempt to index a " .. tv .. " value", 0)
+    rt_error(self, "attempt to index a " .. tv .. " value")
   end
   local h = getmeta_field(self, t, "__index")
   if h ~= nil then
@@ -102,10 +111,10 @@ local function gettable_depth(self, t, k, depth)
 end
 
 local function settable_depth(self, t, k, v, depth)
-  if depth > 200 then error("loop in settable", 0) end
+  if depth > 200 then rt_error(self, "loop in settable") end
   local tv = type(t)
   if tv ~= "table" then
-    error("attempt to index a " .. tv .. " value", 0)
+    rt_error(self, "attempt to index a " .. tv .. " value")
   end
   local old = t[k]
   if old ~= nil then
@@ -142,36 +151,64 @@ local function eq_value(self, a, b)
   return false
 end
 
+local function comp_handler(self, a, b, mm)
+  local ta, tb = type(a), type(b)
+  if (ta ~= "table" and ta ~= "userdata") or
+     (tb ~= "table" and tb ~= "userdata") then
+    return nil
+  end
+  local ha = getmeta_field(self, a, mm)
+  if ha == nil then return nil end
+  local hb = getmeta_field(self, b, mm)
+  if hb ~= nil and hb == ha then return ha end
+  return nil
+end
+
+local function compare_error(self, ta, tb)
+  if ta == tb then
+    rt_error(self, "attempt to compare two " .. ta .. " values")
+  end
+  rt_error(self, "attempt to compare " .. ta .. " with " .. tb)
+end
+
 local function lt_value(self, a, b)
   local ta, tb = type(a), type(b)
   if ta == "number" and tb == "number" then return a < b end
   if ta == "string" and tb == "string" then return a < b end
-  local h = getmeta_field(self, a, "__lt")
-  if h == nil then h = getmeta_field(self, b, "__lt") end
+  local h = comp_handler(self, a, b, "__lt")
   if h ~= nil then
     local r = call_mm(self, h, a, b)
     return (r ~= nil and r ~= false)
   end
-  error("attempt to compare " .. ta .. " with " .. tb, 0)
+  compare_error(self, ta, tb)
 end
 
 local function le_value(self, a, b)
   local ta, tb = type(a), type(b)
   if ta == "number" and tb == "number" then return a <= b end
   if ta == "string" and tb == "string" then return a <= b end
-  local h = getmeta_field(self, a, "__le")
-  if h == nil then h = getmeta_field(self, b, "__le") end
+  local h = comp_handler(self, a, b, "__le")
   if h ~= nil then
     local r = call_mm(self, h, a, b)
     return (r ~= nil and r ~= false)
   end
-  -- Lua 5.1 fallback: a <= b  <=>  not (b < a)
-  local hlt = getmeta_field(self, a, "__lt")
-  if hlt == nil then hlt = getmeta_field(self, b, "__lt") end
+  -- Lua 5.1 fallback: a <= b  <=>  not (b < a) with the same __lt handler.
+  local hlt = comp_handler(self, a, b, "__lt")
   if hlt ~= nil then
-    return not lt_value(self, b, a)
+    local r = call_mm(self, hlt, b, a)
+    return not (r ~= nil and r ~= false)
   end
-  error("attempt to compare " .. ta .. " with " .. tb, 0)
+  compare_error(self, ta, tb)
+end
+
+local function for_step_positive(stp)
+  -- LuaJIT checks the sign bit of the step (including -0 as negative).
+  -- NaN cannot expose its sign in pure Lua 5.1; match the common x86
+  -- LuaJIT 0/0 NaN, whose sign bit is negative (non-positive direction).
+  if stp ~= stp then return false end
+  if stp < 0 then return false end
+  if stp == 0 then return 1 / stp > 0 end
+  return true
 end
 
 local function fn_add(a, b) return a + b end
@@ -192,7 +229,7 @@ local function arith_value(self, a, b, mm, fn)
   if h ~= nil then return call_mm(self, h, a, b) end
   local bad = type(a)
   if na ~= nil then bad = type(b) end
-  error("attempt to perform arithmetic on a " .. bad .. " value", 0)
+  rt_error(self, "attempt to perform arithmetic on a " .. bad .. " value")
 end
 
 local function concat_value(self, a, b)
@@ -209,7 +246,7 @@ local function concat_value(self, a, b)
   if h ~= nil then return call_mm(self, h, a, b) end
   local bad = ta
   if ta == "string" or ta == "number" then bad = tb end
-  error("attempt to concatenate a " .. bad .. " value", 0)
+  rt_error(self, "attempt to concatenate a " .. bad .. " value")
 end
 
 -- ---------------------------------------------------------------------------
@@ -236,7 +273,7 @@ local function make_frame_args(clos, args)
   end
   return {
     closure = clos, proto = p, vals = vals, varargs = va,
-    block = 1, prevblock = 0, pc = 1, tmp = {},
+    block = 1, prevblock = 0, pc = 1, tmp = {}, line = 0,
     ret_frame = nil, ret_mode = 0, ret_dst = nil,
   }
 end
@@ -273,7 +310,7 @@ local function make_frame_call(clos, caller_vals, fixed, multi_id)
   end
   return {
     closure = clos, proto = p, vals = vals, varargs = va,
-    block = 1, prevblock = 0, pc = 1, tmp = {},
+    block = 1, prevblock = 0, pc = 1, tmp = {}, line = 0,
     ret_frame = nil, ret_mode = 0, ret_dst = nil,
   }
 end
@@ -319,7 +356,7 @@ local function resolve_callable(self, f, args)
   while type(f) ~= "function" do
     local h = getmeta_field(self, f, "__call")
     if h == nil then
-      error("attempt to call a " .. type(f) .. " value", 0)
+      rt_error(self, "attempt to call a " .. type(f) .. " value")
     end
     local n = args.n or 0
     local na = { n = n + 1 }
@@ -328,7 +365,7 @@ local function resolve_callable(self, f, args)
     args = na
     f = h
     tries = tries + 1
-    if tries > 64 then error("'__call' chain too long", 0) end
+    if tries > 64 then rt_error(self, "'__call' chain too long") end
   end
   return f, args
 end
@@ -367,6 +404,9 @@ local function build_args_table(caller_vals, fixed, multi_id, prepend)
 end
 
 local function run_closure(self, fn, clos, args)
+if type(clos) ~= "table" or type(clos.proto) ~= "table" then
+  error("invalid closure or proto in run_closure", 0)
+end
 local O = self.O
 local closures = self.closures
 local stats = self.stats
@@ -381,11 +421,18 @@ while true do
   local proto = frame.proto
   local vals = frame.vals
   local b = proto.blocks[frame.block]
+  if type(b) ~= "table" or type(b.instrs) ~= "table" then
+    rt_error(self, "invalid IR block " .. tostring(frame.block))
+  end
   local instrs = b.instrs
   local pc = frame.pc
   if pc <= #instrs then
     local ins = instrs[pc]
+    if type(ins) ~= "table" then rt_error(self, "invalid IR instruction") end
     frame.pc = pc + 1
+    if ins.line ~= nil then frame.line = ins.line end
+    self.cur_chunkname = proto.chunkname
+    self.cur_line = frame.line or 0
     local op = ins[1]
     if stats ~= nil then stats.instr = stats.instr + 1 end
     if op == O.ADD then
@@ -472,7 +519,7 @@ while true do
           if h ~= nil then
             vals[ins[2]] = call_mm(self, h, a, a)
           else
-            error("attempt to perform arithmetic on a " .. type(a) .. " value", 0)
+            rt_error(self, "attempt to perform arithmetic on a " .. type(a) .. " value")
           end
         end
       end
@@ -485,23 +532,27 @@ while true do
       if ta == "string" or ta == "table" then
         vals[ins[2]] = #a
       else
-        error("attempt to get length of a " .. ta .. " value", 0)
+        rt_error(self, "attempt to get length of a " .. ta .. " value")
       end
     elseif op == O.TONUM then
       local v = vals[ins[3]]
       local n = tonumber(v)
       if n == nil then
         local k = ins[4]
-        if k == 1 then error("'for' initial value must be a number", 0)
-        elseif k == 2 then error("'for' limit must be a number", 0)
-        else error("'for' step must be a number", 0) end
+        if k == 1 then rt_error(self, "'for' initial value must be a number")
+        elseif k == 2 then rt_error(self, "'for' limit must be a number")
+        else rt_error(self, "'for' step must be a number") end
       end
       vals[ins[2]] = n
     elseif op == O.FORCMP then
       local idx = vals[ins[3]]
       local lim = vals[ins[4]]
       local stp = vals[ins[5]]
-      vals[ins[2]] = (stp > 0 and idx <= lim) or (stp < 0 and idx >= lim)
+      if for_step_positive(stp) then
+        vals[ins[2]] = (idx <= lim)
+      else
+        vals[ins[2]] = (idx >= lim)
+      end
     elseif op == O.TUPLEGET then
       local t = vals[ins[3]]
       if t ~= nil then
@@ -519,9 +570,11 @@ while true do
       vals[ins[2]] = { v = vals[ins[3]] }
     elseif op == O.CELLGET then
       local c = vals[ins[3]]
+      if type(c) ~= "table" then rt_error(self, "bad CELL in IR") end
       vals[ins[2]] = c.v
     elseif op == O.CELLSET then
       local c = vals[ins[2]]
+      if type(c) ~= "table" then rt_error(self, "bad CELL in IR") end
       c.v = vals[ins[3]]
     elseif op == O.GETGLOBAL then
       local key = vals[ins[3]]
@@ -531,10 +584,12 @@ while true do
       local v = vals[ins[3]]
       settable_depth(self, self.globals, key, v, 0)
     elseif op == O.GETUPVAL then
-      local uv = frame.closure.upvals[ins[3]]
+      local uv = frame.closure.upvals and frame.closure.upvals[ins[3]]
+      if type(uv) ~= "table" then rt_error(self, "bad UPVAL in IR") end
       vals[ins[2]] = uv.v
     elseif op == O.SETUPVAL then
-      local uv = frame.closure.upvals[ins[2]]
+      local uv = frame.closure.upvals and frame.closure.upvals[ins[2]]
+      if type(uv) ~= "table" then rt_error(self, "bad UPVAL in IR") end
       uv.v = vals[ins[3]]
     elseif op == O.GETTABLE then
       vals[ins[2]] = gettable_depth(self, vals[ins[3]], vals[ins[4]], 0)
@@ -564,6 +619,9 @@ while true do
       if type(callee) == "function" then
         local clos2 = closures[callee]
         if clos2 ~= nil then
+          if nframes >= (self.max_frames or 10000) then
+            rt_error(self, "stack overflow")
+          end
           local child = make_frame_call(clos2, vals, fixed, mid)
           child.ret_frame = frame
           child.ret_mode = mode
@@ -587,6 +645,9 @@ while true do
         local fn2, na = resolve_callable(self, callee, a)
         local clos2 = closures[fn2]
         if clos2 ~= nil then
+          if nframes >= (self.max_frames or 10000) then
+            rt_error(self, "stack overflow")
+          end
           local child = make_frame_args(clos2, na)
           child.ret_frame = frame
           child.ret_mode = mode
@@ -606,25 +667,39 @@ while true do
         end
       end
     elseif op == O.CLOSURE then
-      local child_proto = proto.protos[ins[3]]
+      local child_proto = proto.protos and proto.protos[ins[3]]
+      if type(child_proto) ~= "table" then rt_error(self, "bad CLOSURE proto in IR") end
       local srcs = ins[4]
+      if type(srcs) ~= "table" or #srcs ~= (child_proto.nupvals or 0) then
+        rt_error(self, "bad CLOSURE sources in IR")
+      end
       local ups = {}
       for si = 1, #srcs do
         local src = srcs[si]
         if src.kind == 0 then
-          ups[si] = vals[src.val]
+          local cell = vals[src.val]
+          if type(cell) ~= "table" then rt_error(self, "bad CLOSURE cell in IR") end
+          ups[si] = cell
+        elseif src.kind == 1 then
+          local uv = frame.closure.upvals and frame.closure.upvals[src.idx]
+          if type(uv) ~= "table" then rt_error(self, "bad CLOSURE upval in IR") end
+          ups[si] = uv
         else
-          ups[si] = frame.closure.upvals[src.idx]
+          rt_error(self, "bad CLOSURE source kind in IR")
         end
       end
       local cf = function() end
       closures[cf] = { proto = child_proto, upvals = ups }
       vals[ins[2]] = cf
     else
-      error("unknown SSA opcode: " .. tostring(op), 0)
+      rt_error(self, "unknown SSA opcode: " .. tostring(op))
     end
   else
     local term = b.term
+    if type(term) ~= "table" then rt_error(self, "missing IR terminator") end
+    if term.line ~= nil then frame.line = term.line end
+    self.cur_chunkname = proto.chunkname
+    self.cur_line = frame.line or 0
     local top = term[1]
     if top == O.JMP then
       local prev = frame.block
@@ -651,6 +726,8 @@ while true do
       if stats ~= nil then stats.returns = stats.returns + 1 end
       local parent = frame.ret_frame
       if parent == nil then
+        self.cur_chunkname = nil
+        self.cur_line = 0
         return res
       end
       local mode = frame.ret_mode
@@ -664,7 +741,7 @@ while true do
         frame.vals[rd] = res
       end
     else
-      error("unknown terminator opcode: " .. tostring(top), 0)
+      rt_error(self, "unknown terminator opcode: " .. tostring(top))
     end
   end
 end
@@ -718,6 +795,11 @@ end
 
 function V:call_proto(proto, args)
   if args == nil then args = { n = 0 } end
+  if type(proto) ~= "table" or type(proto.blocks) ~= "table" or
+     type(proto.blocks[1]) ~= "table" or type(proto.params) ~= "table" or
+     type(proto.consts) ~= "table" then
+    error("invalid proto passed to call_proto", 0)
+  end
   local clos = { proto = proto, upvals = {} }
   return run_closure(self, nil, clos, args)
 end
@@ -733,6 +815,9 @@ function M.new(lib, opcodes)
     string_meta = nil,
     string_lib = nil,
     stats = nil,
+    max_frames = 10000,
+    cur_chunkname = nil,
+    cur_line = 0,
   }
   setmetatable(vm, { __index = V })
   local G = lib.make(vm)
