@@ -301,6 +301,10 @@ LJLIB_CF(ffi_meta___tostring)
       setstrV(L, L->top-1, lj_ctype_repr_int64(L, *(uint64_t *)cdataptr(cd),
 					       (ct->info & CTF_UNSIGNED)));
       goto checkgc;
+    } else if (ct->size == 16 && ctype_isinteger(ct->info)) {
+      setstrV(L, L->top-1, lj_ctype_repr_int128(L, cdataptr(cd),
+						(ct->info & CTF_UNSIGNED)));
+      goto checkgc;
     } else if (ctype_isfunc(ct->info)) {
       p = *(void **)p;
     } else if (ctype_isenum(ct->info)) {

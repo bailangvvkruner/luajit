@@ -111,6 +111,68 @@ int lj_cconv_compatptr(CTState *cts, CType *d, CType *s, CTInfo flags)
   return 1;  /* Types are compatible. */
 }
 
+/* -- 128 bit integer conversion helpers ---------------------------------- */
+
+/* Load/store a 128 bit integer from/to memory. */
+static void cconv_load_u128(const uint8_t *p, uint64_t *lo, uint64_t *hi)
+{
+#if LJ_LE
+  memcpy(lo, p, 8);
+  memcpy(hi, p+8, 8);
+#else
+  memcpy(hi, p, 8);
+  memcpy(lo, p+8, 8);
+#endif
+}
+
+static void cconv_store_u128(uint8_t *p, uint64_t lo, uint64_t hi)
+{
+#if LJ_LE
+  memcpy(p, &lo, 8);
+  memcpy(p+8, &hi, 8);
+#else
+  memcpy(p, &hi, 8);
+  memcpy(p+8, &lo, 8);
+#endif
+}
+
+/* Convert double to 128 bit integer (truncate toward zero, wrap modulo 2^128). */
+static void cconv_num_to_u128(double n, uint64_t *lop, uint64_t *hip)
+{
+  const double ud = 18446744073709551616.0;  /* 2^64 */
+  const double u128 = ud * ud;  /* 2^128 */
+  uint64_t lo = 0, hi = 0;
+  int neg = n < 0;
+  if (neg) n = -n;
+  if (n < u128) {
+    double hd = n / ud;
+    hi = lj_num2u64(hd);
+    lo = lj_num2u64(n - (double)hi * ud);
+  }
+  if (neg) {
+    uint64_t oldlo = lo;
+    lo = 0 - lo;
+    hi = ~hi + (oldlo == 0 ? 1u : 0u);
+  }
+  *lop = lo; *hip = hi;
+}
+
+/* Convert 128 bit integer to double. */
+static double cconv_u128_to_double(uint64_t lo, uint64_t hi, int isunsigned)
+{
+  const double ud = 18446744073709551616.0;  /* 2^64 */
+  int neg = 0;
+  double r;
+  if (!isunsigned && (hi >> 63)) {
+    uint64_t oldlo = lo;
+    lo = 0 - lo;
+    hi = ~hi + (oldlo == 0 ? 1u : 0u);
+    neg = 1;
+  }
+  r = (double)hi * ud + (double)lo;
+  return neg ? -r : r;
+}
+
 /* -- C type to C type conversion ----------------------------------------- */
 
 /* Convert C type to C type. Caveat: expects to get the raw CType!
@@ -209,8 +271,12 @@ void lj_cconv_ct_ct(CTState *cts, CType *d, CType *s,
 	*(uint64_t *)dp = lj_num2u64(n);
       else
 	*(int64_t *)dp = lj_num2i64(n);
+    } else if (dsize == 16) {
+      uint64_t lo, hi;
+      cconv_num_to_u128(n, &lo, &hi);
+      cconv_store_u128(dp, lo, hi);
     } else {
-      goto err_conv;  /* NYI: conversion to >64 bit integers. */
+      goto err_conv;  /* NYI: conversion to >128 bit integers. */
     }
     break;
     }
@@ -255,8 +321,12 @@ void lj_cconv_ct_ct(CTState *cts, CType *d, CType *s,
     } else if (ssize == 8) {
       if (!(sinfo & CTF_UNSIGNED)) n = (double)*(int64_t *)sp;
       else n = (double)*(uint64_t *)sp;
+    } else if (ssize == 16) {
+      uint64_t lo, hi;
+      cconv_load_u128(sp, &lo, &hi);
+      n = cconv_u128_to_double(lo, hi, (sinfo & CTF_UNSIGNED) != 0);
     } else {
-      goto err_conv;  /* NYI: conversion from >64 bit integers. */
+      goto err_conv;  /* NYI: conversion from >128 bit integers. */
     }
     /* Convert double to destination. */
     if (dsize == sizeof(double)) *(double *)dp = n;
@@ -422,46 +492,105 @@ int lj_cconv_tv_ct(CTState *cts, CType *s, CTypeID sid,
   }
 }
 
+/* Bitfield helpers for up to 64 bit containers. */
+#define CBF_MASK(bsz) \
+  ((bsz) == 64 ? ~(uint64_t)0 : ((((uint64_t)1) << (bsz)) - 1u))
+
+/* Read/write only the bytes touched by a bitfield. Used if the container
+** extends past the struct end, e.g. for packed bitfields.
+*/
+static uint64_t cconv_bf_read(uint8_t *sp, CTSize csz, CTSize pos, CTSize bsz)
+{
+  uint8_t tmp[8] = { 0 };
+  uint64_t val;
+  CTSize lo, hi, len, mlo;
+  if (!bsz) return 0;
+  lo = pos >> 3; hi = (pos + bsz - 1) >> 3; len = hi - lo + 1;
+#if LJ_LE
+  mlo = lo;
+#else
+  mlo = csz - 1 - hi;
+#endif
+  memcpy(tmp + mlo, sp + mlo, len);
+  memcpy(&val, tmp, csz);
+  return (val >> pos) & CBF_MASK(bsz);
+}
+
+static void cconv_bf_write(uint8_t *sp, CTSize csz, CTSize pos, CTSize bsz,
+			   uint64_t val)
+{
+  uint8_t tmp[8] = { 0 };
+  uint64_t cur, mask;
+  CTSize lo, hi, len, mlo;
+  if (!bsz) return;
+  lo = pos >> 3; hi = (pos + bsz - 1) >> 3; len = hi - lo + 1;
+#if LJ_LE
+  mlo = lo;
+#else
+  mlo = csz - 1 - hi;
+#endif
+  memcpy(tmp + mlo, sp + mlo, len);
+  memcpy(&cur, tmp, csz);
+  mask = CBF_MASK(bsz) << pos;
+  cur = (cur & ~mask) | ((val & CBF_MASK(bsz)) << pos);
+  memcpy(tmp, &cur, csz);
+  memcpy(sp + mlo, tmp + mlo, len);
+}
+
 /* Convert bitfield to TValue. */
 int lj_cconv_tv_bf(CTState *cts, CType *s, TValue *o, uint8_t *sp)
 {
   CTInfo info = s->info;
-  CTSize pos, bsz;
-  uint32_t val;
+  CTSize csz = ctype_bitcsz(info), pos = ctype_bitpos(info);
+  CTSize bsz = ctype_bitbsz(info);
+  uint64_t val;
   lj_assertCTS(ctype_isbitfield(info), "bitfield expected");
-  /* NYI: packed bitfields may cause misaligned reads. */
-  switch (ctype_bitcsz(info)) {
-  case 4: val = *(uint32_t *)sp; break;
-  case 2: val = *(uint16_t *)sp; break;
-  case 1: val = *(uint8_t *)sp; break;
-  default:
-    lj_assertCTS(0, "bad bitfield container size %d", ctype_bitcsz(info));
-    val = 0;
-    break;
-  }
-  /* Check if a packed bitfield crosses a container boundary. */
-  pos = ctype_bitpos(info);
-  bsz = ctype_bitbsz(info);
-  lj_assertCTS(pos < 8*ctype_bitcsz(info), "bad bitfield position");
-  lj_assertCTS(bsz > 0 && bsz <= 8*ctype_bitcsz(info), "bad bitfield size");
-  if (pos + bsz > 8*ctype_bitcsz(info))
+  lj_assertCTS(pos < 8*csz, "bad bitfield position");
+  lj_assertCTS(bsz > 0 && bsz <= 8*csz, "bad bitfield size");
+  if (pos + bsz > 8*csz)
     lj_err_caller(cts->L, LJ_ERR_FFI_NYIPACKBIT);
-  if (!(info & CTF_BOOL)) {
-    CTSize shift = 32 - bsz;
-    if (!(info & CTF_UNSIGNED)) {
-      setintV(o, (int32_t)(val << (shift-pos)) >> shift);
-    } else {
-      val = (val << (shift-pos)) >> shift;
-      if (!LJ_DUALNUM || (int32_t)val < 0)
-	setnumV(o, (lua_Number)(uint32_t)val);
-      else
-	setintV(o, (int32_t)val);
-    }
+  if ((info & CTBF_OVER)) {
+    val = cconv_bf_read(sp, csz, pos, bsz);
   } else {
-    uint32_t b = (val >> pos) & 1;
+    val = 0;
+    switch (csz) {
+    case 8: memcpy(&val, sp, 8); break;
+    case 4: { uint32_t v; memcpy(&v, sp, 4); val = v; break; }
+    case 2: { uint16_t v; memcpy(&v, sp, 2); val = v; break; }
+    case 1: val = *sp; break;
+    default:
+      lj_assertCTS(0, "bad bitfield container size %d", csz);
+      break;
+    }
+    val = (val >> pos) & CBF_MASK(bsz);
+  }
+  if ((info & CTF_BOOL)) {
+    uint32_t b = (uint32_t)(val & 1);
     lj_assertCTS(bsz == 1, "bad bool bitfield size");
     setboolV(o, b);
     setboolV(&cts->g->tmptv2, b);  /* Remember for trace recorder. */
+  } else if (!(info & CTF_UNSIGNED)) {
+    int64_t sval = bsz == 64 ? (int64_t)val :
+      (int64_t)(val << (64-bsz)) >> (64-bsz);
+    if (bsz <= 32) {
+      setintV(o, (int32_t)sval);
+    } else {
+      GCcdata *cd = lj_cdata_new(cts, CTID_INT64, 8);
+      memcpy(cdataptr(cd), &sval, 8);
+      setcdataV(cts->L, o, cd);
+      return 1;  /* Need GC step. */
+    }
+  } else if (bsz <= 32) {
+    uint32_t uval = (uint32_t)val;
+    if (!LJ_DUALNUM || (int32_t)uval < 0)
+      setnumV(o, (lua_Number)uval);
+    else
+      setintV(o, (int32_t)uval);
+  } else {
+    GCcdata *cd = lj_cdata_new(cts, CTID_UINT64, 8);
+    memcpy(cdataptr(cd), &val, 8);
+    setcdataV(cts->L, o, cd);
+    return 1;  /* Need GC step. */
   }
   return 0;  /* No GC step needed. */
 }
@@ -647,35 +776,76 @@ doconv:
 void lj_cconv_bf_tv(CTState *cts, CType *d, uint8_t *dp, TValue *o)
 {
   CTInfo info = d->info;
-  CTSize pos, bsz;
-  uint32_t val, mask;
+  CTSize csz = ctype_bitcsz(info), pos = ctype_bitpos(info);
+  CTSize bsz = ctype_bitbsz(info);
+  uint64_t val, mask;
   lj_assertCTS(ctype_isbitfield(info), "bitfield expected");
+  lj_assertCTS(pos < 8*csz, "bad bitfield position");
+  lj_assertCTS(bsz > 0 && bsz <= 8*csz, "bad bitfield size");
+  if (pos + bsz > 8*csz)
+    lj_err_caller(cts->L, LJ_ERR_FFI_NYIPACKBIT);
   if ((info & CTF_BOOL)) {
     uint8_t tmpbool;
-    lj_assertCTS(ctype_bitbsz(info) == 1, "bad bool bitfield size");
+    lj_assertCTS(bsz == 1, "bad bool bitfield size");
     lj_cconv_ct_tv(cts, ctype_get(cts, CTID_BOOL), &tmpbool, o, 0);
     val = tmpbool;
+  } else if ((info & CTF_UNSIGNED)) {
+    if (csz == 8) {
+      lj_cconv_ct_tv(cts, ctype_get(cts, CTID_UINT64), (uint8_t *)&val, o, 0);
+    } else {
+      uint32_t v;
+      lj_cconv_ct_tv(cts, ctype_get(cts, CTID_UINT32), (uint8_t *)&v, o, 0);
+      val = v;
+    }
   } else {
-    CTypeID did = (info & CTF_UNSIGNED) ? CTID_UINT32 : CTID_INT32;
-    lj_cconv_ct_tv(cts, ctype_get(cts, did), (uint8_t *)&val, o, 0);
+    if (csz == 8) {
+      int64_t v;
+      lj_cconv_ct_tv(cts, ctype_get(cts, CTID_INT64), (uint8_t *)&v, o, 0);
+      val = (uint64_t)v;
+    } else {
+      int32_t v;
+      lj_cconv_ct_tv(cts, ctype_get(cts, CTID_INT32), (uint8_t *)&v, o, 0);
+      val = (uint64_t)(int64_t)v;
+    }
   }
-  pos = ctype_bitpos(info);
-  bsz = ctype_bitbsz(info);
-  lj_assertCTS(pos < 8*ctype_bitcsz(info), "bad bitfield position");
-  lj_assertCTS(bsz > 0 && bsz <= 8*ctype_bitcsz(info), "bad bitfield size");
-  /* Check if a packed bitfield crosses a container boundary. */
-  if (pos + bsz > 8*ctype_bitcsz(info))
-    lj_err_caller(cts->L, LJ_ERR_FFI_NYIPACKBIT);
-  mask = ((1u << bsz) - 1u) << pos;
-  val = (val << pos) & mask;
-  /* NYI: packed bitfields may cause misaligned reads/writes. */
-  switch (ctype_bitcsz(info)) {
-  case 4: *(uint32_t *)dp = (*(uint32_t *)dp & ~mask) | (uint32_t)val; break;
-  case 2: *(uint16_t *)dp = (*(uint16_t *)dp & ~mask) | (uint16_t)val; break;
-  case 1: *(uint8_t *)dp = (*(uint8_t *)dp & ~mask) | (uint8_t)val; break;
-  default:
-    lj_assertCTS(0, "bad bitfield container size %d", ctype_bitcsz(info));
-    break;
+  mask = CBF_MASK(bsz);
+  if ((info & CTBF_OVER)) {
+    cconv_bf_write(dp, csz, pos, bsz, val);
+  } else {
+    uint64_t m = mask << pos;
+    uint64_t v = (val << pos) & m;
+    switch (csz) {
+    case 8: {
+      uint64_t cur;
+      memcpy(&cur, dp, 8);
+      cur = (cur & ~m) | v;
+      memcpy(dp, &cur, 8);
+      break;
+      }
+    case 4: {
+      uint32_t cur;
+      memcpy(&cur, dp, 4);
+      cur = (cur & ~(uint32_t)m) | (uint32_t)v;
+      memcpy(dp, &cur, 4);
+      break;
+      }
+    case 2: {
+      uint16_t cur;
+      memcpy(&cur, dp, 2);
+      cur = (cur & ~(uint16_t)m) | (uint16_t)v;
+      memcpy(dp, &cur, 2);
+      break;
+      }
+    case 1: {
+      uint8_t cur = *dp;
+      cur = (cur & ~(uint8_t)m) | (uint8_t)v;
+      *dp = cur;
+      break;
+      }
+    default:
+      lj_assertCTS(0, "bad bitfield container size %d", csz);
+      break;
+    }
   }
 }
 

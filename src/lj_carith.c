@@ -222,6 +222,137 @@ static int carith_int64(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
   return 0;
 }
 
+/* -- 128 bit integer arithmetic ------------------------------------------ */
+
+static void carith_load128(const uint8_t *p, uint64_t *lo, uint64_t *hi)
+{
+#if LJ_LE
+  memcpy(lo, p, 8);
+  memcpy(hi, p+8, 8);
+#else
+  memcpy(hi, p, 8);
+  memcpy(lo, p+8, 8);
+#endif
+}
+
+static void carith_store128(uint8_t *p, uint64_t lo, uint64_t hi)
+{
+#if LJ_LE
+  memcpy(p, &lo, 8);
+  memcpy(p+8, &hi, 8);
+#else
+  memcpy(p, &hi, 8);
+  memcpy(p+8, &lo, 8);
+#endif
+}
+
+static int carith_cmp128(uint64_t alo, uint64_t ahi,
+			 uint64_t blo, uint64_t bhi, int isunsigned)
+{
+  if (!isunsigned) {
+    int sa = (int)(ahi >> 63), sb = (int)(bhi >> 63);
+    if (sa != sb) return sa ? -1 : 1;
+  }
+  if (ahi != bhi) return ahi < bhi ? -1 : 1;
+  if (alo != blo) return alo < blo ? -1 : 1;
+  return 0;
+}
+
+static void carith_mul128(uint64_t alo, uint64_t ahi,
+			  uint64_t blo, uint64_t bhi,
+			  uint64_t *rlo, uint64_t *rhi)
+{
+  uint32_t a[4], b[4], r[8];
+  MSize i, j;
+  a[0] = (uint32_t)alo; a[1] = (uint32_t)(alo >> 32);
+  a[2] = (uint32_t)ahi; a[3] = (uint32_t)(ahi >> 32);
+  b[0] = (uint32_t)blo; b[1] = (uint32_t)(blo >> 32);
+  b[2] = (uint32_t)bhi; b[3] = (uint32_t)(bhi >> 32);
+  memset(r, 0, sizeof(r));
+  for (i = 0; i < 4; i++) {
+    uint64_t carry = 0;
+    for (j = 0; j < 4; j++) {
+      uint64_t t = (uint64_t)r[i+j] + (uint64_t)a[i]*b[j] + carry;
+      r[i+j] = (uint32_t)t;
+      carry = t >> 32;
+    }
+    r[i+4] = (uint32_t)carry;
+  }
+  *rlo = (uint64_t)r[0] | ((uint64_t)r[1] << 32);
+  *rhi = (uint64_t)r[2] | ((uint64_t)r[3] << 32);
+}
+
+/* 128 bit integer arithmetic. */
+static int carith_int128(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
+{
+  CType *ct0 = ca->ct[0], *ct1 = ca->ct[1];
+  CType *ct;
+  CTypeID id;
+  uint8_t a[16], b[16];
+  uint64_t alo, ahi, blo, bhi, rlo, rhi;
+  int isunsigned, cmp;
+  if (!ctype_isnum(ct0->info) || !ctype_isnum(ct1->info))
+    return 0;
+  if (ct0->size != 16 && ct1->size != 16)
+    return 0;
+  if (ct0->size > 16 || ct1->size > 16)
+    return 0;
+  isunsigned = ((ct0->size == 16 && (ct0->info & CTF_UNSIGNED)) ||
+		(ct1->size == 16 && (ct1->info & CTF_UNSIGNED))) != 0;
+  id = isunsigned ? CTID_UINT128 : CTID_INT128;
+  ct = ctype_get(cts, id);
+  lj_cconv_ct_ct(cts, ct, ct0, a, ca->p[0], 0);
+  if (mm != MM_unm) {
+    ct = ctype_get(cts, id);
+    lj_cconv_ct_ct(cts, ct, ct1, b, ca->p[1], 0);
+    carith_load128(b, &blo, &bhi);
+  } else {
+    blo = bhi = 0;
+  }
+  carith_load128(a, &alo, &ahi);
+  switch (mm) {
+  case MM_eq:
+    cmp = carith_cmp128(alo, ahi, blo, bhi, isunsigned);
+    setboolV(L->top-1, cmp == 0);
+    setboolV(&G(L)->tmptv2, cmp == 0);
+    return 1;
+  case MM_lt:
+    cmp = carith_cmp128(alo, ahi, blo, bhi, isunsigned);
+    setboolV(L->top-1, cmp < 0);
+    setboolV(&G(L)->tmptv2, cmp < 0);
+    return 1;
+  case MM_le:
+    cmp = carith_cmp128(alo, ahi, blo, bhi, isunsigned);
+    setboolV(L->top-1, cmp <= 0);
+    setboolV(&G(L)->tmptv2, cmp <= 0);
+    return 1;
+  case MM_add:
+    rlo = alo + blo;
+    rhi = ahi + bhi + (rlo < alo ? 1u : 0u);
+    break;
+  case MM_sub:
+    rlo = alo - blo;
+    rhi = ahi - bhi - (alo < blo ? 1u : 0u);
+    break;
+  case MM_mul:
+    carith_mul128(alo, ahi, blo, bhi, &rlo, &rhi);
+    break;
+  case MM_unm:
+    rlo = 0 - alo;
+    rhi = ~ahi + (alo == 0 ? 1u : 0u);
+    break;
+  default:  /* NYI: div/mod/pow for 128 bit integers. */
+    return 0;
+  }
+  {
+    GCcdata *cd = lj_cdata_new(cts, id, 16);
+    carith_store128(cdataptr(cd), rlo, rhi);
+    setcdataV(L, L->top-1, cd);
+    lj_gc_check(L);
+  }
+  return 1;
+}
+
 /* Handle ctype arithmetic metamethods. */
 static int lj_carith_meta(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
 {
@@ -272,7 +403,9 @@ int lj_carith_op(lua_State *L, MMS mm)
   CTState *cts = ctype_cts(L);
   CDArith ca;
   if (carith_checkarg(L, cts, &ca) && mm != MM_len && mm != MM_concat) {
-    if (carith_int64(L, cts, &ca, mm) || carith_ptr(L, cts, &ca, mm)) {
+    if (carith_int64(L, cts, &ca, mm) ||
+	carith_int128(L, cts, &ca, mm) ||
+	carith_ptr(L, cts, &ca, mm)) {
       copyTV(L, &G(L)->tmptv2, L->top-1);  /* Remember for trace recorder. */
       return 1;
     }
@@ -335,6 +468,10 @@ uint64_t lj_carith_check64(lua_State *L, int narg, CTypeID *id)
     }
     s = ctype_raw(cts, sid);
     if (ctype_isenum(s->info)) s = ctype_child(cts, s);
+    if (ctype_isinteger(s->info) && s->size > 8)
+      lj_err_callerv(L, LJ_ERR_FFI_BADCONV,
+		     strdata(lj_ctype_repr(L, ctype_typeid(cts, s), NULL)),
+		     "64 bit integer");
     if ((s->info & (CTMASK_NUM|CTF_BOOL|CTF_FP|CTF_UNSIGNED)) ==
 	CTINFO(CT_NUM, CTF_UNSIGNED) && s->size == 8)
       *id = CTID_UINT64;  /* Use uint64_t, since it has the highest rank. */
@@ -368,6 +505,10 @@ uint64_t lj_carith_checkbit64(lua_State *L, cTValue *o, CTypeID *id)
     }
     s = ctype_raw(cts, sid);
     if (ctype_isenum(s->info)) s = ctype_child(cts, s);
+    if (ctype_isinteger(s->info) && s->size > 8)
+      lj_err_callerv(L, LJ_ERR_FFI_BADCONV,
+		     strdata(lj_ctype_repr(L, ctype_typeid(cts, s), NULL)),
+		     "64 bit integer");
     if ((s->info & (CTMASK_NUM|CTF_BOOL|CTF_FP|CTF_UNSIGNED)) ==
 	CTINFO(CT_NUM, CTF_UNSIGNED) && s->size == 8)
       *id = CTID_UINT64;  /* Use uint64_t, since it has the highest rank. */

@@ -773,11 +773,71 @@ static void crec_index_meta(jit_State *J, CTState *cts, CType *ct,
 /* Record bitfield load/store. */
 static void crec_index_bf(jit_State *J, RecordFFData *rd, TRef ptr, CTInfo info)
 {
-  IRType t = IRT_I8 + 2*lj_fls(ctype_bitcsz(info)) + ((info&CTF_UNSIGNED)?1:0);
-  TRef tr = emitir(IRT(IR_XLOAD, t), ptr, 0);
-  CTSize pos = ctype_bitpos(info), bsz = ctype_bitbsz(info), shift = 32 - bsz;
-  lj_assertJ(t <= IRT_U32, "only 32 bit bitfields supported");  /* NYI */
+  CTSize csz = ctype_bitcsz(info), pos = ctype_bitpos(info);
+  CTSize bsz = ctype_bitbsz(info);
+  IRType t = IRT_I8 + 2*lj_fls(csz) + ((info & CTF_UNSIGNED)?1:0);
+  TRef tr;
+  if ((info & CTBF_OVER))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);  /* NYI: packed bitfield container. */
+  tr = emitir(IRT(IR_XLOAD, t), ptr, 0);
+  if (csz == 8) {  /* 64 bit bitfield container. */
+    lj_needsplit(J);
+    if (rd->data == 0) {  /* __index metamethod. */
+      lj_assertJ(!(info & CTF_BOOL), "bad 64 bit bool bitfield");
+      if (!(info & CTF_UNSIGNED)) {
+	if (bsz < 64) {
+	  tr = emitir(IRT(IR_BSHL, IRT_I64), tr,
+		      lj_ir_kint(J, (int32_t)(64 - bsz - pos)));
+	  tr = emitir(IRT(IR_BSAR, IRT_I64), tr,
+		      lj_ir_kint(J, (int32_t)(64 - bsz)));
+	}
+	if (bsz <= 32) {
+	  tr = emitconv(tr, IRT_INT, IRT_I64, 0);
+	} else {
+	  tr = emitir(IRTG(IR_CNEWI, IRT_CDATA), lj_ir_kint(J, CTID_INT64),
+		      tr);
+	}
+      } else {
+	if (pos)
+	  tr = emitir(IRT(IR_BSHR, IRT_U64), tr, lj_ir_kint(J, (int32_t)pos));
+	if (bsz < 64) {
+	  uint64_t mask = (((uint64_t)1) << bsz) - 1;
+	  tr = emitir(IRT(IR_BAND, IRT_U64), tr, lj_ir_kint64(J, mask));
+	}
+	if (bsz < 32) {
+	  tr = emitconv(tr, IRT_INT, IRT_U64, 0);
+	} else if (bsz == 32) {
+	  tr = emitconv(tr, IRT_NUM, IRT_U64, 0);
+	} else {
+	  tr = emitir(IRTG(IR_CNEWI, IRT_CDATA), lj_ir_kint(J, CTID_UINT64),
+		      tr);
+	}
+      }
+      J->base[0] = tr;
+    } else {  /* __newindex metamethod. */
+      CTState *cts = ctype_ctsG(J2G(J));
+      CType *ct = ctype_get(cts,
+			    (info & CTF_UNSIGNED) ? CTID_UINT64 : CTID_INT64);
+      IRType st = (info & CTF_UNSIGNED) ? IRT_U64 : IRT_I64;
+      uint64_t mask = (bsz == 64 ? ~(uint64_t)0 :
+		       ((((uint64_t)1) << bsz) - 1));
+      uint64_t smask = mask << pos;
+      TRef sp = crec_ct_tv(J, ct, 0, J->base[2], &rd->argv[2]);
+      if (pos)
+	sp = emitir(IRT(IR_BSHL, st), sp, lj_ir_kint(J, (int32_t)pos));
+      if (mask != ~(uint64_t)0)
+	sp = emitir(IRT(IR_BAND, st), sp, lj_ir_kint64(J, smask));
+      tr = emitir(IRT(IR_BAND, st), tr, lj_ir_kint64(J, ~smask));
+      tr = emitir(IRT(IR_BOR, st), tr, sp);
+      emitir(IRT(IR_XSTORE, st), ptr, tr);
+      rd->nres = 0;
+      J->needsnap = 1;
+    }
+    return;
+  }
+  lj_assertJ(t <= IRT_U32, "only 64 bit bitfields supported");
   if (rd->data == 0) {  /* __index metamethod. */
+    CTSize shift = 32 - bsz;
     if ((info & CTF_BOOL)) {
       tr = emitir(IRTI(IR_BAND), tr, lj_ir_kint(J, (int32_t)((1u << pos))));
       /* Assume not equal to zero. Fixup and emit pending guard later. */
@@ -1565,7 +1625,7 @@ void LJ_FASTCALL recff_cdata_arith(jit_State *J, RecordFFData *rd)
       if (ctype_isenum(ct->info)) ct = ctype_child(cts, ct);
       if (ctype_isnum(ct->info)) {
 	if (t == IRT_CDATA) {
-	  tr = 0;
+	  lj_trace_err(J, LJ_TRERR_NYICONV);  /* NYI: >64 bit integer. */
 	} else {
 	  if (t == IRT_I64 || t == IRT_U64) lj_needsplit(J);
 	  tr = emitir(IRT(IR_XLOAD, t), tr, 0);
