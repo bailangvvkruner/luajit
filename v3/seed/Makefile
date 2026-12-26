@@ -32,7 +32,7 @@ GEN_DEPS := guest.lua ssa2c.lua \
 
 ifeq ($(REGEN),1)
 $(GEN): $(GEN_DEPS)
-	rm -f $@
+	rm -f $@ $@.tmp $(BIN) lj3_seed lj3_seed_asan
 	$(LUAJIT) ssa2c.lua guest.lua $@
 endif
 
