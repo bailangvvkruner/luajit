@@ -399,6 +399,37 @@ local function table_unchanged(t, snap)
   return true
 end
 
+-- Independent TDUP template audit via official jit.util.funck: collect any
+-- table values in the prototype's GC constant pool (only TDUP templates).
+local jit_util_mod = nil
+do
+  local ok, ju = pcall(require, "jit.util")
+  if ok and type(ju) == "table" then jit_util_mod = ju end
+end
+
+local function collect_td_templates(fn)
+  local out = {}
+  if not jit_util_mod or type(jit_util_mod.funck) ~= "function" then
+    return out
+  end
+  for idx = 1, 24 do
+    local ok, v = pcall(jit_util_mod.funck, fn, -idx)
+    if not ok then break end
+    if type(v) == "table" then out[#out + 1] = v end
+  end
+  return out
+end
+
+local function expect_td_templates(fn, label, mincount)
+  check(jit_util_mod ~= nil and type(jit_util_mod.funck) == "function",
+        label .. ": jit.util.funck available for template audit")
+  local ts = collect_td_templates(fn)
+  check(#ts >= (mincount or 1),
+        label .. ": TDUP template table constant present (found " ..
+        fmt(#ts) .. ")")
+  return ts
+end
+
 -- ---------------------------------------------------------------------------
 -- Counter assertion helpers
 -- ---------------------------------------------------------------------------
@@ -572,6 +603,15 @@ local function m1_diff_case(name, src, arg_list, post_check, arg1_unchanged)
   return w, fn
 end
 
+-- TDUP/template-table positive case: differential, dump/reload/recompile,
+-- stats and template GC-constant presence audited independently.
+local function tdup_diff_case(name, src, arg_list, post_check, arg1_unchanged,
+                              min_templates)
+  local w, fn = m1_diff_case(name, src, arg_list, post_check, arg1_unchanged)
+  if fn then expect_td_templates(fn, name, min_templates or 1) end
+  return w, fn
+end
+
 -- Build all-type vectors (each A(x)) plus some multi-arg mixed vectors.
 local ALLTYPE_VECTORS = {}
 for i = 1, #VALUE_OBJS do
@@ -710,6 +750,119 @@ m1_diff_case("table_loop_literal",
     end
   end)
 
+-- M1 contract amendment: BC_TDUP/template tables are accepted positive
+-- shapes (proto KGc index + lj_tab_dup local copy). Cover constant array/hash
+-- templates, nil markers, variable overlays, PHIs/aliases, nested templates
+-- and input-template interactions (dump/reload/recompile via tdup_diff_case).
+tdup_diff_case("td_array_const",
+  "function() local t = {1, 2, \"three\", true, false, 3.5} return t end", {
+    A(), A(1), A("extra"),
+  }, function(name, i, a, ro, rw)
+    if i == 1 and rw.ok and type(rw.res[1]) == "table" then
+      local t = rw.res[1]
+      check(t[1] == 1 and t[2] == 2 and t[3] == "three" and
+            t[4] == true and t[5] == false and t[6] == 3.5,
+            name .. ": explicit TDUP array template fields")
+    end
+  end)
+
+tdup_diff_case("td_hash_const",
+  "function() local t = {a = 1, b = \"two\", c = true, d = false, " ..
+  "e = nil, [9] = \"nine\"} return t end", {
+    A(), A(1), A("extra"),
+  }, function(name, i, a, ro, rw)
+    if i == 1 and rw.ok and type(rw.res[1]) == "table" then
+      local t = rw.res[1]
+      check(t.a == 1 and t.b == "two" and t.c == true and
+            t.d == false and t.e == nil and t[9] == "nine",
+            name .. ": explicit TDUP hash template fields/nil marker")
+      local n = 0
+      for _ in pairs(t) do n = n + 1 end
+      check(n == 5, name .. ": template nil-marker key absent from pairs (" ..
+            fmt(n) .. ")")
+    end
+  end)
+
+tdup_diff_case("td_mixed_overlay",
+  "function(x, k, v) local t = {1, 2, \"arr\", s = \"str\", q = nil, " ..
+  "dyn = x, [k] = v} t[1] = x t[k] = v return t end", {
+    A(10, 3, "three"), A("X", "kk", true), A(nil, 4, false),
+    A({ a = 1 }, "new", nil),
+  }, function(name, i, a, ro, rw)
+    if i == 1 and rw.ok and type(rw.res[1]) == "table" then
+      local t = rw.res[1]
+      check(t[1] == 10 and t[2] == 2 and t[3] == "three" and
+            t[4] == nil and t.s == "str" and t.q == nil and t.dyn == 10,
+            name .. ": explicit TDUP variable overlay fields")
+    end
+  end)
+
+tdup_diff_case("td_nil_marker_overlay",
+  "function(v) local t = {a = \"const\", b = nil, c = v} t.d = v " ..
+  "t[2] = v return t end", {
+    A(5), A("s"), A(false), A(nil), A({ k = 1 }),
+  }, function(name, i, a, ro, rw)
+    if i == 1 and rw.ok and type(rw.res[1]) == "table" then
+      local t = rw.res[1]
+      check(t.a == "const" and t.b == nil and t.c == 5 and
+            t.d == 5 and t[2] == 5,
+            name .. ": TDUP string-key nil marker and dynamic overlay")
+    end
+  end)
+
+tdup_diff_case("td_alias_phi",
+  "function(c, x, v) local p if c then p = {1, 2} else p = {a = \"s\"} " ..
+  "end p.x = x p[1] = v return p end", {
+    A(true, 10, "one"), A(false, "X", "one"), A(0, nil, false),
+  }, function(name, i, a, ro, rw)
+    if i == 1 and rw.ok and type(rw.res[1]) == "table" then
+      local t = rw.res[1]
+      check(t[1] == "one" and t[2] == 2 and t.x == 10,
+            name .. ": TDUP alias/PHI local table store fields")
+    end
+  end)
+
+tdup_diff_case("td_nested_templates",
+  "function(a, b) local t = {{1, a}, {2, b}} return t end", {
+    A(10, 20), A("x", "y"), A({}, false), A(nil, true),
+  }, function(name, i, a, ro, rw)
+    if i == 1 and rw.ok and type(rw.res[1]) == "table" then
+      local t = rw.res[1]
+      check(type(t[1]) == "table" and type(t[2]) == "table" and
+            t[1][1] == 1 and t[1][2] == 10 and
+            t[2][1] == 2 and t[2][2] == 20,
+            name .. ": nested TDUP template fields")
+    end
+  end)
+
+tdup_diff_case("td_input_overlay",
+  "function(t, k, v) local u = {a = 1, s = \"pad\"} u.x = t.x " ..
+  "u[k] = v u[1] = t[1] return u end", {
+    A({ x = 10, [1] = "in" }, "kk", true),
+    A({ x = "X" }, 2, "v"),
+    A({}, "miss", nil),
+  }, function(name, i, a, ro, rw)
+    if i == 1 and rw.ok and type(rw.res[1]) == "table" then
+      local t = rw.res[1]
+      check(t.a == 1 and t.s == "pad" and t.x == 10 and
+            t.kk == true and t[1] == "in",
+            name .. ": TDUP template + input table values")
+    end
+  end, true)
+
+tdup_diff_case("td_loop_overlay",
+  "function(n, v) local t = {a = \"const\"} local i = 0 " ..
+  "while i < n do t[i] = v i = i + 1 end return t end", {
+    A(0, 1), A(3, "s"), A(5, false), A(2, nil),
+  }, function(name, i, a, ro, rw)
+    if i == 2 and rw.ok and type(rw.res[1]) == "table" then
+      local t = rw.res[1]
+      check(t.a == "const" and t[0] == "s" and t[1] == "s" and
+            t[2] == "s" and t[3] == nil,
+            name .. ": TDUP table loop overlay fields")
+    end
+  end)
+
 m1_diff_case("not_all_values", "function(x) return not x end",
   ALLTYPE_VECTORS, function(name, i, a, ro)
     local v = a[1]
@@ -737,6 +890,192 @@ do
   expect_stat(st, "executed", pos_exec_expected,
               "positive corpus executed count")
   check(st.xi_insns > 0, "positive corpus: xi_insns > 0")
+end
+
+-- ---------------------------------------------------------------------------
+-- TDUP template immutability, fresh copies, alias, reuse, dump/reload, input
+-- ---------------------------------------------------------------------------
+stats_reset("tdup template start")
+do
+  local sf = load_expr("td_shared",
+    "function(v) local t = {1, 2, a = \"const\", b = nil, c = v} " ..
+    "t.d = v return t end")
+  if sf then
+    local ts = expect_td_templates(sf, "td_shared", 1)
+    local tmpl = ts[1]
+    local snap = tmpl and snapshot_table(tmpl) or nil
+    local d0 = safe_dump(sf, "td_shared")
+    local w = compile_accept(sf, "td_shared")
+    if w and tmpl and snap then
+      local b1 = stats_get("td_shared call1 before")
+      local ro1 = run(sf, A(10))
+      local rw1 = run(w, A(10))
+      check_results("td_shared call1", ro1, rw1)
+      counter_accept_xi(b1, stats_get("td_shared call1 after"),
+                        "td_shared call1")
+      if check_ok("td_shared call1 result", rw1) then
+        local t = rw1.res[1]
+        check(type(t) == "table" and t ~= tmpl,
+              "td_shared: returned table is fresh copy, not template")
+        check(t[1] == 1 and t[2] == 2 and t.a == "const" and
+              t.b == nil and t.c == 10 and t.d == 10,
+              "td_shared: explicit template/dynamic fields")
+        t[1] = "mut"; t.a = "mut"; t.extra = {}
+      end
+      check(table_unchanged(tmpl, snap),
+            "td_shared: template unchanged after mutating returned copy")
+      collectgarbage("collect")
+      check(table_unchanged(tmpl, snap),
+            "td_shared: template unchanged after GC")
+
+      local b2 = stats_get("td_shared call2 before")
+      local ro2 = run(sf, A(false))
+      local rw2 = run(w, A(false))
+      check_results("td_shared call2", ro2, rw2)
+      counter_accept_xi(b2, stats_get("td_shared call2 after"),
+                        "td_shared call2")
+      if check_ok("td_shared call2 result", rw2) then
+        local t = rw2.res[1]
+        check(type(t) == "table" and t ~= tmpl and
+              (not rw1.ok or t ~= rw1.res[1]),
+              "td_shared: each call returns independent fresh table")
+        check(t[1] == 1 and t[2] == 2 and t.a == "const" and
+              t.b == nil and t.c == false and t.d == false,
+              "td_shared: fresh template fields after mutation/GC")
+      end
+      check(table_unchanged(tmpl, snap),
+            "td_shared: template unchanged after second call")
+
+      -- Same-prototype compile reuse reuses template and remains fresh.
+      local br = stats_get("td_shared reuse before")
+      local w2 = compile_accept(sf, "td_shared reuse")
+      local ar = stats_get("td_shared reuse after")
+      if w2 then
+        expect_stat(ar, "compiled", br.compiled + 1,
+                    "td_shared reuse compiled")
+        expect_stat(ar, "reused", br.reused + 1, "td_shared reuse reused")
+        expect_stat(ar, "rejected", br.rejected, "td_shared reuse rejected")
+        expect_stat(ar, "fallbacks", br.fallbacks, "td_shared reuse fallback")
+        expect_stat(ar, "executed", br.executed, "td_shared reuse executed")
+        local d1 = safe_dump(sf, "td_shared after reuse")
+        check(d0 and d1 == d0, "td_shared reuse: dump unchanged")
+        local ro3 = run(sf, A("s"))
+        local rw3 = run(w2, A("s"))
+        check_results("td_shared reuse wrapper", ro3, rw3)
+        if check_ok("td_shared reuse result", rw3) then
+          local t = rw3.res[1]
+          check(type(t) == "table" and t ~= tmpl and t[1] == 1 and
+                t[2] == 2 and t.a == "const" and t.b == nil and
+                t.c == "s" and t.d == "s",
+                "td_shared reuse: fresh template copy fields")
+        end
+        check(table_unchanged(tmpl, snap),
+              "td_shared reuse: template unchanged")
+      end
+
+      -- Dump/reload keeps TDUP template semantics and dump bytes.
+      if d0 then
+        local ok_ld, f2 = pcall(loadstring_fn, d0)
+        check(ok_ld and type(f2) == "function", "td_shared reload loadstring")
+        if ok_ld and type(f2) == "function" then
+          local d2 = safe_dump(f2, "td_shared reloaded")
+          check(d2 == d0, "td_shared reload: dump byte-identical")
+          local ts2 = expect_td_templates(f2, "td_shared reloaded", 1)
+          local tmpl2 = ts2[1]
+          local snap2 = tmpl2 and snapshot_table(tmpl2) or nil
+          local w3 = compile_accept(f2, "td_shared reloaded")
+          if w3 then
+            local ro4 = run(f2, A(20))
+            local rw4 = run(w3, A(20))
+            check_results("td_shared reloaded wrapper", ro4, rw4)
+            local d3 = safe_dump(f2, "td_shared reloaded after")
+            check(d3 == d0, "td_shared reloaded: dump unchanged after compile")
+            if check_ok("td_shared reloaded result", rw4) then
+              local t = rw4.res[1]
+              check(type(t) == "table" and t ~= tmpl2 and t[1] == 1 and
+                    t[2] == 2 and t.a == "const" and t.b == nil and
+                    t.c == 20 and t.d == 20,
+                    "td_shared reloaded: fresh copy fields")
+            end
+            check(tmpl2 and snap2 and table_unchanged(tmpl2, snap2),
+                  "td_shared reloaded: template unchanged")
+          end
+        end
+      end
+    end
+  end
+
+  -- Alias/MOV/branch store to a single TDUP local table (fresh per call).
+  local af = load_expr("td_alias_shared",
+    "function(flag, v) local t = {1, 2, a = \"const\"} local u = t " ..
+    "if flag then u.x = v else u[3] = v end return u end")
+  if af then
+    local ats = expect_td_templates(af, "td_alias_shared", 1)
+    local atmpl = ats[1]
+    local asnap = atmpl and snapshot_table(atmpl) or nil
+    local aw = compile_accept(af, "td_alias_shared")
+    if aw and atmpl and asnap then
+      local ra = run(aw, A(true, 10))
+      local roa = run(af, A(true, 10))
+      check_results("td_alias_shared true", roa, ra)
+      if check_ok("td_alias_shared true result", ra) then
+        local t = ra.res[1]
+        check(type(t) == "table" and t ~= atmpl and t[1] == 1 and
+              t[2] == 2 and t.a == "const" and t.x == 10 and t[3] == nil,
+              "td_alias_shared: alias MOV store fields")
+      end
+      local rb = run(aw, A(false, "z"))
+      local rob = run(af, A(false, "z"))
+      check_results("td_alias_shared false", rob, rb)
+      if check_ok("td_alias_shared false result", rb) then
+        local t = rb.res[1]
+        check(type(t) == "table" and t ~= atmpl and
+              (not ra.ok or t ~= ra.res[1]) and t[1] == 1 and t[2] == 2 and
+              t.a == "const" and t[3] == "z" and t.x == nil,
+              "td_alias_shared: branch store fields")
+      end
+      check(table_unchanged(atmpl, asnap),
+            "td_alias_shared: template unchanged")
+      collectgarbage("collect")
+      check(table_unchanged(atmpl, asnap),
+            "td_alias_shared: template unchanged after GC")
+    end
+  end
+
+  -- Input table + TDUP template: input unchanged, template unchanged,
+  -- returned table is a local copy containing input values.
+  local ifn = load_expr("td_input_holder",
+    "function(t, k, v) local u = {1, 2, s = \"pad\", q = nil} " ..
+    "u.x = t.x u[k] = v u.nested = t return u end")
+  if ifn then
+    local its = expect_td_templates(ifn, "td_input_holder", 1)
+    local itmpl = its[1]
+    local isnapl = itmpl and snapshot_table(itmpl) or nil
+    local iw = compile_accept(ifn, "td_input_holder")
+    if iw and itmpl and isnapl then
+      local input = { x = 77, [1] = "in-array", nested = {} }
+      local insnap = snapshot_table(input)
+      local ro = run(ifn, A(input, "key", "val"))
+      local rw = run(iw, A(input, "key", "val"))
+      check_results("td_input_holder wrapper", ro, rw)
+      check(table_unchanged(input, insnap),
+            "td_input_holder: input table unchanged")
+      check(table_unchanged(itmpl, isnapl),
+            "td_input_holder: template unchanged")
+      if check_ok("td_input_holder result", rw) then
+        local t = rw.res[1]
+        check(type(t) == "table" and t ~= itmpl and t[1] == 1 and
+              t[2] == 2 and t.s == "pad" and t.q == nil and t.x == 77 and
+              t.key == "val" and t.nested == input,
+              "td_input_holder: returned local template copy fields")
+      end
+      collectgarbage("collect")
+      check(table_unchanged(input, insnap),
+            "td_input_holder: input unchanged after GC")
+      check(table_unchanged(itmpl, isnapl),
+            "td_input_holder: template unchanged after GC")
+    end
+  end
 end
 
 -- ---------------------------------------------------------------------------
@@ -1678,6 +2017,153 @@ do
     collectgarbage("collect")
   end
 
+  -- TDUP template constants root across GC after originals drop; fresh copies;
+  -- weak template-copy keys clear; write barriers preserve passed GC values.
+  do
+    local kept_tdup = {}
+    collectgarbage("collect")
+    for i = 1, 60 do
+      local src = "function(v, k) local t = {1, 2, s = \"td-gc-" .. i ..
+        "\", q = nil} t[3] = v t[k] = v t.z = \"pad\" return t end"
+      local f = load_expr("gc_tdup_" .. i, src)
+      if f then
+        local ts = expect_td_templates(f, "gc_tdup_" .. i, 1)
+        local tmpl = ts[1]
+        local snap = tmpl and snapshot_table(tmpl) or nil
+        local d0 = safe_dump(f, "gc_tdup_" .. i)
+        local w = compile_accept(f, "gc_tdup_" .. i)
+        if w then
+          local ro = run(f, A("v" .. i, "k" .. i))
+          local rw = run(w, A("v" .. i, "k" .. i))
+          check_results("gc_tdup call #" .. i, ro, rw)
+          if check_ok("gc_tdup call #" .. i .. " result", rw) then
+            local t = rw.res[1]
+            check(type(t) == "table" and (not tmpl or t ~= tmpl),
+                  "gc_tdup #" .. i .. ": fresh table")
+            check(t[1] == 1 and t[2] == 2 and t[3] == "v" .. i and
+                  t["k" .. i] == "v" .. i and t.s == "td-gc-" .. i and
+                  t.q == nil and t.z == "pad",
+                  "gc_tdup #" .. i .. ": template/overlay fields")
+          end
+          check(tmpl and snap and table_unchanged(tmpl, snap),
+                "gc_tdup #" .. i .. ": template unchanged")
+          if i % 6 == 0 then
+            kept_tdup[#kept_tdup + 1] = { w = w, i = i }
+          end
+        end
+        if d0 then
+          check(safe_dump(f, "gc_tdup_" .. i .. " after") == d0,
+                "gc_tdup #" .. i .. ": dump unchanged")
+        end
+      end
+      if i % 10 == 0 then collectgarbage("collect") end
+    end
+    collectgarbage("collect")
+    for _, e in ipairs(kept_tdup) do
+      local r = run(e.w, A("after" .. e.i, "kk" .. e.i))
+      check_ok("gc_tdup kept wrapper #" .. e.i, r)
+      if r.ok and type(r.res[1]) == "table" then
+        local t = r.res[1]
+        check(t[1] == 1 and t[2] == 2 and t[3] == "after" .. e.i and
+              t["kk" .. e.i] == "after" .. e.i and
+              t.s == "td-gc-" .. e.i and t.q == nil and t.z == "pad",
+              "gc_tdup kept wrapper #" .. e.i .. ": fields after GC")
+      end
+      -- Retrieve template through wrapper upvalue/proto after GC: verifies
+      -- prototype-rooted template and string constants remain intact.
+      if debug and type(debug.getupvalue) == "function" then
+        local okg, _name, orig = pcall(debug.getupvalue, e.w, 1)
+        if okg and type(orig) == "function" then
+          local kts = expect_td_templates(orig, "gc_tdup kept #" .. e.i, 1)
+          local kt = kts[1]
+          check(kt ~= nil and kt[1] == 1 and kt[2] == 2 and
+                kt.s == "td-gc-" .. e.i,
+                "gc_tdup kept #" .. e.i .. ": template constants intact after GC")
+        end
+      end
+    end
+    kept_tdup = nil
+    collectgarbage("collect")
+
+    -- TDUP copies used as weak keys clear after strong references drop.
+    local wf = load_expr("gc_tdup_weak",
+      "function(x) local t = {1, 2, s = \"td-weak\"} t[1] = x return t end")
+    local ww = wf and compile_accept(wf, "gc_tdup_weak")
+    if wf and ww then
+      local weak
+      local function tdup_weak_phase()
+        local wk = setmetatable({}, { __mode = "k" })
+        local strong = {}
+        for i = 1, 60 do
+          local r = run(ww, A(i))
+          check_ok("gc_tdup_weak call #" .. i, r)
+          if r.ok then
+            local t = r.res[1]
+            check(type(t) == "table" and t[1] == i and t[2] == 2 and
+                  t.s == "td-weak", "gc_tdup_weak fields #" .. i)
+            if i % 8 == 0 then
+              wk[t] = "weak-td-" .. i
+              strong[#strong + 1] = t
+            end
+          end
+          if i % 11 == 0 then collectgarbage("collect") end
+        end
+        collectgarbage("collect")
+        for i, obj in ipairs(strong) do
+          check(obj[1] == i * 8 and wk[obj] ~= nil,
+                "gc_tdup_weak strong #" .. i .. " intact")
+        end
+        return wk
+      end
+      weak = tdup_weak_phase()
+      collectgarbage("collect")
+      collectgarbage("collect")
+      local rem = 0
+      for _ in pairs(weak) do rem = rem + 1 end
+      check(rem == 0,
+            "gc_tdup_weak cleared after dropping strong refs (" .. fmt(rem) .. ")")
+    end
+
+    -- TDUP write-barrier stress: fresh strings/tables stored after template
+    -- allocation and retained across GC.
+    local bf = load_expr("gc_tdup_barrier",
+      "function(v, k) local t = {1, 2, s = \"td-bar\"} " ..
+      "t[3] = v t[k] = v t.z = v return t end")
+    local bw = bf and compile_accept(bf, "gc_tdup_barrier")
+    if bf and bw then
+      local kept = {}
+      for i = 1, 200 do
+        local v = (i % 2 == 0) and { id = i } or ("bstr-" .. i)
+        local k = (i % 2 == 0) and 4 or "dyn"
+        local r = run(bw, A(v, k))
+        check_ok("gc_tdup_barrier call #" .. i, r)
+        if r.ok then
+          local t = r.res[1]
+          check(type(t) == "table" and t[1] == 1 and t[2] == 2 and
+                t.s == "td-bar" and t.z == v and t[3] == v and t[k] == v,
+                "gc_tdup_barrier fields #" .. i)
+          if type(v) == "table" then
+            check(rawequal_fn(t.z, v),
+                  "gc_tdup_barrier table identity #" .. i)
+          end
+          if i % 20 == 0 then kept[#kept + 1] = { t = t, v = v, i = i } end
+        end
+        if i % 15 == 0 then collectgarbage("collect") end
+      end
+      collectgarbage("collect")
+      for _, e in ipairs(kept) do
+        local key = (e.i % 2 == 0) and 4 or "dyn"
+        check(e.t.z == e.v and e.t[3] == e.v and e.t[key] == e.v,
+              "gc_tdup_barrier kept #" .. e.i .. " intact after GC")
+      end
+      local bts = expect_td_templates(bf, "gc_tdup_barrier", 1)
+      local bt = bts[1]
+      check(bt ~= nil and bt[1] == 1 and bt[2] == 2 and bt.s == "td-bar",
+            "gc_tdup_barrier: template unchanged after barrier/GC stress")
+    end
+    collectgarbage("collect")
+  end
+
   -- Large ndefs / framesize under lua_checkstack: many locals and TNEW slots.
   do
     local parts = { "function(a) local v0 = a " }
@@ -2110,12 +2596,6 @@ req_negative("global_read",
 req_negative("global_write",
   "return function(x) XI_M1_GLOBAL_PROBE = x return x end", A(5),
   function() XI_M1_GLOBAL_PROBE = nil end)
-req_negative("template_array",
-  "return function(x) local t = {1, 2} return t[1] + x end", A(5))
-req_negative("template_hash_const",
-  "return function(x) local t = {a = 1} return t.a + x end", A(5))
-req_negative("template_hash_dyn",
-  "return function(x) local t = {a = x} return t.a end", A(5))
 req_negative("len_string", "return function(s) return #s end", A("abc"))
 req_negative("len_table",
   "return function(x) local t = {x} return #t end", A(3))
