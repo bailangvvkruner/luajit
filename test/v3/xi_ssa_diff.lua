@@ -786,6 +786,7 @@ negative_case_required("global_write",
   "return function(x) XI_VERIFY_GLOBAL_PROBE = x return x end", A(5),
   function() XI_VERIFY_GLOBAL_PROBE = nil end)
 negative_case_required("string_concat",
+  "return function(x) return x .. \"!\" end", A(5))
 negative_case_required("store_input_table",
   "return function(t, v) t.x = v return v end", A({ a = 1 }, 9))
 negative_case_required("store_loaded_table",
@@ -793,7 +794,6 @@ negative_case_required("store_loaded_table",
   A({ inner = {} }, 9))
 negative_case_required("template_table",
   "return function(x) local t = {1, 2} return t[1] + x end", A(5))
-  "return function(x) return x .. \"!\" end", A(5))
 negative_case_required("upvalue_add",
   "local up = 3 return function(x) return x + up end", A(5), nil, true)
 negative_case_required("upvalue_bool",
