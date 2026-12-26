@@ -4,7 +4,10 @@ local function eq(a, b, msg) if a ~= b then error((msg or "mismatch")..": "..tos
 -- Plain floor division: precedence, associativity, folding.
 eq(6//2, 3); eq(7//2, 3); eq(-7//2, -4); eq(7//-2, -4); eq(-7//-2, 3)
 eq(2+7//3+1, 5); eq(2*7//3*1, 4); eq(2^7//3^1, 42); eq(9//3//2, 1)
-eq(7//0, math.huge); eq(-7//0, -math.huge); eq(0/0 ~= 0/0, true)
+eq(7//0, math.huge); eq(-7//0, -math.huge)
+eq(0//0 ~= 0//0, true); eq(7//-0.0, -math.huge); eq(-7//-0.0, math.huge)
+eq(1//math.huge, 0); eq(-1//math.huge, 0)
+eq("7"//"2", 3); eq(7//"2", 3)
 local function f(a, b) return a // b end
 for i = -20, 20 do for j = -5, 5 do
   if j ~= 0 then eq(f(i, j), math.floor(i/j)) end
@@ -39,6 +42,10 @@ eq(bit.bnot(0), -1); eq(bit.band("3", 1), 1); eq(bit.bor(1, 2), 3)
 -- FFI cdata floor division and bitops.
 local ffi = require "ffi"
 eq(tostring(ffi.new("int64_t", -7) // 2LL), tostring(-4LL))
+eq(tostring(ffi.new("int64_t", 7) // -2LL), tostring(-4LL))
+eq(tostring(ffi.new("int64_t", -7) // -2LL), tostring(3LL))
+eq(tostring(ffi.new("int64_t", -7) // 2), tostring(-4LL))
+eq(tostring((-7) // ffi.new("int64_t", 2)), tostring(-4LL))
 eq(tostring(ffi.new("uint64_t", 7) // 2ULL), tostring(3ULL))
 eq(tostring(ffi.new("int64_t", 7) // 0LL), tostring(ffi.new("int64_t", -9223372036854775808LL)))
 eq(tostring(ffi.new("uint64_t", 7) // 0ULL), tostring(9223372036854775808ULL))
