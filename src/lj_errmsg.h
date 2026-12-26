@@ -188,6 +188,8 @@ ERRDEF(FFI_CBACKOV,	"too many callbacks")
 #endif
 ERRDEF(FFI_NYIPACKBIT,	"NYI: packed bit fields")
 ERRDEF(FFI_NYICALL,	"NYI: cannot call this C function (yet)")
+ERRDEF(FFI_DIVZERO,	"attempt to divide by zero")
+ERRDEF(FFI_BADSHIFT,	"shift count out of range")
 #endif
 
 #if LJ_HASBUFFER

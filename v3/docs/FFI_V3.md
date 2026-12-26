@@ -18,7 +18,9 @@ requested for this branch:
    `__int128`, `unsigned __int128`, `int128_t` and `uint128_t` with size/align 16/16, but
    rejected number conversions, had no arithmetic, and silently truncated/misbehaved in
    some paths. This branch adds conversions, decimal representation, comparison,
-   add/sub/mul/unary minus, and rejects the remaining unsupported operations cleanly.
+   add/sub/mul/unary minus, bitwise `&`/`|`/`~`/unary `~`, shifts `<<`/`>>`/`~>>`, and
+   integer `/`/`%`/`//`, and rejects the remaining unsupported operations cleanly
+   (`^` power, 128-bit C ABI/callbacks and specialized JIT recording).
 3. Optional simple fixes from #27/#28/#29/#57 were researched and **not included**:
    - #27: internal preprocessor labels / `#define` integration (large parser feature).
    - #28: correct handling of redeclarations (requires general C parser/type table policy).
@@ -135,21 +137,34 @@ parsing for `__int128`, `unsigned __int128`, `int128_t`, `uint128_t`. This branc
   `1267650600228229401496703205376`; `tostring(ffi.new("uint128_t", -1))` prints
   `340282366920938463463374607431768211455`).
 
-### Arithmetic (`src/lj_carith.c`)
+### Arithmetic (`src/lj_carith.c`, `src/lib_ffi.c`, `src/lj_errmsg.h`)
 
-- Added `carith_int128` with:
+- `carith_int128` is implemented with portable 64-bit half-word helpers (no reliance on
+  `__int128`) and supports:
   - equality/ordering (`==`, `~=`, `<`, `<=`, `>`, `>=`) with signed/unsigned dominance
     rules matching C usual arithmetic conversions (unsigned wins when either 128-bit
     operand is unsigned);
   - add/sub/mul modulo 2^128 (schoolbook 4x32-bit multiplication);
   - unary minus modulo 2^128;
+  - bitwise `&`, `|`, binary xor `~`, unary `~`; result is `uint128_t` if either 16-byte
+    operand is unsigned, otherwise `int128_t`;
+  - shifts `<<`, `>>` and `~>>`: counts 0..127 are valid, negative or >=128 counts raise
+    `shift count out of range`; `>>` is logical, `~>>` is arithmetic for signed values;
+  - integer `/` (truncation toward zero), `%` (remainder sign of dividend) and `//`
+    (floor toward -infinity) for signed/unsigned operands including negative signs;
+    zero divisor raises `attempt to divide by zero`; signed min / -1 wraps to signed min
+    (and `% -1` is zero) matching int64 semantics;
   - mixed 128-bit + number/64-bit cdata operations via conversion to the selected 128-bit
     type.
-- Unsupported operators fail explicitly instead of silently truncating:
-  - `/`, `%`, `^` return "attempt to perform arithmetic on 'int128_t' and ...";
-  - bitwise `&`, `|`, `~`, shifts and `bit.*` reject int128 operands with
-    `cannot convert 'int128_t' to '64 bit integer'` (guards added in both
-    `lj_carith_check64` and `lj_carith_checkbit64`).
+- The eight v3 FFI metamethods `ffi_meta___idiv`, `___bnot`, `___band`, `___bor`,
+  `___bxor`, `___shl`, `___shr`, `___sar` are bound in `lib_ffi.c` with
+  `LJLIB_REC(cdata_arith ...)` annotations; `lj_err.c`'s FFI metamethod frame range check
+  now extends through `FF_ffi_meta___sar`. Binary xor is written `~` in LuaJIT v3 syntax.
+- Unsupported operators still fail explicitly instead of silently truncating:
+  - `^` (exponentiation) returns `attempt to perform arithmetic on 'int128_t' and ...`;
+  - the `bit.*` library remains 64-bit-only and rejects int128 operands with
+    `cannot convert 'int128_t' to '64 bit integer'` (guards in
+    `lj_carith_check64`/`lj_carith_checkbit64`).
 - Invalid scalar conversions from strings/tables/functions/pointers report the standard
   `cannot convert '...' to 'int128_t'` error.
 
@@ -157,12 +172,14 @@ parsing for `__int128`, `unsigned __int128`, `int128_t`, `uint128_t`. This branc
 
 - 128-bit cdata is intentionally interpreter-only:
   - `recff_cdata_arith` aborts trace recording with `LJ_TRERR_NYICONV` when an operated
-    operand is a numeric cdata larger than 64 bits;
+    operand is a numeric cdata larger than 64 bits (the new `LJLIB_REC(cdata_arith ...)`
+    metamethods take the same safe abort path);
   - the >64-bit integer `XLOAD` path in `crec_ct_tv` likewise aborts with
     `LJ_TRERR_NYICONV` rather than miscompiling/truncating.
-- `test/v3/ffi_int128.lua` warm loop verifies default JIT and `-joff` produce identical
-  results; `-jv` shows `NYI: unsupported C type conversion` trace aborts followed by
-  interpreter fallback, never wrong results.
+- `test/v3/ffi_int128.lua` and `test/v3/test_ffi128_ops.lua` warm loops verify default JIT
+  and `-joff` produce identical results; `-jv` shows `NYI: unsupported C type conversion`
+  (or related) trace aborts followed by interpreter fallback/retry, never wrong results
+  or crashes.
 
 ### Tests and unsupported areas
 
@@ -174,12 +191,20 @@ parsing for `__int128`, `unsigned __int128`, `int128_t`, `uint128_t`. This branc
   raw little-endian bytes, and union reinterpretation;
 - equality/ordering including signed/unsigned mixed comparisons, add/sub/mul/unm,
   mixed number/64-bit operands, overflow/wrap corners (signed min/max, unsigned max);
-- explicit error tests for div/mod/pow, all bitwise/shift/`bit.*` ops, and `__int128`
-  bitfields;
+- explicit error tests for pow, `bit.*`, unsupported `__int128` bitfields, and the new
+  supported bitwise/shift/div/mod ops;
 - JIT fallback consistency loop.
 
+`test/v3/test_ffi128_ops.lua` covers 128-bit boundaries and word layout, bitwise `& | ~`
+and unary `~` identities/compounds, shifts 0/1/63/64/127 plus negative/>=128 error counts,
+unsigned/signed/`//` sign matrices with negative operands, zero divisors, signed min/-1
+wrapping, large divisors with the high bit set, casts, mixed number/int64/128 operands,
+string/table rejection, field access, ABI/callback signature rejection, and JIT default
+vs `-joff` reference loops.
+
 **Explicitly unsupported (documented, error or fallback rather than fake support):**
-- division/modulo/pow and all bitwise/shift operators on 128-bit values;
+- `^` (exponentiation) on 128-bit values; the `bit.*` library remains 64-bit-only and
+  rejects 128-bit operands;
 - 128-bit bitfields (rejected by parser; `CTBSZ_MAX=64`);
 - 128-bit C call ABI: passing/returning `__int128` by value through `ffi.C`/callbacks is
   not implemented; C calls and callbacks reject these signatures explicitly (see the
@@ -196,12 +221,15 @@ parsing for `__int128`, `unsigned __int128`, `int128_t`, `uint128_t`. This branc
 | `src/lj_cparse.c` | layout marking of overhanging bitfield containers |
 | `src/lj_cconv.c` | 64-bit bitfield read/write, `CTBF_OVER` byte helpers, 128-bit conversion helpers/paths |
 | `src/lj_crecord.c` | 64-bit bitfield JIT load/store, trace abort for overhang and >64-bit numeric cdata loads |
-| `src/lj_carith.c` | 128-bit comparisons/add/sub/mul/unm, reject 128-bit in 64-bit bitops |
+| `src/lj_carith.c` | 128-bit comparisons/add/sub/mul/unm/bitwise/shifts/div/mod/idiv using portable 64-bit halves |
+| `src/lj_errmsg.h` | `FFI_DIVZERO`, `FFI_BADSHIFT` errors |
+| `src/lj_err.c` | extend FFI metamethod frame check through `FF_ffi_meta___sar` |
 | `src/lj_ctype.c` | 128-bit decimal repr formatter |
-| `src/lib_ffi.c` | `__tostring` branch for 16-byte integer cdata |
+| `src/lib_ffi.c` | `__tostring` branch; v3 `__idiv`/bit/shift metamethod bindings with `LJLIB_REC(cdata_arith ...)` |
 | `test/v3/ffi_bitfield64.lua` | new layout/access/interpreter tests |
 | `test/v3/ffi_bitfield64_jit.lua` | new JIT vs `-joff` bitfield loop tests |
 | `test/v3/ffi_int128.lua` | new 128-bit conversion/arithmetic/error tests |
+| `test/v3/test_ffi128_ops.lua` | comprehensive 128-bit bitwise/shift/div/mod semantics tests |
 
 No new syntax, bytecode opcodes, VM dispatch changes, or public API changes were added;
 default Lua 5.1/2.1 behavior for existing types is unchanged.
@@ -217,6 +245,21 @@ All commands run with `timeout`; benchmarks run strictly serially.
 | `./src/luajit test/v3/ffi_bitfield64.lua` | rc 0, `ffi_bitfield64: OK` | rc 0, same |
 | `./src/luajit test/v3/ffi_bitfield64_jit.lua` | rc 0, output `ffi_bitfield64_jit: OK` | rc 0, output identical |
 | `./src/luajit test/v3/ffi_int128.lua` | rc 0, output `ffi_int128: OK` | rc 0, output identical |
+
+### 128-bit ops follow-up (`v3/enhance-ffi128-ops`)
+
+| Test | default JIT | `-joff` |
+|---|---|---|
+| `test/v3/test_ffi128_ops.lua` | rc 0, `test_ffi128_ops: OK` | rc 0, same |
+| `test/v3/ffi_int128.lua` | OK | OK |
+| `test/v3/fix_ffi_128.lua` | OK | OK |
+| `test/v3/ffi_bitfield64.lua`, `ffi_bitfield64_jit.lua` | OK | OK |
+| `test/v3/fix_ffi_bitfield_jit.lua`, `fix_ffi_bitfield_jv.lua` | OK | OK |
+| `test/v3/test_idiv_bitmm.lua`, `test_compound3.lua` | OK | OK |
+
+`LUA_PATH="./src/?.lua;;" ./src/luajit -jv test/v3/test_ffi128_ops.lua` exits rc 0 with
+`test_ffi128_ops: OK`; trace output shows expected NYI C type conversion aborts and clean
+retry/interpreter fallback for 128-bit values.
 
 `LUA_PATH="./src/?.lua;;" ./src/luajit -jv test/v3/ffi_bitfield64_jit.lua` completes rc 0 with
 17 traces; bitfield scalar/pointer loop traces compile, overhanging packed and constructor
@@ -277,14 +320,17 @@ expected and produced identical results.
   Callback signatures already accept only <=8-byte scalar/pointer/enum types and reject
   by-value 128-bit/aggregate forms; tests cover NULL function pointers, mixed args,
   struct/union fields and normal <=64-bit calls/callbacks still working.
-- **128-bit operators and metamethods (P2-03)**: `lj_carith_canbit64` returns false for
-  >8-byte integer cdata so 128-bit operands take the FFI metamethod path instead of the
-  direct 64-bit VM fast path; `carith_int128` explicitly rejects bit operations with
-  `cannot convert '<int128_t>' to '64 bit integer'` and leaves `/`, `%`, `//`, `^`
-  as arithmetic errors. `lj_err_callerv` normalizes `L->top` for Lua frames, fixing a
-  stack-corruption/segfault in mixed/upvalue bitop error paths. Custom FFI
-  `__idiv`/`__band`/`__bnot` metamethods on aggregates containing `__int128` still
-  dispatch correctly. Covered in `fix_ffi_128.lua`.
+- **128-bit operators and metamethods (P2-03 / P2-2)**: `lj_carith_canbit64` returns
+  false for >8-byte integer cdata so 128-bit operands take the FFI metamethod path
+  instead of the direct 64-bit VM fast path; `carith_int128` now implements portable
+  128-bit bitwise `&`/`|`/`~`/unary `~`, shifts `<<`/`>>`/`~>>`, and `/`/`%`/`//` (with
+  signedness dominance and explicit zero-divisor/shift-range/min-overflow semantics),
+  while `^` power still errors. `bit.*` still rejects 128-bit operands with
+  `cannot convert '<int128_t>' to '64 bit integer'`. `lj_err_callerv` normalizes
+  `L->top` for Lua frames, fixing a stack-corruption/segfault in mixed/upvalue bitop
+  error paths. Custom FFI `__idiv`/`__band`/`__bnot` metamethods on aggregates
+  containing `__int128` still dispatch correctly. Covered in `fix_ffi_128.lua` and
+  `test_ffi128_ops.lua`.
 - **Packed bitfield JIT (F-03)**: `crec_index_bf` now rejects (trace aborts with
   `bad argument type`) `CTBF_OVER`, invalid container sizes, `bitpos >= 8*csz`,
   `bsz == 0`, `bsz > 8*csz`, `pos + bsz > 8*csz`, and full 32-bit unsigned bitfields
@@ -304,9 +350,9 @@ expected and produced identical results.
 - Packed layouts whose bitfields cross a storage container remain `NYI: packed bit fields`
   (existing limitation exposed by wider packed bitfields); supporting them would require
   reworking bitfield storage representation and JIT lowering.
-- Full 128-bit support would need division/modulo/pow/bitwise helpers, 128-bit bitfields
-  (container size >64), C call ABI/callback handling, and specialized JIT IR; none of those
-  are claimed here.
+- Full 128-bit support would still need exponentiation (`^`), 128-bit bitfields
+  (container size >64), C call ABI/callback handling for 128-bit values, and specialized
+  JIT IR; none of those are claimed here (portable bitwise/shift/div/mod are implemented).
 - Potential target differences: layout was validated against GCC/Clang C extension rules on
   x86-64 Linux; MSVC bitfield packing and unusual non-GCC ABIs were not tested.
 - `CTBF_OVER` is runtime-only metadata derived during `cp_struct_layout`; no serialization

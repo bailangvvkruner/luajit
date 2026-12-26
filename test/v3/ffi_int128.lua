@@ -281,17 +281,18 @@ do -- Equality, ordering, add/sub/mul and unary minus.
   eq(min < I(0), true, "signed min < 0")
 end
 
-do -- Explicitly unsupported operations must fail cleanly, never truncate silently.
+do -- 128-bit div/mod/bitwise/shift ops; unsupported pow/bit.* still reject.
   local a, b = I(10), I(2)
-  expect_err("attempt to perform arithmetic", function() return a / b end, "div")
-  expect_err("attempt to perform arithmetic", function() return a % b end, "mod")
+  okstr(a / b, "5", "div")
+  okstr(a % b, "0", "mod")
+  okstr(a // b, "5", "idiv")
   expect_err("attempt to perform arithmetic", function() return a ^ b end, "pow")
-  expect_err("64 bit integer", function() return a & b end, "bitwise and")
-  expect_err("64 bit integer", function() return a | b end, "bitwise or")
-  expect_err("64 bit integer", function() return a ~ b end, "bitwise xor")
-  expect_err("64 bit integer", function() return ~a end, "bitwise not")
-  expect_err("64 bit integer", function() return a << 2 end, "shift left")
-  expect_err("64 bit integer", function() return a >> 2 end, "shift right")
+  okstr(a & b, "2", "bitwise and")
+  okstr(a | b, "10", "bitwise or")
+  okstr(a ~ b, "8", "bitwise xor")
+  okstr(~a, "-11", "bitwise not")
+  okstr(a << 2, "40", "shift left")
+  okstr(a >> 2, "2", "shift right")
   expect_err("64 bit integer", function() return bit.band(a, 2) end, "bit.band")
   expect_err("64 bit integer", function() return bit.bor(a, 2) end, "bit.bor")
   expect_err("64 bit integer", function() return bit.bxor(a, 2) end, "bit.bxor")
@@ -333,31 +334,30 @@ do -- JIT fallback: 128 bit arithmetic/field accesses must stay interpreter-corr
   end
 end
 
-do -- 128-bit // and bitwise/compound error paths (no crash/hang).
+do -- 128-bit //, bitwise and compound paths (no crash/hang).
   local a, b = I(10), I(2)
-  expect_err("attempt to perform arithmetic", function() return a // b end, "floor div")
+  okstr(a // b, "5", "floor div")
   local function top_direct() return a // 2 end
-  expect_err("attempt to perform arithmetic", top_direct, "floor div fn")
-  local function compound_idiv() local x = a; x //= 2 end
-  expect_err("attempt to perform arithmetic", compound_idiv, "compound idiv")
-  local function compound_bit() local x = a; x &= b end
-  expect_err("64 bit integer", compound_bit, "compound bit")
+  okstr(top_direct(), "5", "floor div fn")
+  local function compound_idiv() local x = a; x //= 2; return x end
+  okstr(compound_idiv(), "5", "compound idiv")
+  local function compound_bit() local x = a; x &= b; return x end
+  okstr(compound_bit(), "2", "compound bit")
   local function bit_arg(x) return x & 1 end
-  local ok, err = pcall(bit_arg, a)
-  eq(ok, false, "bit arg pcall")
-  assert(tostring(err):find("64 bit integer", 1, true), "bit arg error")
+  okstr(bit_arg(a), "0", "bit arg")
   local up = a
   local function upfun(x) return up | x end
-  ok, err = pcall(upfun, b)
-  eq(ok, false, "upvalue bit pcall")
-  assert(tostring(err):find("64 bit integer", 1, true), "upvalue bit error")
+  okstr(upfun(b), "10", "upvalue bit")
   local function errstr(x) return tostring(x & 1) end
-  ok, err = pcall(errstr, a)
-  eq(ok, false, "tostring bit pcall")
-  assert(tostring(err):find("64 bit integer", 1, true), "tostring bit error")
-  local ok2, err2 = pcall(function() return bit.band(a, 1) end)
-  eq(ok2, false, "bit.band pcall")
-  assert(tostring(err2):find("64 bit integer", 1, true), "bit.band error")
+  okstr(errstr(a), "0", "tostring bit")
+  expect_err("64 bit integer",
+    function() return bit.band(a, 1) end, "bit.band error")
+  expect_err("attempt to divide by zero",
+    function() return a / I(0) end, "division by zero")
+  expect_err("shift count out of range",
+    function() return a << 128 end, "shift count too large")
+  expect_err("shift count out of range",
+    function() return a >> -1 end, "negative shift count")
 end
 
 print("ffi_int128: OK")
