@@ -75,7 +75,7 @@ fi
 
 # 4. Linkage symbol audit: host LuaJIT runtime symbols must not be defined/imported.
 # Forbidden symbol prefixes/names from host LuaJIT core/runtime/libraries.
-FORBIDDEN_RE='(^|_)(lua_|luaL_|luaJIT_|lj_vm_|lj_parse_|lj_dispatch_|lj_bcread_|lj_bcwrite_|lj_load_|lj_lex_|lj_lib_|lj_str_|lj_tab_|lj_gc_|lj_alloc_|libluajit)'
+FORBIDDEN_RE='(^|[^A-Za-z0-9_])(lua_|luaL_|luaJIT_|lj_vm_|lj_parse_|lj_dispatch_|lj_bcread_|lj_bcwrite_|lj_load_|lj_lex_|lj_lib_|lj_str_|lj_tab_|lj_gc_|lj_alloc_|libluajit)[A-Za-z0-9_]*'
 SYM_SOURCES=""
 for cmd in "readelf -Ws" "nm -D" "nm"; do
   OUT=$(eval "$cmd \"$BIN\"" 2>/dev/null || true)
@@ -126,10 +126,8 @@ else
   cp "$BIN" "$ISO/seed"
   chmod +x "$ISO/seed"
   echo "--- isolated run (cwd=$ISO, env -i PATH=/nonexistent) ---"
-  set +e
   (cd "$ISO" && env -i PATH=/nonexistent HOME="$ISO" TMPDIR="$ISO" ./seed "${RUN_ARGS[@]}") > "$ISO/out" 2> "$ISO/err"
   RC=$?
-  set -e
   echo "isolated_rc=$RC stdout_bytes=$(wc -c < "$ISO/out") stderr_bytes=$(wc -c < "$ISO/err")"
   if [ "$RC" -ne 0 ]; then
     echo "--- isolated stderr (head) ---"
