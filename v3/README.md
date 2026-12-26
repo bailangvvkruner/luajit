@@ -34,7 +34,8 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `97bd03b` | Merge serializer envelope v1, C decoder hardening, fuzz (`v3/enhance-serializer-envelope`, `207a6cc`) |
 | `b79704e` | Merge final documentation sync (`v3/docs-final-sync`, `9c27068`): `v3/README.md`, stale-claim fixes, `doc_check.sh` 0 failures |
 | `0ff2f0a` | Merge selfhost TCO + global host-reentry budget + internal chunk filter (`v3/enhance-selfhost-tco`, `110cf84`) |
-| `v3-integ` | Final integration head after docs sync and TCO merge (gate defaults/timeouts updated) |
+| `2744c2e` | Final docs/timeout sync on top of TCO merge: selfhost gate/ASan budgets, final counts, V3_STATUS verification records |
+| `v3-integ` | Final integration head (full gate, matrix, crossbuild, ASan verified) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
 reported validation provenance, and detailed remaining gaps.

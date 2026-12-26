@@ -9,8 +9,8 @@
 `v3/enhance-selfhost-tco`（合并提交见 §1）；本文件随后按最终树更新计数与 TCO
 状态。计数口径说明：`test/v3`、`v3/tests`、selfhost 测试文件数与分类从最终树
 **直接静态计数**；各功能状态来自已合并增强提交与配套报告；运行期通过/性能
-数字标明为 **reported**（分支/验证报告测量；本次最终 gate 结果见 §3 与
-`coord/STATUS.md`）。
+数字标明为 **reported**（分支报告测量；最终集成树已由主代理完成 Docker 串行
+构建/门禁/matrix/crossbuild/ASan 验证，结果见 §3 与 `coord/STATUS.md`）。
 
 入口索引与快速构建/兼容性说明见 [`../README.md`](../README.md)；设计边界见
 [`V3_DESIGN.md`](V3_DESIGN.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
@@ -50,7 +50,7 @@
 | `v3/enhance-serializer-envelope` | `207a6cc` (merge `97bd03b`) | serializer envelope v1、C decoder 加固、确定性 fuzz 矩阵与文档 |
 | `v3/docs-final-sync` | `9c27068` (merge `b79704e`) | 文档同步：新增 `v3/README.md`、修正过期声明/计数，`doc_check.sh` 0 failures |
 | `v3/enhance-selfhost-tco` | `110cf84` (merge `0ff2f0a`) | selfhost `TAILCALL` 帧复用 TCO、全局 `host_depth`/`max_reentry=256` 重入预算与错误恢复、内部 chunk 路径过滤修正、`19_stack_tco.lua` |
-| `v3-integ` | `0ff2f0a` | 当前最终集成头：以上全部合并（待最终 docs/timeout 收尾提交） |
+| `v3-integ` | `0ff2f0a` + `2744c2e`（docs/timeout 收尾）+ 最终验证记录 | 当前最终集成头：以上全部合并；最终 gate 见 §3 |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
 `v3/selfhost/README.md`、`v3/ctfe/README.md`、`v3/serializer/README.md`、
@@ -123,7 +123,8 @@
   weak keys/values/ephemerons/cdata weak/finalizers 顺序与复活/错误、allocator limits/
   emergency GC/recovery/meminfo/options/stopped collector、invalid limit 参数、
   count/allocated/gcinfo；默认/`-joff` 输出一致，仅 stderr 两条 finalizer 错误诊断）；
-  文档 `GC_API.md` + `doc/extensions.html`。reported 通过；本次 docs pass 未重跑。
+  文档 `GC_API.md` + `doc/extensions.html`。分支报告与最终 gate（`run_gc_tests.lua`、
+  `gc_matrix.lua`）已双模式验证通过。
 
 ### 2.4 Global+ Scope（可选开关）
 - CLI `--global-plus` / `--global-plus-strict`、env `LUAJIT_GLOBAL_PLUS`、C API
@@ -271,23 +272,25 @@
   `dynasm.lua`/`dasm_*.h`、`luajit.h` 依赖 `genversion.lua`；ARM32 dispatch padding
   在 `lj_dispatch.h` 加编译期 `LJ_STATIC_ASSERT`；no-FFI `lj_meta.c` bitop 元方法
   fall-through 修复。
-- 报告验证结果（provenance：coord 增强报告；本次 docs pass 未重跑）：
+- 最终集成树验证结果（主代理在 Docker builder 内串行执行，日志
+  `/workspace/luajit3/{gate_final2,matrix_final2,crossbuild_final2,asan_final2}.log`）：
   - `crossbuild.sh` all targets **pass=14 skip=5 fail=0**（x64/x86 全量+smoke；
-    arm64/arm/ppc/mips/mips64 静态 dasc/buildvm/`lj_vm.S` 生成通过）；static
-    clang 与 forced host-gcc fallback 均 **pass=14 skip=0 fail=0**。
+    arm64/arm/ppc/mips/mips64 静态 dasc/buildvm/`lj_vm.S` 生成通过，缺交叉工具链项明确 SKIP）。
   - `matrix.sh` **pass=60 skip=3 fail=0**（default/noffi/gc64；arena smoke SKIP）。
-  - `asan.sh` 早期报告选择 42 文件 × 2 模式，40 文件双模式通过，2 个 exact
-    child-stdio 测试（`global_plus_cli.lua`/`global_plus_linter.lua`）因 recover-mode
-    UBSan stderr 污染被排除；排除后及后续新增测试的完整重跑**未在本次 docs pass
-    验证**（当前脚本选择器在 base 上解析为 47 文件 × 2 模式）。
+  - `asan.sh`（`ASAN_DETECT_LEAKS=0`，CI 口径 `V3_ASAN_SKIP_SELFHOST=1`，最终树独立
+    static ASan+UBSan 构建）**ASAN/UBSAN CHECKS PASSED**，95 个 PASS、无 ASan/LSan
+    错误；1467 行既有 recover-mode UBSan 诊断按默认容忍；排除 2 个 exact child-stdio
+    测试（`global_plus_cli.lua`/`global_plus_linter.lua`）。
 
-## 3. 验证与测试计数（base `97bd03b`）
+## 3. 验证与测试计数（final integration tree）
 
 ### 构建/运行环境
 - 各合并分支报告使用 Linux Docker builder（`make clean && make -j1 && make -j2`、
   gcc 12.2.0 等）成功；`src/Makefile` 生成 header 并行依赖屏障保留。
-- 所有测试/基准严格串行、单进程、timeout 保护并校验输出；本次 docs pass 仅运行
-  `doc_check.sh`（0 failures）与 shell 语法检查，**未执行构建/测试/benchmark**。
+- 所有测试/基准严格串行、单进程、timeout 保护并校验输出；最终树在 Docker builder
+  中 `make clean && make -j1` 成功（`LuaJIT 2.1.1798294709`），随后完整门禁
+  `V3_CHECK_LJ2=1 V3_CHECK_SELFHOST=1 V3_CHECK_BENCH=1 V3_CHECK_DOCS=1 V3_STRICT_EXTERNAL=1`
+  输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
 - **`test/v3/*.lua`：46 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
@@ -295,23 +298,22 @@
   `global_plus_microbench.lua` 是 2 个内部计时基准；`run_gc_tests.lua` 是包装器。
   默认 gate 运行 46×default/`-joff` = **92 次调用**；`V3_CHECK_INTERNAL_BENCH=0`/
   quick 跳过 2 个基准后 44×2 = **88 次调用**。确定性测试默认/`-joff` 输出逐字节
-  相等，排除 `pattern_redos.lua` 与 2 个计时基准。各增强分支报告其新增/相关测试
-  双模式通过；**未在最终 `97bd03b` 上由本次 docs pass 重跑全套 92 调用**。
+  相等，排除 `pattern_redos.lua` 与 2 个计时基准。最终 gate 实测 46×2 全部通过
+  （`test/v3` 段全部 PASS）；另 matrix 在 default/noffi/gc64 三变体 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
-  jit-frontier 等分支报告全部双模式通过（reported）。
+  最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、
   compiler 负例、codec 49 检查），含 `19_stack_tco.lua`；host default/`-joff` +
   stage0..3 × default/`-joff` 输出一致（391 行/16 guest），全模块固定点/stage3 VM2/
   codec smoke/负例/TCO+reentry 通过（实测 `ALL SELFHOST TESTS PASSED`，约 469s；
   stage0 0.79/0.94s、stage1 4.01/6.58s、stage2 31.10/50.10s、stage3 104.77/177.71s，
   default/`-joff`；gate 默认超时提升为 300/900s）。
-- **Arena `luajit3_test/test.lua`：11 passed, 0 failed**（早期集成报告；本 docs pass
-  未运行）。
-- **`luajit2_test/test.lua`：508 passed**（早期集成报告，修复 `lib/string/dump.lua`
-  `jit.off` dump 兼容回归；本 docs pass 未运行）。
+- **Arena `luajit3_test/test.lua`：11 passed, 0 failed**（最终 gate 实测通过）。
+- **`luajit2_test/test.lua`：508 passed**（最终 gate 实测通过；含 `lib/string/dump.lua`
+  `jit.off` dump 兼容回归修复）。
 - **`lua5.1_test/all.lua`**：在 `gc.lua` 既有 finalizer/GC 断言处失败，与 `v3-base`/
   官方参考二进制同点（既有 baseline 问题，非本文档树回归；reported）。
-- `doc_check.sh`：docs 同步后 **0 failures**；最终树收尾后再次运行确认 0 failures。
+- `doc_check.sh`：最终树收尾后运行 **0 failures**（gate 内 `PASS doc_check`）。
 
 ### 六标准基准（历史报告：首轮集成 3 轮串行交替中位数，ms；输出精确匹配）
 | 基准 | base JIT | new JIT | 比值 | base `-joff` | new `-joff` | 比值 |
@@ -322,8 +324,8 @@
 | fannkuch-redux | 833 | 848 | 1.018 | 3568 | 3518 | 0.986 |
 | binary-trees | 477 | 487 | 1.021 | 621 | 645 | 1.039 |
 | nsieve | 160 | 159 | 0.994 | 367 | 364 | 0.992 |
-- 上表为早期集成报告的历史数据，**本次 docs pass 未重跑**；修复波后单轮耗时报告
-  仍在同量级。期望输出：spectral-norm `0.361967397`；
+- 上表为早期集成报告的历史数据；最终 gate 已再次验证六标准基准 default/`-joff` 输出
+  精确匹配（耗时见 `/workspace/luajit3/gate_final2.log`）。期望输出：spectral-norm `0.361967397`；
   n-body `-0.169075164 -0.169092782`；mandelbrot `571628`；
   fannkuch-redux `38 73196`；binary-trees `32767 163830`；nsieve `98610`。
 
@@ -379,7 +381,8 @@
   由 `matrix.sh` 覆盖（`LUAJIT_DISABLE_GC64` legacy `vm_x86` 位元方法缺口不在支持
   矩阵）；ASan leak 默认关闭，UBSan recover 默认容忍；全量 cross/QEMU 运行与
   `zig cc` 取决于环境，PPC64 不受支持；六标准基准/perf 无 CI 阈值；lua5.1 既有失败
-  非回归；本次 docs pass 未重跑构建/测试。
+  非回归；最终集成树已在 Docker builder 中重跑构建、门禁、matrix、crossbuild 与
+  focused ASan（日志见 `/workspace/luajit3/*_final2.log`）。
 - **长期未做**：完整 XI-SSA C 引擎/替换 VM、standalone selfhost loader/ELF/独立 IR
   loader、完整 builtins/GC/coroutine/cross-arch runtime、x64-v3 / ARM64+Crypto /
   RV64 RVA23 新后端、完整 128 位 ABI/callback/JIT IR、完整 Extensible Compiler/
