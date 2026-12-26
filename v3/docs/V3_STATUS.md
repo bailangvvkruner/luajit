@@ -91,17 +91,27 @@
   ~1.07x、模块调用 ~1.12–1.15x、交替 ~1.09x。
 - 文档 `GLOBAL_PLUS.md` + 8 测试 + 6 fixtures + `fix_global_plus.lua`。
 
-### 2.5 Self-hosted SSA VM 原型（经审计修复）
-- `v3/selfhost/`：纯 Lua 编译器、SSA IR/verifier/dump、可执行 SSA 解释器、builtins 子集、
-  stage0→stage1→stage2→stage3 自举/嵌套 VM2；无 C 源码修改。
-- 修复：赋值 LHS 求值序、vararg 上下文检查、数值 for `step=0/-0/NaN`、比较元方法同 handler
-  规则、return/break 后语句拒绝、table/format/pattern 库主机语义、运行期错误行号与帧上限
-  (10,000)、IR verifier 严格校验/限制、`--selfcheck` 及 `C0==C1p==C2p` 固定点校验。
-- 验证：host default == host `-joff`；stage0..3 × {default, `-joff`} 输出一致；stage2
-  编译器 IR 固定点 **265,050 字节一致**；15 个测试 + 负例。
-- “SSA 稍慢”量化仍适用：`numloop(100k)` 每迭代 5 IR 指令 + 7 PHI 槽 + 3 块进入，
-  PHI 占动态微操作约 **58%**；纯 Lua 解释器整体相对 host `-joff` 33–140x、
-  相对 JIT 92–439x，不应外推为成熟 SSA VM 最终倍率。
+### 2.5 Self-hosted SSA VM 原型（固定点/codec 增强）
+- `v3/selfhost/`：纯 Lua 编译器、SSA IR/verifier/确定性 dump（含行号与确定性数字/字符串
+  编码）、版本化确定性二进制 IR codec v1（`ir_codec.lua`）、可执行 SSA 解释器、builtins
+  子集、stage0→stage1→stage2→stage3 自举/嵌套 VM2；无 C 源码修改。
+- 修复/增强：赋值 LHS 求值序、vararg 上下文检查、数值 for `step=0/-0/NaN`、比较元方法同
+  handler 规则、return/break 后语句拒绝、table/format/pattern 库主机语义、运行期错误行号与
+  帧上限 (10,000)；IR verifier 严格 proto/debug 字段/行号/资源上限/opcode O+names；codec v1
+  覆盖完整 proto/line/子 proto/CLOSURE/多返回/vararg 并有分配前长度/数量/深度/hash/绑定检查；
+  `--selfcheck` 校验 `C0==C1p==C2p` 及 opcodes/ir/lib/vm/compiler **全模块 C0/C1/C2 固定点**
+  （bytes/hash 运行时动态计算，文档不硬编码）；stage3 由 guest C2 编译 lib/vm/guest 测试并
+  构造嵌套 VM2，含 VM0 guest C2 `ir_codec` roundtrip smoke；`--fixedpoint-selftest` 注入
+  模块/行号 mutation 负例。
+- 验证：host default == host `-joff`；stage0..3 × {default, `-joff`} 输出一致；stage2/3
+  per-module + all-module fixedpoint 一致，`--selfcheck` 报 `C0==C1p==C2p fixed point ok`，
+  stage3 报 `nested VM2 built`/`guest C2/VM0 ir_codec smoke ok`/`compiler=C2+nestedVM` 且无
+  `compiler0`；17 个测试文件（14 guest 差分 + 3 host-only：verifier 60 检查、compiler 负例、
+  codec 47 检查）+ 负例，完整 `run_tests.sh` 约 4 分钟串行通过。
+- “SSA 稍慢”量化仍适用（此前测量，本轮未重跑基准，性能 relmeasure 待办）：
+  `numloop(100k)` 每迭代 5 IR 指令 + 7 PHI 槽 + 3 块进入，PHI 占动态微操作约 **58%**；
+  纯 Lua 解释器整体相对 host `-joff` 33–140x、相对 JIT 92–439x，不应外推为成熟 SSA
+  VM 最终倍率。
 
 ### 2.6 JIT Fallback / NYI 治理
 - `jit.util.stats()` / `statsreset()` + 可选 `LUAJIT_JITSTATS=1` teardown 统计；
@@ -180,8 +190,11 @@
 - `test/v3/`：**39 个脚本 × 默认 + -joff = 78/78 通过**
   （syntax 5、pattern 5、gc 7、global 10、instr 4、ffi 6、serializer 2、ctfe 1、
   其它 audit/fix 脚本；总计含 `v3/tests/jit_*.lua` 5 个×2 = 88/88）。
-- Selfhost `v3/selfhost/run_tests.sh`：host default/`-joff` + stage0..3 全部通过；
-  stage2 `--selfcheck` 报 `C0==C1p==C2p fixed point ok`，dump **265,050 bytes**。
+- Selfhost `v3/selfhost/run_tests.sh`：host default/`-joff` + stage0..3 × default/`-joff`
+  全部通过（约 4 分钟）；stage2/3 `--selfcheck` 报 `C0==C1p==C2p fixed point ok` 与
+  opcodes/ir/lib/vm/compiler 全模块固定点（dump bytes/hash 动态计算，不硬编码），stage3
+  运行 guest C2 编译的 lib/vm/测试于嵌套 VM2 并通过 guest codec smoke；17 个测试文件
+  + 负例全通过。
 - `luajit2_test/test.lua`：**508 passed**（修复了首轮合并后 `lib/string/dump.lua`
   `jit.off` dump 兼容性回归；现全通过）。
 - `lua5.1_test/all.lua`：在 `gc.lua` 既有 finalizer/GC 断言处失败，与 `v3-base`/官方参考
@@ -210,9 +223,14 @@
 - **完整 XI-SSA 统一 C 引擎/替换官方 VM**：未完成，长期大工程。已给出纯 Lua
   SSA IR/解释器/自举原型与量化，以及官方 trace JIT 减少 fallback 的实测改进；不声称已替换
   官方 C 解释器/JIT。
-- **自托管淘汰手写 `*.dasc`**：未完成；原型运行在宿主 LuaJIT 上，未覆盖完整 GC/
-  coroutine/io/os/debug/ffi，builtins 为子集；无 guest TCO/完整 host re-entry 栈预算，
-  错误变量名、`error(msg, level>=2)` 仍降级；NaN sign bit 无法在纯 Lua 5.1 区分。
+- **自托管淘汰手写 `*.dasc`**：未完成；原型运行在宿主 LuaJIT 上（host `loadfile`/io/os/
+  arg、lib primitives、VM0 为宿主 Lua），无 standalone ELF/C seed/独立 IR loader；全模块
+  固定点只证明 C0/C1/C2 对同一源生成相同确定性 IR dump + verifier 通过，codec smoke 的
+  verify 仍绑定宿主 `ir0`。未覆盖完整 GC/弱表/coroutine/io/os/debug/ffi/load，builtins 为
+  子集；pattern 为有界纯 Lua 回溯、`string.format` 依赖 native primitive（`%s` 不调 guest
+  `__tostring`）；v3 语法仅切片（`//`/位运算/复合赋值/命名 vararg/短 lambda 等）；无 guest
+  TCO/完整 host re-entry 栈预算，错误仅语句级行号/部分定位（无变量名/完整 traceback），
+  `error(msg, level>=2)` 仍降级；NaN sign bit 无法在纯 Lua 5.1 区分。
 - **Syntax**：`..=`/cdata 复合赋值/`BC_VARGT` 未录制 trace（走解释器），命名 vararg
   每次调用分配新表；扩展 dump 旧加载器不兼容（由 flag 拒绝）；旧 dump legacy 0x80
   bit 被接受并剥离。非 x64 已静态生成 VM 代码（无 undefined opcode），但无目标
@@ -255,6 +273,7 @@ V3_CHECK_LJ2=1 ./v3/scripts/gate.sh ./src/luajit      # 全门禁（含 LuaJIT2 
 make clean && make -j1 XCFLAGS=-DLUAJIT_DISABLE_FFI    # no-FFI 构建（之后记得重编默认）
 ```
 
-`V3_CHECK_SELFHOST=0` 可跳过约 20s 自举测试；`V3_CHECK_51=1` 可选但本环境会报既有
+`V3_CHECK_SELFHOST=0` 可跳过约 4 分钟自举测试（含全模块固定点/codec/stage3 VM2）；
+`V3_CHECK_51=1` 可选但本环境会报既有
 baseline 失败。所有分支（`v3/*`、`v3-integ`）已推送到组织仓库
 `https://github.com/bailangvvkruner/luajit`（remote `org`），未推送上游官方仓库。

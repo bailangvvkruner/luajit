@@ -28,7 +28,9 @@
 --   stage 3: same C0/C1/C2 and all-module fixed-point checks as stage 2, then
 --            C2 (not the host compiler) compiles lib.lua and vm.lua to IR;
 --            VM0 executes them to construct VM2 using guest-compiled OM2/O2;
---            C2-compiled guest IR runs on VM2 (VM-in-VM).
+--            C2-compiled guest IR runs on VM2 (VM-in-VM); also runs a guest
+--            C2/VM0 smoke of ir_codec.lua (roundtrip of a C2-compiled proto,
+--            with ir0 bound for verification on the host bootstrap floor).
 --   --selfcheck: defaults to stage 2 if --stage is omitted, requires stage 2
 --            or 3, validates guest opcode map O+names, checks C0==C1p==C2p
 --            in addition to stage-2 C1p==C2p, and exits non-zero on any
