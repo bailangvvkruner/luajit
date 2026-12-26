@@ -22,7 +22,11 @@ static void buf_grow(SBuf *sb, MSize sz)
   char *b;
   GCSize flag;
   if (nsz < LJ_MIN_SBUF) nsz = LJ_MIN_SBUF;
-  while (nsz < sz) nsz += nsz;
+  while (nsz < sz) {
+    if (nsz > (LJ_MAX_BUF >> 1)) { nsz = LJ_MAX_BUF; break; }
+    nsz += nsz;
+  }
+  if (nsz > LJ_MAX_BUF) nsz = LJ_MAX_BUF;
   flag = sbufflag(sb);
   if ((flag & SBUF_FLAG_COW)) {  /* Copy-on-write semantics. */
     lj_assertG_(G(sbufL(sb)), sb->w == sb->e, "bad SBuf COW");

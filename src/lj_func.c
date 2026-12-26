@@ -46,6 +46,7 @@ static GCupval *func_finduv(lua_State *L, TValue *slot)
     if (uvval(p) == slot) {  /* Found open upvalue pointing to same slot? */
       if (isdead(g, obj2gco(p)))  /* Resurrect it, if it's dead. */
 	flipwhite(obj2gco(p));
+      lj_gc_recent_add(g, obj2gco(p));
       return p;
     }
     pp = &p->nextgc;
@@ -65,6 +66,7 @@ static GCupval *func_finduv(lua_State *L, TValue *slot)
   setgcref(g->uvhead.next, obj2gco(uv));
   lj_assertG(uvprev(uvnext(uv)) == uv && uvnext(uvprev(uv)) == uv,
 	     "broken upvalue chain");
+  lj_gc_recent_add(g, obj2gco(uv));
   return uv;
 }
 

@@ -616,6 +616,25 @@ typedef struct GCState {
 #if LJ_64
   MRef lightudseg;	/* Upper bits of lightuserdata segments. */
 #endif
+  /* Memory limit, accounting and profiling extensions (appended for ABI/size). */
+  GCSize alloclimit;	/* Allocator byte limit (0 = unlimited). */
+  GCSize peak;		/* Peak tracked memory usage. */
+  uint64_t cycles;	/* Completed GC cycles. */
+  uint64_t limit_hits;	/* Allocations which exceeded the configured limit. */
+  uint64_t limit_gc;	/* Emergency full GCs run for the allocator limit. */
+  uint64_t limit_errors;/* Allocation failures due to the allocator limit. */
+  GCRef *recent;	/* Recently allocated GC objects (limit active). */
+  MSize recent_top;	/* Number of entries in recent list. */
+  MSize recent_cap;	/* Capacity of recent list. */
+  uint8_t recent_overflow; /* Recent list could not grow. */
+  uint8_t gc_busy;	/* Nesting depth of normal/emergency GC work. */
+  uint8_t limit_busy;	/* Emergency GC is active. */
+  uint8_t limit_pending; /* Deferred emergency GC at next safe point. */
+  uint8_t no_shrink;	/* Do not shrink buffers/string table in GC. */
+  uint8_t no_finalize;	/* Skip finalization phase in emergency GC. */
+  uint8_t limit_suspend; /* Do not run emergency GC in this section. */
+  uint8_t limit_bypass;	/* Temporarily bypass limit (meminfo builder). */
+  uint8_t unused_gc_pad;
 } GCState;
 
 /* String interning state. */

@@ -7,6 +7,7 @@
 #define _LJ_GC_H
 
 #include "lj_obj.h"
+#include "lj_err.h"
 
 /* Garbage collector states. Order matters. */
 enum {
@@ -60,14 +61,43 @@ LJ_FUNCA void LJ_FASTCALL lj_gc_step_fixtop(lua_State *L);
 LJ_FUNC int LJ_FASTCALL lj_gc_step_jit(global_State *g, MSize steps);
 #endif
 LJ_FUNC void lj_gc_fullgc(lua_State *L);
+LJ_FUNC void lj_gc_meminfo(lua_State *L);
+
+/* Recently allocated GC objects are protected across an emergency GC. */
+LJ_FUNC void lj_gc_recent_add_(global_State *g, GCobj *o);
+LJ_FUNC void lj_gc_recent_clear(global_State *g);
+LJ_FUNC size_t lj_gc_setallocatorlimit(lua_State *L, size_t limit);
+
+/* Account allocations outside the regular lj_mem_* path (JIT/FFI mcode). */
+LJ_FUNC int lj_gc_mem_over_limit(global_State *g, GCSize add);
+LJ_FUNC void lj_gc_mem_ensure(lua_State *L, GCSize add);
+LJ_FUNC void lj_gc_mem_account(global_State *g, GCSize add);
+LJ_FUNC void lj_gc_mem_unaccount(global_State *g, GCSize sub);
+
+static LJ_AINLINE void lj_gc_recent_add(global_State *g, GCobj *o)
+{
+  if (LJ_UNLIKELY(g->gc.alloclimit != 0 && g->gc.recent != NULL &&
+		  !g->gc.recent_overflow))
+    lj_gc_recent_add_(g, o);
+}
 
 /* GC check: drive collector forward if the GC threshold has been reached. */
 #define lj_gc_check(L) \
-  { if (LJ_UNLIKELY(G(L)->gc.total >= G(L)->gc.threshold)) \
-      lj_gc_step(L); }
+  do { global_State *g_lj_ = G(L); \
+    if (LJ_UNLIKELY(g_lj_->gc.alloclimit != 0 && \
+		    !g_lj_->gc.limit_pending)) \
+      lj_gc_recent_clear(g_lj_); \
+    if (LJ_UNLIKELY(g_lj_->gc.total >= g_lj_->gc.threshold)) \
+      lj_gc_step(L); \
+  } while (0)
 #define lj_gc_check_fixtop(L) \
-  { if (LJ_UNLIKELY(G(L)->gc.total >= G(L)->gc.threshold)) \
-      lj_gc_step_fixtop(L); }
+  do { global_State *g_lj_ = G(L); \
+    if (LJ_UNLIKELY(g_lj_->gc.alloclimit != 0 && \
+		    !g_lj_->gc.limit_pending)) \
+      lj_gc_recent_clear(g_lj_); \
+    if (LJ_UNLIKELY(g_lj_->gc.total >= g_lj_->gc.threshold)) \
+      lj_gc_step_fixtop(L); \
+  } while (0)
 
 /* Write barriers. */
 LJ_FUNC void lj_gc_barrierf(global_State *g, GCobj *o, GCobj *v);
@@ -116,17 +146,33 @@ LJ_FUNC void *lj_mem_grow(lua_State *L, void *p,
 
 #define lj_mem_new(L, s)	lj_mem_realloc(L, NULL, 0, (s))
 
+/* Check a vector size computation before it can overflow size_t/MSize. */
+static LJ_AINLINE GCSize lj_mem_checksize(lua_State *L, GCSize n, GCSize esz)
+{
+  if (LJ_UNLIKELY(n != 0 && esz != 0 && n > LJ_MAX_MEM / esz))
+    lj_err_mem(L);
+  return n * esz;
+}
+
 static LJ_AINLINE void lj_mem_free(global_State *g, void *p, size_t osize)
 {
-  g->gc.total -= (GCSize)osize;
+  if (LJ_UNLIKELY((GCSize)osize > g->gc.total)) {
+    lj_assertG(0, "free size > total");
+    g->gc.total = 0;
+  } else {
+    g->gc.total -= (GCSize)osize;
+  }
   g->allocf(g->allocd, p, osize, 0);
 }
 
-#define lj_mem_newvec(L, n, t)	((t *)lj_mem_new(L, (GCSize)((n)*sizeof(t))))
+#define lj_mem_newvec(L, n, t) \
+  ((t *)lj_mem_new((L), lj_mem_checksize((L), (GCSize)(n), (GCSize)sizeof(t))))
 #define lj_mem_reallocvec(L, p, on, n, t) \
-  ((p) = (t *)lj_mem_realloc(L, p, (on)*sizeof(t), (GCSize)((n)*sizeof(t))))
+  ((p) = (t *)lj_mem_realloc((L), (p), \
+    lj_mem_checksize((L), (GCSize)(on), (GCSize)sizeof(t)), \
+    lj_mem_checksize((L), (GCSize)(n), (GCSize)sizeof(t))))
 #define lj_mem_growvec(L, p, n, m, t) \
-  ((p) = (t *)lj_mem_grow(L, (p), &(n), (m), (MSize)sizeof(t)))
+  ((p) = (t *)lj_mem_grow((L), (p), &(n), (m), (MSize)sizeof(t)))
 #define lj_mem_freevec(g, p, n, t)	lj_mem_free(g, (p), (n)*sizeof(t))
 
 #define lj_mem_newobj(L, t)	((t *)lj_mem_newgco(L, sizeof(t)))

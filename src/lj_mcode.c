@@ -371,7 +371,10 @@ static void mcode_allocarea(jit_State *J)
 {
   MCode *oldarea = J->mcarea;
   size_t sz = (size_t)J->param[JIT_P_sizemcode] << 10;
+  if (lj_gc_mem_over_limit(J2G(J), (GCSize)sz))
+    lj_trace_err(J, LJ_TRERR_MCODEAL);
   J->mcarea = (MCode *)mcode_alloc(J, sz);
+  lj_gc_mem_account(J2G(J), (GCSize)sz);
   J->szmcarea = sz;
   J->mcprot = MCPROT_GEN;
   J->mctop = (MCode *)((char *)J->mcarea + J->szmcarea);
@@ -385,6 +388,7 @@ static void mcode_allocarea(jit_State *J)
 /* Free all MCode areas. */
 void lj_mcode_free(jit_State *J)
 {
+  global_State *g = J2G(J);
   MCode *mc = J->mcarea;
   J->mcarea = NULL;
   J->szallmcarea = 0;
@@ -392,6 +396,7 @@ void lj_mcode_free(jit_State *J)
     MCode *next = ((MCLink *)mc)->next;
     size_t sz = ((MCLink *)mc)->size;
     lj_err_deregister_mcode(mc, sz, (uint8_t *)mc + sizeof(MCLink));
+    lj_gc_mem_unaccount(g, (GCSize)sz);
     mcode_free(mc, sz);
     mc = next;
   }

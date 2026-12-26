@@ -208,12 +208,15 @@ static void perftools_addtrace(GCtrace *T)
 /* Allocate space for copy of T. */
 GCtrace * LJ_FASTCALL lj_trace_alloc(lua_State *L, GCtrace *T)
 {
-  size_t sztr = ((sizeof(GCtrace)+7)&~7);
-  size_t szins = (T->nins-T->nk)*sizeof(IRIns);
-  size_t sz = sztr + szins +
-	      T->nsnap*sizeof(SnapShot) +
-	      T->nsnapmap*sizeof(SnapEntry);
-  GCtrace *T2 = lj_mem_newt(L, (MSize)sz, GCtrace);
+  uint64_t sztr = ((sizeof(GCtrace)+7)&~7);
+  uint64_t szins = (uint64_t)(T->nins-T->nk)*sizeof(IRIns);
+  uint64_t sz = sztr + szins +
+		(uint64_t)T->nsnap*sizeof(SnapShot) +
+		(uint64_t)T->nsnapmap*sizeof(SnapEntry);
+  GCtrace *T2;
+  if (LJ_UNLIKELY(sz > LJ_MAX_MEM))
+    lj_err_mem(L);
+  T2 = lj_mem_newt(L, (GCSize)sz, GCtrace);
   char *p = (char *)T2 + sztr;
   T2->gct = ~LJ_TTRACE;
   T2->marked = 0;
@@ -248,6 +251,7 @@ static void trace_save(jit_State *J, GCtrace *T)
   J->cur.traceno = 0;
   J->curfinal = NULL;
   setgcrefp(J->trace[T->traceno], T);
+  lj_gc_recent_add(J2G(J), obj2gco(T));
   lj_gc_barriertrace(J2G(J), T->traceno);
   lj_gdbjit_addtrace(J, T);
 #ifdef LUAJIT_USE_PERFTOOLS

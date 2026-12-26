@@ -305,6 +305,7 @@ static GCstr *lj_str_alloc(lua_State *L, const char *str, MSize len,
   setgcrefp(s->nextgc, (u & ~(uintptr_t)1));
   /* NOBARRIER: The string table is a GC root. */
   setgcrefp(g->str.tab[hash], ((uintptr_t)s | (u & 1)));
+  lj_gc_recent_add(g, obj2gco(s));
   if (g->str.num++ > g->str.mask)  /* Allow a 100% load factor. */
     lj_str_resize(L, (g->str.mask<<1)+1);  /* Grow string table. */
   return s;  /* Return newly interned string. */
@@ -333,6 +334,7 @@ GCstr *lj_str_new(lua_State *L, const char *str, size_t lenx)
       if (sx->hash == hash && sx->len == len) {
 	if (memcmp(str, strdata(sx), len) == 0) {
 	  if (isdead(g, o)) flipwhite(o);  /* Resurrect if dead. */
+	  lj_gc_recent_add(g, o);
 	  return sx;  /* Return existing string. */
 	}
 	coll++;

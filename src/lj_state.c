@@ -232,6 +232,14 @@ static void close_state(lua_State *L)
     lj_mem_freevec(g, mref(g->gc.lightudseg, uint32_t), segnum, uint32_t);
   }
 #endif
+  if (g->gc.recent != NULL && g->gc.recent != G2GG(g)->recent_fixed) {
+    size_t bytes = (size_t)g->gc.recent_cap * sizeof(GCRef);
+    g->allocf(g->allocd, g->gc.recent, bytes, 0);
+    lj_gc_mem_unaccount(g, (GCSize)bytes);
+  }
+  g->gc.recent = NULL;
+  g->gc.recent_cap = 0;
+  g->gc.recent_top = 0;
   lj_assertG(g->gc.total == sizeof(GG_State),
 	     "memory leak of %lld bytes",
 	     (long long)(g->gc.total - sizeof(GG_State)));
@@ -305,6 +313,7 @@ LUA_API lua_State *lua_newstate(lua_Alloc allocf, void *allocd)
   setgcref(g->gc.root, obj2gco(L));
   setmref(g->gc.sweep, &g->gc.root);
   g->gc.total = sizeof(GG_State);
+  g->gc.peak = g->gc.total;
   g->gc.pause = LUAI_GCPAUSE;
   g->gc.stepmul = LUAI_GCMUL;
   lj_dispatch_init((GG_State *)L);
@@ -367,6 +376,8 @@ lua_State *lj_state_new(lua_State *L)
   L1->status = LUA_OK;
   L1->stacksize = 0;
   setmref(L1->stack, NULL);
+  setmref(L1->maxstack, NULL);
+  L1->base = L1->top = NULL;
   L1->cframe = NULL;
   /* NOBARRIER: The lua_State is new (marked white). */
   setgcrefnull(L1->openupval);
