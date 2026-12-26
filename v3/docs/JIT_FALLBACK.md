@@ -1,8 +1,12 @@
-# JIT Fallback/NYI Governance and IR Coverage (v3/jit)
+# JIT Fallback/NYI Governance and IR Coverage
 
-Branch: `v3/jit` (base commit `b82d612`; integration worktree `/workspace/luajit3/integ`).
-All measurements below are from the official C/DynASM LuaJIT tree, not the
-retired Rust prototype.  Only this worktree was modified; no push was made.
+Current integration base: `v3-integ` at `97bd03b`; this document is owned by
+the `v3/docs-final-sync` pass. The original work started on branch `v3/jit`
+(base commit `b82d612`) and was extended by `v3/fix-jit` and
+`v3/enhance-jit-frontier`. All measurements in sections 1-3 are historical
+snapshots from those branches (single same-round runs, self-reported); they
+were not re-run in the final docs pass. Section 8 records the later frontier
+recording additions at the integration base.
 
 ## 1. Baseline findings and telemetry
 
@@ -129,7 +133,8 @@ targeted here.
 
 ### Build and tests
 
-* `cd /workspace/luajit3/integ && timeout 180 make -j2` -> rc 0, no warnings.
+* From the repository checkout: `timeout 180 make -j2` -> rc 0, no warnings
+  (historical `v3/jit` measurement; not re-run in this docs pass).
 * New tests:
   * `v3/tests/jit_semantics.lua`: fmod special values, `%s` primitives and
     `__tostring` mutation, table.insert edge positions/aliasing/GC, FNEW
@@ -221,11 +226,11 @@ non-base-10 `tonumber`, `math.frexp`, pattern string functions,
   `math_frexp=1`, `string_find=1`, `string_match=1`, `string_gsub=1`,
   `table_sort=1`.
 
-## 4. Governed fallbacks left intentionally
+## 4. Governed fallbacks left intentionally (current at base 97bd03b)
 
 * `UCLO` close-upvalue paths with new local captures (reached only through
   the local-upvalue `FNEW` fallback); existing `lj_func_closeuv` call is
-  recorded for safe inherited-scope paths.
+  recorded for safe inherited-scope paths. Local-upvalue `FNEW` remains NYI.
 * Governed fallback edges for the now-recorded operations: non-base-10
   `tonumber(s, base)` records string first arguments with base 2..36 guards
   and non-constant base != 10 guards, but falls back to the interpreter for
@@ -234,11 +239,15 @@ non-base-10 `tonumber`, `math.frexp`, pattern string functions,
   `table.remove` records valid 1-arg/2-arg table operations, but falls back for
   non-table arguments and invalid/out-of-range/NaN/fractional position types
   (return/error semantics preserved).  `..=` records string/number and
-  `__concat` metamethod paths; unsupported errors still go through the
-  interpreter path.
+  `__concat` metamethod paths (parser/loader no longer set `PROTO_NOJIT` for
+  `..=`); unsupported errors still go through the interpreter path.
 * Still intentionally governed: `math.frexp`/other multiple result math
   helpers, pattern `string.find/match/gsub/gmatch`, `table.sort`, coroutine
   `wrap_aux/yield` stitching, and unrecorded `print` fallback.
+* New-syntax paths not recorded: `BC_VARGT` (`...name`, which builds a fresh
+  table at function entry) keeps `PROTO_NOJIT`; cdata/128-bit compound
+  operations (including 128-bit integer arithmetic) intentionally abort or
+  fall back to the interpreter rather than emitting unsafe truncating IR.
 * Deep call-unroll/loop-leaving/return-to-lower-frame root aborts
   (`CUNROLL`, `LLEAVE`, `LINNER`, `NYIRETL`) and register-pressure/mcode/
   snapshot limits remain governed by the normal penalty/blacklist logic.
@@ -311,7 +320,9 @@ practical next steps are:
     `rec_mm_arith3(..., MM_concat)` for metamethod/non-string operands (third
     argument `true` preserved). `lj_parse.c` and `lj_bcread.c` no longer set
     `PROTO_NOJIT` for this subop; loader validation of `BCDUMP_F_EXT` and valid
-    `BC_COMPOUND` subops remains, and ordinary `..` is unchanged.
+    `BC_COMPOUND` subops remains, and ordinary `..` is unchanged. Thus
+    `PROTO_NOJIT` is no longer used for `..=` in parsing or dump/load
+    reconstruction.
   * `BC_VARGT` (`...name` named vararg) keeps `PROTO_NOJIT` because it builds a
     fresh table with frame-dependent varargs at function entry; bytecode load
     restores `PROTO_NOJIT` from the `BCDUMP_F_EXT` scan. Its interpreter path
@@ -336,8 +347,14 @@ practical next steps are:
   `BC_COMPOUND` `BC_CAT`/`BC_IDIV`/arithmetic/bit subops remain JIT-able across
   dump/load; unsupported subops still fail loader validation.
 
-## 8. JIT frontier recording additions (v3/enhance-jit-frontier)
+## 8. JIT frontier recording additions (v3/enhance-jit-frontier, integrated at 97bd03b)
 
+* `..=` (compound concatenation) is recorded on x64 for string/number
+  operands and `__concat` metamethod paths (third argument `true` preserved)
+  and is JIT-able across `string.dump`/load (`BCDUMP_F_EXT` loader validation
+  remains). `PROTO_NOJIT` is no longer used for `..=`. Covering test:
+  `v3/tests/jit_concat_compound.lua` (hot trace, dump/load, metamethod and
+  non-string error parity, default == `-joff`).
 * `table.remove` is now a recorded C fast function (`LJLIB_CF(table_remove)`
   with `recff_table_remove`), replacing the `LJLIB_LUA` bytecode body.
   `lj_tab_remove`/`lj_tab_remove_last` perform raw array/hash shifting with
@@ -355,8 +372,17 @@ practical next steps are:
   invalid parsing matches the interpreter `strtoull` path, and non-string
   first arguments or invalid base values use interpreter fallback. Tests:
   `v3/tests/jit_tonumber_base.lua`.
-* `..=` recording and dump/load JIT-ability covered by
-  `v3/tests/jit_concat_compound.lua`; per-state fallback budget gate covered
-  by `v3/tests/jit_fallback_budget.lua` (valid hot loops must have zero
-  unexpected NYIBC/COMPOUND/table_remove/tonumber fallbacks; NaN/non-string
-  edge fallback counters are asserted separately).
+* `jit.util.stats()`/`statsreset()` remain per `lua_State`/global state; the
+  per-state fallback budget test `v3/tests/jit_fallback_budget.lua` asserts
+  valid hot `..=`/`table.remove`/`tonumber(s, base)` loops compile with zero
+  NYIBC/COMPOUND/CAT/table_remove/tonumber fallbacks and links > 0, then checks
+  NaN-remove and non-string-tonumber edge fallback accounting, reset, and clean
+  reruns in default and `-joff` modes.
+* At base `97bd03b` `v3/tests/jit_*.lua` contains 9 tests: `jit_concat_compound`,
+  `jit_fallback_budget`, `jit_hotpaths`, `jit_semantics`, `jit_stats_multistate`,
+  `jit_syntax_record`, `jit_table_remove`, `jit_telemetry`, and
+  `jit_tonumber_base`. The enhancement reports recorded default/`-joff` runs
+  passing for all of them; the final docs pass did not re-run builds/tests.
+  Remaining governed fallbacks are listed in section 4 (local-upvalue
+  FNEW/UCLO, `math.frexp`, pattern functions, `table.sort`, coroutine
+  wrap/yield, `print`, `BC_VARGT`, cdata/128-bit compounds).

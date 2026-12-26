@@ -4,8 +4,8 @@
 # This is intentionally conservative: it fails on historical claims that are
 # known to be outdated after the v3 integrations, while allowing current
 # technical mentions (e.g. "PROTO_BITOP was removed"). It is wired into
-# gate.sh (V3_CHECK_DOCS=1) and may legitimately fail until the later docs pass
-# updates the remaining non-tooling documents.
+# gate.sh (V3_CHECK_DOCS=1) and is expected to pass at the 97bd03b
+# integration base after the v3/docs-final-sync documentation pass.
 set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

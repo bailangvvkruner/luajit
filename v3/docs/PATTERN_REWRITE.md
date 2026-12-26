@@ -16,6 +16,10 @@ error ordering of the classic matcher.
   limits and result verification (50k–200k inputs, quantifier chains, memo path,
   `%b`/`%f`, backreferences, gsub/gmatch, deep/malformed patterns, repeated
   memo allocation/teardown).
+- `test/v3/pattern_memory.lua` — pattern engine memory-accounting checks
+  (reported 87 checks): heap workspace/memo/DSU/frame buffers visible through
+  `collectgarbage("count"/"meminfo")`/allocator limits/emergency GC, plus
+  error/under-limit cleanup (default and `-joff`).
 - `test/v3/pattern_bench.lua` — 22 pattern microbenchmarks (find/match/gmatch/
   gsub, dynamic patterns/cache churn, backrefs, captures, `%b`/`%f`, long/binary
   patterns). The same script runs on the stock baseline binary.
@@ -183,9 +187,16 @@ many bracket sets use stack/heap local compilation instead.
   for later matches. This fixed an uninitialized `PatOp`/heap-lifetime issue on
   `max_s <= 0` and a potential callback-path ReDoS/memory-leak hazard.
 - Explicit bounds: memo bitset <=16 MiB, aux <=8 MiB, frames <= `ntokens + 1`,
-  fast recursion depth <= `LJ_MAX_XLEVEL`, cache fixed at 16 entries. System
-  `malloc` memory is bounded and transient except for the TLS cache; it is not
-  accounted as Lua GC memory.
+  fast recursion depth <= `LJ_MAX_XLEVEL`, cache fixed at 16 entries.
+- **GC memory accounting (integrated `0891dc4`)**: pattern token/set workspace,
+  memo tables, runlen/DSU arrays, frames and heap program buffers now allocate
+  and free through the GC-accounted helper (`pat_mem_alloc` using
+  `lj_gc_mem_try` + `g->allocf` + `lj_gc_mem_account`, freed with
+  `lj_mem_free`). Allocation failure returns cleanly so partially built buffers
+  are freed before the Lua OOM error; no raw `malloc`/`free` remains in the
+  pattern engine. Buffers are visible to `collectgarbage("count"/"meminfo")`,
+  allocator limits and emergency GC. `test/v3/pattern_memory.lua` covers this
+  accounting and cleanup (reported 87 checks default and `-joff`).
 
 ## Validation results
 
@@ -275,9 +286,10 @@ improved ~2.6x via the literal `string.match` path.
 4. **No-TLS platforms**: cache disabled (`PAT_TLS_SUPPORTED=0`) for safety;
    behavior is correct but slower. Cross-thread cache safety relies on compiler
    TLS support (GCC/Clang/MSVC/C11 on supported platforms).
-5. **Shared-system-malloc accounting**: pattern heap buffers/memo/aux use system
-   malloc/free rather than Lua GC accounting; all paths free before returning or
-   raising, and budgets cap peak transient memory.
+5. **Memory accounting and limits (updated)**: pattern heap buffers/memo/aux are
+   GC-accounted and freed through `lj_mem_free`; all paths free before returning
+   or raising, and logical memo/aux budgets (16 MiB / 8 MiB) still cap peak
+   transient memory. There is no pattern JIT or alternate non-allocating engine.
 6. **Reference behavior**: delayed errors, `)` handling in fixed `find` vs
    `match`, embedded NUL truncation for pattern matching, and lazy/greedy
    capture order were checked by the semantic suite and randomized differential.

@@ -84,7 +84,10 @@ Default limits: `max_steps=200000`, `max_time=1.0` CPU s, `max_depth=64`,
 `max_source=262144`, `max_values=128`.  All are configurable per call or on a
 `ctfe.new` object; invalid values raise a `ctfe:` argument error.  Resource
 errors are prefixed `ctfe: limit exceeded:` and cannot be caught by guest
-`pcall`/`xpcall` (host `pcall` catches them normally).
+`pcall`/`xpcall` (host `pcall` catches them normally).  Serialization/JSON
+paths account deterministic escaped/quoted lengths against `max_output` before
+building strings; `test/v3/ctfe_memory.lua` covers the memory/output budgets
+and allocator-limit cleanup (reported 112 checks, default and `-joff`).
 
 `opts.mode` is `"auto"` (default: try expression first, then chunk), `"expr"`
 or `"chunk"`.  `opts.name` sets the chunk source name (default `"=ctfe"`).

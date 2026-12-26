@@ -13,6 +13,7 @@
 | `v3/ctfe/README.md` | 快速上手、API 摘要、限制默认值 |
 | `v3/ctfe/examples/pure_chunk.lua` | 只读 `evalfile` 示例（纯 chunk，无宿主访问） |
 | `test/v3/ctfe_core.lua` | 核心回归测试（默认与 `-joff`） |
+| `test/v3/ctfe_memory.lua` | 内存/输出预算与分配器限额清理测试（报告 112 checks，默认与 `-joff`） |
 | `v3/docs/CTFE_PROTOTYPE.md` | 本文档 |
 
 ## 1. 设计概览
@@ -172,9 +173,12 @@ CLI 成功时打印序列化结果（多返回值以 `\t` 分隔）；失败向 
 - `eval` 返回多值前会校验：每个结果必须是标量或无环 table；table 无 metatable，
   key 只能是 number/string/boolean（非 NaN），值递归可序列化；函数/cdata/userdata/
   thread/环表/table key 等拒绝。
-- 序列化器：table key 按类型顺序（number < string < boolean）排序；number 用
-  `%.17g` 保证 roundtrip，NaN/±inf/-0 输出 `(0/0)`/`(1/0)`/`(-1/0)`/`(-0.0)`；
-  string 按字节转义（含 NUL/高字节）；`ctfe.fold` 直接返回该 literal。
+- 序列化器（`0891dc4` 后增加确定性预算）：在构建 Lua literal/JSON 字符串前按
+  quoted/escaped 长度累加 `max_output` 预算并统一 limit 错误，避免先构造超大中间
+  字符串再检查；`serialize`/`to_json`/`dump`/`eval` 结果路径共用该预算。
+  table key 按类型顺序（number < string < boolean）排序；number 用 `%.17g` 保证
+  roundtrip，NaN/±inf/-0 输出 `(0/0)`/`(1/0)`/`(-1/0)`/`(-0.0)`；string 按字节转义
+  （含 NUL/高字节）；`ctfe.fold` 直接返回该 literal。
 - `ctfe.to_json` 提供自己的确定性 JSON（数组或字符串 key 对象，key 排序，空表编码
   为 `[]`，数字用 `%.17g`）；不强制依赖 `v3/serializer/json.lua`，保留独立实现。
 - 与 `v3.serializer` 的关系：`v3/serializer/envelope.lua` 提供版本化信封 v1
@@ -347,20 +351,23 @@ local b = ev.fold("(2^10) + (7 // 2)")                -- 命中缓存，a == b =
 
 ## 8. 验证与当前结果
 
-在 worktree `/workspace/luajit3/wt_feat_ctfe` 内使用现有二进制
-`/workspace/luajit3/integ/src/luajit`（宿主 Docker builder，无重建、无 C 改动）：
+当前 CTFE 已合并进 `v3-integ` base `97bd03b`（纯 Lua 模块/测试，无 C 源码修改）；
+从仓库 checkout 根目录使用已构建的 `./src/luajit` 运行（无重建要求）：
 
 ```sh
-node /workspace/luajit3/dkrun.js -w /workspace/luajit3/wt_feat_ctfe -- \
-  bash -lc 'timeout 30 /workspace/luajit3/integ/src/luajit test/v3/ctfe_core.lua'
-node /workspace/luajit3/dkrun.js -w /workspace/luajit3/wt_feat_ctfe -- \
-  bash -lc 'timeout 30 /workspace/luajit3/integ/src/luajit -joff test/v3/ctfe_core.lua'
+./src/luajit test/v3/ctfe_core.lua
+./src/luajit -joff test/v3/ctfe_core.lua
+./src/luajit test/v3/ctfe_memory.lua
+./src/luajit -joff test/v3/ctfe_memory.lua
 ```
 
-结果（本分支当前版本）：
+结果（分支报告，本次 docs pass 未重跑）：
 
 - `test/v3/ctfe_core.lua`：默认 JIT 与 `-joff` 均输出 `ctfe_core OK`，退出码 0，
   单次进程约 0.1–0.2s。
+- `test/v3/ctfe_memory.lua`：报告 112 passed, 0 failed（默认与 `-joff`），覆盖
+  guest `max_mem`/`max_output` 限制、确定性序列化预算、分配器限额设置/恢复、
+  guest pcall 不可吞掉 limit 错误与错误清理。
 - 覆盖：算术/位运算/v3 语法、字符串/表/base/math/table、控制流/闭包/递归/多返回/
   普通与命名 vararg、全部拒绝项与 `is_pure`、steps/time/depth/memory/string/output/
   source/values 超限及 guest pcall 不可吞掉、宿主 hook/string 元表/allocator limit
@@ -368,8 +375,6 @@ node /workspace/luajit3/dkrun.js -w /workspace/luajit3/wt_feat_ctfe -- \
   序列化 roundtrip、fold、确定性、对象/模块缓存克隆隔离、`evalfile` 只读示例与
   大小限制。
 - CLI 默认/`-joff`：`-e`、`--fold`、`--json`、`-f`、错误退出码均按预期。
-- 只新增文件（`v3/ctfe/**`、`test/v3/ctfe_core.lua`、`v3/docs/CTFE_PROTOTYPE.md`），
-  未修改 C 源码、未重建二进制，保持本地提交。
 
 ## 9. 原型限制 / 整合注意
 
@@ -385,5 +390,5 @@ node /workspace/luajit3/dkrun.js -w /workspace/luajit3/wt_feat_ctfe -- \
   `v3/serializer/envelope.lua` 已提供独立 JSON/版本化信封原型，支持子集内的一致性
   测试见 `test/v3/serializer_fuzz.lua`。后续可考虑复用其编码/IR 协议，但不属于
   当前 CTFE 原型或 C 引擎接入范围。
-- 若后续整合进 `v3-integ`，只需合并新增文件并运行 `test/v3/ctfe_core.lua`；不需要
-  改 Makefile 或重编 C。
+- 已集成于 `v3-integ`（base `97bd03b`）；修改 CTFE 模块后运行 `ctfe_core.lua` 与
+  `ctfe_memory.lua` 即可，不需要改 Makefile 或重编 C。

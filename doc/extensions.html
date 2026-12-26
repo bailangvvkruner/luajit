@@ -436,10 +436,18 @@ LuaJIT 2.1 supports some
 <p>
 Bytecode that uses a bit operator can only be loaded by LuaJIT 2.1.1784535649 or higher.
 Bytecode that uses the appended opcodes for floor division, compound assignment
-or named vararg parameters is marked with the extended bytecode dump flag and
-requires this version. Prototypes using those opcodes currently run in the
-interpreter (JIT recording is disabled per prototype), so JIT-on and
-<tt>-joff</tt> semantics are identical.
+or named vararg parameters is marked with the extended bytecode dump flag
+(<tt>BCDUMP_F_EXT</tt>) and requires this version; loaders validate that flag,
+the extended subops/operands, and reject malformed or unknown extended dumps.
+On x64, floor division <tt>//</tt>, numeric/bitwise compound assignments and
+compound concatenation <tt>..=</tt> are recorded by the trace JIT (with guards
+and interpreter fallback for unsupported cases); named vararg <tt>...name</tt>
+still builds a fresh table at function entry and keeps JIT disabled per
+prototype, and cdata/128-bit compound operations fall back to the interpreter
+rather than emitting unsafe IR. JIT-on and <tt>-joff</tt> results are identical
+across these paths. Non-x64 backends implement the appended opcodes (built and
+smoke-tested for x86-32 where available; other targets rest on static DynASM/
+buildvm generation rather than runtime cross-architecture validation).
 </p>
 
 <h2 id="gc_memory">Garbage Collector Memory API</h2>

@@ -247,10 +247,14 @@ Approximations and deliberate exclusions:
   against `LJ_MAX_MEM`.
 * Failed limited allocations unwind through `lj_err_mem`'s preallocated error
   strings; transient GC-busy/emergency flags are cleared on that exceptional
-  path to avoid recursive GC deadlock.  GC internal emergency traversal does
-  not shrink stacks/buffers and protects unrooted new GC objects via the recent
-  list; partial thread/table/ctype construction states are made safe for GC
-  traversal.
+  path to avoid recursive GC deadlock. `gc_call_finalizer` and `lj_vmevent_call`
+  save/restore `gc_busy`, `limit_busy`, `no_shrink`, `no_finalize` and
+  `limit_bypass` around protected callbacks, so a caught OOM inside a finalizer
+  or vmevent no longer leaves GC flags corrupted for subsequent allocations
+  (added by `v3/enhance-gc-matrix`, `533593e`). GC internal emergency traversal
+  does not shrink stacks/buffers and protects unrooted new GC objects via the
+  recent list; partial thread/table/ctype construction states are made safe for
+  GC traversal.
 * The implementation builds with the standard LuaJIT options, including
   `LUAJIT_USE_SYSMALLOC` (`XCFLAGS=-DLUAJIT_USE_SYSMALLOC`).
 
@@ -269,7 +273,15 @@ GC tests live in `test/v3/gc_*.lua`:
   deep stack/allocation chains, recovery.
 * `gc_options.lua` — regression coverage for existing `collectgarbage()` and
   `gcinfo()` options.
-* `run_gc_tests.lua` — runs all of the above.
+* `gc_matrix.lua` — systematic matrix (~960 lines) covering weak keys/values,
+  ephemerons, weak cdata, finalizer ordering/resurrection/errors, allocator
+  limits and emergency GC/recovery cycles, meminfo invariants, options/threshold/
+  step/stopped collector behavior, invalid limit arguments, and caught-OOM GC
+  flag restoration; deterministic output matches default vs `-joff` (two
+  intentional finalizer error diagnostics go to stderr).
+* `run_gc_tests.lua` — runs `gc_api`, `gc_limit`, `gc_meminfo`, `gc_large`,
+  `gc_options` (5/5); `fix_gc_limits.lua` and `gc_matrix.lua` are separate tests
+  in the gate.
 
 Run with both interpreter and JIT modes:
 
