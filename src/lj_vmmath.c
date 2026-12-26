@@ -52,6 +52,11 @@ LJ_NOINLINE static double lj_vm_floormul(double x, double y)
   return lj_vm_floor(x / y) * y;
 }
 
+double lj_vm_idiv(double x, double y)
+{
+  return lj_vm_floor(x / y);
+}
+
 double lj_vm_foldarith(double x, double y, int op)
 {
   switch (op) {

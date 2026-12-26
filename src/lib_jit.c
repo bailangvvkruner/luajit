@@ -360,7 +360,7 @@ LJLIB_CF(jit_util_tracesnap)
     setintV(lj_tab_setint(L, t, (int32_t)(nent+2)), (int32_t)SNAP(255, 0, 0));
     if (getpos) {
       const BCIns *pc = snap_pc(&map[nent]), *startpc = pc;
-      while (bc_op(*startpc) < BC_FUNCF) startpc--;
+      while (bc_isnormal(bc_op(*startpc))) startpc--;
       setintV(L->top++, (int)(pc - startpc));
       return 2;
     }

@@ -218,12 +218,15 @@ static cTValue *str2num(cTValue *o, TValue *n)
 TValue *lj_meta_arith(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
 		      BCReg op)
 {
-  MMS mm = bcmode_mm(op);
+  MMS mm = op == BC_IDIV ? MM_idiv : bcmode_mm(op);
   TValue tempb, tempc;
   cTValue *b, *c;
   if ((b = str2num(rb, &tempb)) != NULL &&
       (c = str2num(rc, &tempc)) != NULL) {  /* Try coercion first. */
-    setnumV(ra, lj_vm_foldarith(numV(b), numV(c), (int)mm-MM_add));
+    if (mm == MM_idiv)
+      setnumV(ra, lj_vm_idiv(numV(b), numV(c)));
+    else
+      setnumV(ra, lj_vm_foldarith(numV(b), numV(c), (int)mm-MM_add));
     return NULL;
   } else {
     cTValue *mo = lj_meta_lookup(L, rb, mm);
@@ -239,74 +242,121 @@ TValue *lj_meta_arith(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
   }
 }
 
-/* Helper for bit operators. No bitop metamethods in v2.1. */
-void lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc, BCReg op)
+/* Map bit op bytecode op to metamethod. */
+static LJ_AINLINE MMS bitop_mm(BCReg op)
+{
+  switch (op) {
+  case BC_BNOT: return MM_bnot;
+  case BC_BAND: return MM_band;
+  case BC_BOR: return MM_bor;
+  case BC_BXOR: return MM_bxor;
+  case BC_BSHL: return MM_shl;
+  case BC_BSHR: return MM_shr;
+  default: return MM_sar;
+  }
+}
+
+/* Helper for bit operators. Numeric fast path, then metamethod. */
+TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
+		      BCReg op)
 {
 #if LJ_HASFFI
   CTypeID id = 0, id_ignore = 0;
-  uint64_t b = lj_carith_checkbit64(L, rb, &id);
-  uint64_t c = lj_carith_checkbit64(L, rc, op >= BC_BSHL ? &id_ignore : &id);
-  if (id) {
-    if (tvisnum(rb)) {
-      b = id == CTID_UINT64 ? lj_num2u64(numV(rb)) : (uint64_t)lj_num2i64(numV(rb));
-    }
-    if (tvisnum(rc)) {
-      c = id == CTID_UINT64 ? lj_num2u64(numV(rc)) : (uint64_t)lj_num2i64(numV(rc));
-    }
-  }
-  switch (op) {
-  case BC_BNOT: b = ~b; break;
-  case BC_BAND: b &= c; break;
-  case BC_BOR: b |= c; break;
-  case BC_BXOR: b ^= c; break;
-  default:
+  int okb = lj_carith_canbit64(L, rb);
+  int okc = op == BC_BNOT || lj_carith_canbit64(L, rc);
+  if (okb && okc) {
+    uint64_t b = lj_carith_checkbit64(L, rb, &id);
+    uint64_t c = op == BC_BNOT ? b :
+      lj_carith_checkbit64(L, rc, op >= BC_BSHL ? &id_ignore : &id);
     if (id) {
-      b = lj_carith_shift64(b, (int32_t)c, op-BC_BSHL);
-    } else if (op == BC_BSHL) {
-      b = (uint64_t)((uint32_t)b << ((uint32_t)c & 31));
-    } else if (op == BC_BSHR) {
-      b = (uint64_t)((uint32_t)b >> ((uint32_t)c & 31));
-    } else {
-      lj_assertL(op == BC_BSAR, "bad bytecode op %d", op);
-      b = (uint64_t)(uint32_t)((int32_t)b >> ((uint32_t)c & 31));
+      if (tvisnumber(rb)) {
+	b = id == CTID_UINT64 ? lj_num2u64(numV(rb)) : (uint64_t)lj_num2i64(numV(rb));
+      }
+      if (tvisnumber(rc)) {
+	c = id == CTID_UINT64 ? lj_num2u64(numV(rc)) : (uint64_t)lj_num2i64(numV(rc));
+      }
     }
-    break;
-  }
-  if (id) {
-    GCcdata *cd = lj_cdata_new_(L, id, 8);
-    *(uint64_t *)cdataptr(cd) = b;
-    setcdataV(L, ra, cd);
-  } else {
-    setintV(ra, (int32_t)b);
+    switch (op) {
+    case BC_BNOT: b = ~b; break;
+    case BC_BAND: b &= c; break;
+    case BC_BOR: b |= c; break;
+    case BC_BXOR: b ^= c; break;
+    default:
+      if (id) {
+	b = lj_carith_shift64(b, (int32_t)c, op-BC_BSHL);
+      } else if (op == BC_BSHL) {
+	b = (uint64_t)((uint32_t)b << ((uint32_t)c & 31));
+      } else if (op == BC_BSHR) {
+	b = (uint64_t)((uint32_t)b >> ((uint32_t)c & 31));
+      } else {
+	lj_assertL(op == BC_BSAR, "bad bytecode op %d", op);
+	b = (uint64_t)(uint32_t)((int32_t)b >> ((uint32_t)c & 31));
+      }
+      break;
+    }
+    if (id) {
+      GCcdata *cd = lj_cdata_new_(L, id, 8);
+      *(uint64_t *)cdataptr(cd) = b;
+      setcdataV(L, ra, cd);
+    } else {
+      setintV(ra, (int32_t)b);
+    }
+    return NULL;
   }
 #else
-#if LJ_DUALNUM
-  uint32_t b = 0, c = 0;
-  if (tvisint(rb)) b = (uint32_t)intV(rb);
-  else if (tvisnum(rb)) b = (uint32_t)lj_num2bit(numV(rb));
-  else goto err;
-  if (tvisint(rc)) c = (uint32_t)intV(rc);
-  else if (tvisnum(rc)) c = (uint32_t)lj_num2bit(numV(rc));
-  else goto err;
-  switch (op) {
-  case BC_BNOT: b = ~b; break;
-  case BC_BAND: b &= c; break;
-  case BC_BOR: b |= c; break;
-  case BC_BXOR: b ^= c; break;
-  case BC_BSHL: b <<= (c & 31); break;
-  case BC_BSHR: b >>= (c & 31); break;
-  case BC_BSAR: b = (uint32_t)((int32_t)b >> (c & 31)); break;
-  default:
-    lj_assertL(0, "bad bytecode op %d", op);
-    break;
+  {
+    uint32_t b = 0, c = 0;
+    cTValue *b1 = rb, *c1 = rc;
+    TValue tempb, tempc;
+    if (op == BC_BNOT) {
+      if ((b1 = str2num(rb, &tempb)) != NULL) {
+	b = (uint32_t)lj_num2bit(numV(b1));
+	goto donum;
+      }
+    } else if ((b1 = str2num(rb, &tempb)) != NULL &&
+	       (c1 = str2num(rc, &tempc)) != NULL) {
+      b = (uint32_t)lj_num2bit(numV(b1));
+      c = (uint32_t)lj_num2bit(numV(c1));
+    donum: ;
+    } else {
+      goto mm;
+    }
+    switch (op) {
+    case BC_BNOT: b = ~b; break;
+    case BC_BAND: b &= c; break;
+    case BC_BOR: b |= c; break;
+    case BC_BXOR: b ^= c; break;
+    case BC_BSHL: b <<= (c & 31); break;
+    case BC_BSHR: b >>= (c & 31); break;
+    case BC_BSAR: b = (uint32_t)((int32_t)b >> (c & 31)); break;
+    default: lj_assertL(0, "bad bytecode op %d", op); break;
+    }
+    setintV(ra, (int32_t)b);
+    return NULL;
   }
-  setintV(ra, (int32_t)b);
-  return;
-err:
+mm:
 #endif
-  UNUSED(ra); UNUSED(op);
-  lj_err_optype(L, tvisnumber(rb) ? rc : rb, LJ_ERR_OPARITH);
+  {
+    MMS mm = bitop_mm(op);
+    cTValue *mo = lj_meta_lookup(L, rb, mm);
+    if (tvisnil(mo)) {
+      if (op != BC_BNOT) {
+	mo = lj_meta_lookup(L, rc, mm);
+	if (!tvisnil(mo))
+	  return mmcall(L, lj_cont_ra, mo, rb, rc);
+      }
+      {
+#if LJ_HASFFI
+	int rbnum = lj_carith_canbit64(L, rb) || tvisnumber(rb);
+#else
+	int rbnum = tvisnumber(rb);
 #endif
+	lj_err_optype(L, rbnum ? rc : rb, LJ_ERR_OPARITH);
+      }
+      return NULL;  /* unreachable */
+    }
+    return mmcall(L, lj_cont_ra, mo, rb, op == BC_BNOT ? rb : rc);
+  }
 }
 
 /* Helper for CAT. Coercion, iterative concat, __concat metamethod. */

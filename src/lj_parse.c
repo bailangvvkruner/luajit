@@ -166,6 +166,7 @@ typedef struct FuncState {
 /* Binary and unary operators. ORDER OPR */
 typedef enum BinOpr {
   OPR_ADD, OPR_SUB, OPR_MUL, OPR_DIV, OPR_MOD, OPR_POW,  /* ORDER ARITH */
+  OPR_IDIV,
   OPR_BAND, OPR_BOR, OPR_BXOR, OPR_BSHL, OPR_BSHR, OPR_BSAR, /* ORDER BIT */
   OPR_CONCAT,
   OPR_NE, OPR_EQ,
@@ -806,7 +807,10 @@ static int foldarith(BinOpr opr, ExpDesc *e1, ExpDesc *e2)
   TValue o;
   lua_Number n;
   if (!expr_isnumk_nojump(e1) || !expr_isnumk_nojump(e2)) return 0;
-  n = lj_vm_foldarith(expr_numberV(e1), expr_numberV(e2), (int)opr-OPR_ADD);
+  if (opr == OPR_IDIV)
+    n = lj_vm_idiv(expr_numberV(e1), expr_numberV(e2));
+  else
+    n = lj_vm_foldarith(expr_numberV(e1), expr_numberV(e2), (int)opr-OPR_ADD);
   setnumV(&o, n);
   if (tvisnan(&o) || tvismzero(&o)) return 0;  /* Avoid NaN and -0 as consts. */
   if (LJ_DUALNUM) {
@@ -846,8 +850,8 @@ static void bcemit_arith(FuncState *fs, BinOpr opr, ExpDesc *e1, ExpDesc *e2)
 {
   BCReg rb, rc, t;
   uint32_t op;
-  if (opr == OPR_POW) {
-    op = BC_POW;
+  if (opr == OPR_POW || opr == OPR_IDIV) {
+    op = opr == OPR_POW ? BC_POW : BC_IDIV;
     rc = expr_toanyreg(fs, e2);
     rb = expr_toanyreg(fs, e1);
   } else if (opr >= OPR_BAND) {
@@ -957,6 +961,9 @@ static void bcemit_binop_left(FuncState *fs, BinOpr op, ExpDesc *e)
 static void bcemit_binop(FuncState *fs, BinOpr op, ExpDesc *e1, ExpDesc *e2)
 {
   if (op <= OPR_POW) {
+    if (!foldarith(op, e1, e2)) bcemit_arith(fs, op, e1, e2);
+  } else if (op == OPR_IDIV) {
+    fs->flags |= PROTO_NOJIT;
     if (!foldarith(op, e1, e2)) bcemit_arith(fs, op, e1, e2);
   } else if (op <= OPR_BSAR) {
     if (!foldbitop(op, e1, e2)) {
@@ -2287,6 +2294,7 @@ static BinOpr token2binop(LexToken tok)
   case '-':	return OPR_SUB;
   case '*':	return OPR_MUL;
   case '/':	return OPR_DIV;
+  case TK_idiv:	return OPR_IDIV;
   case '%':	return OPR_MOD;
   case '^':	return OPR_POW;
   case '&':	return OPR_BAND;
@@ -2316,6 +2324,7 @@ static const struct {
 } priority[] = {
   {10,10}, {10,10}, {11,11}, {11,11}, {11,11},	/* ADD SUB MUL DIV MOD */
   {14,13},				/* POW (right associative) */
+  {11,11},				/* IDIV */
   {6,6}, {4,4}, {5,5},			/* BAND BOR BXOR */
   {7,7}, {7,7}, {7,7},			/* BSHL BSHR BSAR */
   {9,8},				/* CONCAT (right associative) */

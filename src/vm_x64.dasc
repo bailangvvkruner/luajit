@@ -1132,7 +1132,9 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov SAVE_PC, PC
   |  call extern lj_meta_bitop // (lua_State *L, TValue *ra,*rb,*rc, BCReg op)
   |  mov BASE, L:RB->base
-  |  jmp ->cont_nop
+  |  test RC, RC
+  |  jz ->cont_nop
+  |  jmp ->vmeta_binop
   |
   |//-- Call metamethod ----------------------------------------------------
   |
@@ -2546,6 +2548,11 @@ static void build_subroutines(BuildCtx *ctx)
   |  je >5
   |  cmp OP, BC_FUNCF			// Function header?
   |  jb >3
+  |  cmp OP, BC_IDIV			// Appended normal op?
+  |  jb >6
+  |  cmp OP, BC__MAX
+  |  jb >3
+  |6:
   |  cmp OP, BC_FUNCC+2			// Fast function?
   |  jae >4
   |2:
@@ -3474,6 +3481,16 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_DIVVN: case BC_DIVNV: case BC_DIVVV:
     |  ins_arith divsd
     break;
+  case BC_IDIV:
+    |  ins_ABC
+    |  checknumtp [BASE+RB*8], ->vmeta_arith_vv
+    |  checknumtp [BASE+RC*8], ->vmeta_arith_vv
+    |  movsd xmm0, qword [BASE+RB*8]
+    |  divsd xmm0, qword [BASE+RC*8]
+    |  call ->vm_floor
+    |  ins_arithpost
+    |  ins_next
+    break;
   case BC_MODVN:
     |  ins_arithpre movsd, xmm1
     |->BC_MODVN_Z:
@@ -3493,6 +3510,9 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  mov BASE, RB
     |  ins_arithpost
     |  ins_next
+    break;
+  case BC_COMPOUND:
+  case BC_VARGT:
     break;
 
   case BC_CAT:
