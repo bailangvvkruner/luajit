@@ -50,7 +50,9 @@ V3_CROSS_TARGETS=arm64 ./v3/scripts/crossbuild.sh
 Shell syntax self-check:
 
 ```sh
-bash -n v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh v3/scripts/crossbuild.sh
+for f in v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh v3/scripts/crossbuild.sh; do
+  bash -n "$f"
+done
 sh -n v3/selfhost/run_tests.sh
 sh -n test/v3/run.sh
 ```
@@ -86,7 +88,7 @@ Resolution order:
 2. `LUAJIT_ARENA` root; benches are `$LUAJIT_ARENA/bench`, suites are
    `$LUAJIT_ARENA/bench/tests`.
 3. Auto-probe: `$ROOT/../luajit-arena`, `$ROOT/../../luajit-arena`,
-   `/workspace/luajit-arena`, `$HOME/luajit-arena`.
+   `$ROOT/../../../luajit-arena`, `$HOME/luajit-arena`.
 
 `V3_TESTS_DIR` must be the directory containing `luajit3_test/`,
 `luajit2_test/`, and/or `lua5.1_test/` (not an individual suite directory).

@@ -56,7 +56,7 @@ Resolution order for external data (no hardcoded path is required):
    path, a `NOTE` is printed and that external source is disabled.
 2. `LUAJIT_ARENA` root (`<arena>/bench`, `<arena>/bench/tests`).
 3. Auto-probe: `$ROOT/../luajit-arena`, `$ROOT/../../luajit-arena`,
-   `/workspace/luajit-arena`, `$HOME/luajit-arena`.
+   `$ROOT/../../../luajit-arena`, `$HOME/luajit-arena`.
 
 With `V3_STRICT_EXTERNAL=0` (default), unset/missing inline files produce
 `SKIP ...` lines and a summary note, and the gate can pass portably without

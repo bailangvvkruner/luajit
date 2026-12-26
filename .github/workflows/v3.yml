@@ -39,7 +39,9 @@ jobs:
 
       - name: Shell syntax checks
         run: |
-          bash -n v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh v3/scripts/crossbuild.sh
+          for f in v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh v3/scripts/crossbuild.sh; do
+            bash -n "$f"
+          done
           sh -n v3/selfhost/run_tests.sh
           sh -n test/v3/run.sh
 
