@@ -358,7 +358,6 @@ static void bcread_bytecode(LexState *ls, GCproto *pt, MSize sizebc)
 	  if (bc_a(bc[i]) >= pt->framesize ||
 	      bc_b(bc[i]) >= pt->framesize)
 	    bcread_error(ls, LJ_ERR_BCBAD);
-	  if (subop == BC_CAT) pt->flags |= PROTO_NOJIT;  /* ..= fallback. */
 	} else if (bop == BC_IDIV) {
 	  if (bc_a(bc[i]) >= pt->framesize ||
 	      bc_b(bc[i]) >= pt->framesize ||

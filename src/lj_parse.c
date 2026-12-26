@@ -3718,7 +3718,6 @@ static int parse_compound(LexState *ls, ExpDesc *e)
     lj_assertX(0, "bad compound op %d", opr);
     subop = BC_ADDVV;
   }
-  if (subop == BC_CAT) fs->flags |= PROTO_NOJIT;  /* ..= keeps interpreter fallback. */
   bcemit_ABC(fs, BC_COMPOUND, ra, rb, subop);
   if (v.k == VNONRELOC && v.u.s.info >= fs->nactvar)
     fs->freereg--;

@@ -415,9 +415,35 @@ static void LJ_FASTCALL recff_tonumber(jit_State *J, RecordFFData *rd)
   TRef tr = J->base[0];
   TRef base = J->base[1];
   if (tr && !tref_isnil(base)) {
+    int32_t baseval;
     base = lj_opt_narrow_toint(J, base);
-    if (!tref_isk(base) || IR(tref_ref(base))->i != 10) {
-      recff_nyiu(J, rd);
+    baseval = argv2int(J, &rd->argv[1]);
+    if (baseval == 10) {
+      if (!tref_isk(base) || IR(tref_ref(base))->i != 10) {
+	recff_nyiu(J, rd);
+	return;
+      }
+    } else {
+      if (baseval < 2 || baseval > 36) {
+	recff_nyiu(J, rd);  /* Interpreter throws base out of range. */
+	return;
+      }
+      if (tref_isstr(tr)) {
+	TValue out;
+	int ok = lj_strscan_base(strV(&rd->argv[0]), baseval, &out);
+	TRef tmp, trr;
+	if (!tref_isk(base)) {
+	  emitir(IRTGI(IR_GE), base, lj_ir_kint(J, 2));
+	  emitir(IRTGI(IR_LE), base, lj_ir_kint(J, 36));
+	  emitir(IRTGI(IR_NE), base, lj_ir_kint(J, 10));
+	}
+	tmp = recff_tmpref(J, TREF_NIL, IRTMPREF_OUT1);
+	trr = lj_ir_call(J, IRCALL_lj_strscan_base, tr, base, tmp);
+	emitir(IRTG(IR_EQ, IRT_INT), trr, lj_ir_kint(J, ok));
+	J->base[0] = lj_record_vload(J, tmp, 0, itype2irt(&out));
+	return;
+      }
+      recff_nyiu(J, rd);  /* Non-string first arg: interpreter converts/errs. */
       return;
     }
   }
@@ -1514,6 +1540,73 @@ static void LJ_FASTCALL recff_buffer_decode(jit_State *J, RecordFFData *rd)
 #endif
 
 /* -- Table library fast functions ---------------------------------------- */
+
+static IRType recff_table_oldtype(cTValue *tv)
+{
+  return tv ? itype2irt(tv) : IRT_NIL;
+}
+
+static void LJ_FASTCALL recff_table_remove(jit_State *J, RecordFFData *rd)
+{
+  TRef trtab = J->base[0];
+  TRef trpos = J->base[1];
+  TRef tmph, trres;
+  GCtab *t;
+  int32_t len, pos = 0;
+  int removed;
+  IRType oldt;
+  if (!tref_istab(trtab)) {
+    recff_nyiu(J, rd);  /* Interpreter throws for non-table. */
+    return;
+  }
+  t = tabV(&rd->argv[0]);
+  len = (int32_t)lj_tab_len(t);
+  if (trpos && !tref_isnil(trpos)) {
+    TValue posv;
+    copyTV(J->L, &posv, &rd->argv[1]);
+    if (tvisint(&posv)) {
+      pos = intV(&posv);
+    } else {
+      if (tvisstr(&posv)) {
+	TValue num;
+	if (!lj_strscan_num(strV(&posv), &num)) {
+	  recff_nyiu(J, rd);
+	  return;
+	}
+	posv = num;
+      }
+      if (!tvisnum(&posv) || !lj_num2int_ok(numV(&posv))) {
+	recff_nyiu(J, rd);
+	return;
+      }
+      pos = lj_num2int(numV(&posv));
+    }
+    if (tref_isstr(trpos))
+      trpos = emitir(IRTG(IR_STRTO, IRT_NUM), trpos, 0);
+    if (tref_isnum(trpos))
+      trpos = emitir(IRTGI(IR_CONV), trpos, IRCONV_INT_NUM|IRCONV_CHECK);
+    else if (!tref_isint(trpos)) {
+      recff_nyiu(J, rd);
+      return;
+    }
+    removed = (pos >= 1 && pos <= len);
+    oldt = removed ? recff_table_oldtype(lj_tab_getint(t, pos)) : IRT_NIL;
+    tmph = recff_tmpref(J, TREF_NIL, IRTMPREF_OUT1);
+    trres = lj_ir_call(J, IRCALL_lj_tab_remove, trtab, trpos, tmph);
+  } else {
+    removed = (len != 0);
+    oldt = removed ? recff_table_oldtype(lj_tab_getint(t, len)) : IRT_NIL;
+    tmph = recff_tmpref(J, TREF_NIL, IRTMPREF_OUT1);
+    trres = lj_ir_call(J, IRCALL_lj_tab_remove_last, trtab, tmph);
+  }
+  emitir(IRTG(IR_EQ, IRT_INT), trres, lj_ir_kint(J, removed));
+  if (removed) {
+    rd->nres = 1;
+    J->base[0] = lj_record_vload(J, tmph, 0, oldt);
+  } else {
+    rd->nres = 0;
+  }
+}
 
 static void LJ_FASTCALL recff_table_insert(jit_State *J, RecordFFData *rd)
 {

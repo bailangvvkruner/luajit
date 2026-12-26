@@ -2616,8 +2616,29 @@ void lj_record_ins(jit_State *J)
 	mix.key = rb; copyTV(J->L, &mix.keyv, rbv);
 	rc = rec_mm_arith3(J, &mix, rec_compound_mm(subop));
       }
+    } else if (subop == BC_CAT) {
+      if (tref_isnumber_str(lhs) && tref_isnumber_str(rb)) {
+	TRef trl = lhs, trr = rb;
+	if (tref_isnumber(trl))
+	  trl = emitir(IRT(IR_TOSTR, IRT_STR), trl,
+		       tref_isnum(trl) ? IRTOSTR_NUM : IRTOSTR_INT);
+	if (tref_isnumber(trr))
+	  trr = emitir(IRT(IR_TOSTR, IRT_STR), trr,
+		       tref_isnum(trr) ? IRTOSTR_NUM : IRTOSTR_INT);
+	{
+	  TRef hdr = emitir(IRT(IR_BUFHDR, IRT_PGC),
+			    lj_ir_kptr(J, &J2G(J)->tmpbuf), IRBUFHDR_RESET);
+	  TRef tr = emitir(IRTG(IR_BUFPUT, IRT_PGC), hdr, trl);
+	  tr = emitir(IRTG(IR_BUFPUT, IRT_PGC), tr, trr);
+	  rc = emitir(IRTG(IR_BUFSTR, IRT_STR), tr, hdr);
+	}
+      } else {
+	mix.tab = lhs; copyTV(J->L, &mix.tabv, &lval);
+	mix.key = rb; copyTV(J->L, &mix.keyv, rbv);
+	rc = rec_mm_arith3(J, &mix, MM_concat);
+      }
     } else {
-      /* ..= and any future sub-op: keep interpreter fallback for now. */
+      /* Unknown future sub-op: keep interpreter fallback. */
       setintV(&J->errinfo, (int32_t)op);
       lj_trace_err_info(J, LJ_TRERR_NYIBC);
     }

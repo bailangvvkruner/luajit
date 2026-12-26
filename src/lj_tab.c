@@ -230,6 +230,46 @@ void lj_tab_insert(lua_State *L, GCtab *t, int32_t pos, cTValue *val)
   lj_gc_barriert(L, t, dst);
 }
 
+/* Remove an element at pos, shifting down elements, return old value in out.
+** Returns 1 if an element was removed, 0 for out-of-range/no-op.
+** Target slots are pre-created to avoid GC rehash while old is unrooted.
+*/
+static int tab_remove_impl(lua_State *L, GCtab *t, int32_t len, int32_t pos,
+			   TValue *out)
+{
+  int32_t i;
+  TValue old;
+  if (pos < 1 || pos > len)
+    return 0;
+  for (i = pos; i <= len; i++)
+    (void)lj_tab_setint(L, t, i);
+  {
+    cTValue *tv = lj_tab_getint(t, pos);
+    if (tv) copyTV(L, &old, tv); else setnilV(&old);
+  }
+  for (i = pos+1; i <= len; i++) {
+    cTValue *src = lj_tab_getint(t, i);
+    TValue v;
+    if (src) copyTV(L, &v, src); else setnilV(&v);
+    copyTV(L, lj_tab_setint(L, t, i-1), &v);
+  }
+  setnilV(lj_tab_setint(L, t, len));
+  copyTV(L, out, &old);
+  return 1;
+}
+
+int lj_tab_remove(lua_State *L, GCtab *t, int32_t pos, TValue *out)
+{
+  int32_t len = (int32_t)lj_tab_len(t);
+  return tab_remove_impl(L, t, len, pos, out);
+}
+
+int lj_tab_remove_last(lua_State *L, GCtab *t, TValue *out)
+{
+  int32_t len = (int32_t)lj_tab_len(t);
+  return tab_remove_impl(L, t, len, len, out);
+}
+
 /* Clear a table. */
 void LJ_FASTCALL lj_tab_clear(GCtab *t)
 {

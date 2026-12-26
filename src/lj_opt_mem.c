@@ -79,7 +79,9 @@ static IRRef fwd_aa_tab_write(jit_State *J, IRRef lim, IRRef ta)
   while (ref > lim) {
     IRIns *calls = IR(ref);
     if (calls->op2 == IRCALL_lj_tab_clear ||
-	calls->op2 == IRCALL_lj_tab_insert) {
+	calls->op2 == IRCALL_lj_tab_insert ||
+	calls->op2 == IRCALL_lj_tab_remove ||
+	calls->op2 == IRCALL_lj_tab_remove_last) {
       IRRef arg = calls->op1;
       while (IR(arg)->o == IR_CARG)  /* First arg is the table. */
 	arg = IR(arg)->op1;
