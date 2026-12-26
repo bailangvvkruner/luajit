@@ -5,29 +5,182 @@
 
 local M = {}
 
+local LIMITS = {
+  depth = 64,
+  protos_total = 2048,
+  blocks_per = 1024,
+  blocks_total = 16384,
+  values_per = 32768,
+  values_total = 131072,
+  consts_per = 8192,
+  consts_total = 65536,
+  instrs_total = 262144,
+  phis_total = 65536,
+  phi_args = 2048,
+  call_args = 4096,
+  nupvals = 4096,
+}
+
+-- Keep this list in the same order as opcodes.lua. Verifying the opcode map
+-- itself catches guest O1/host O0 mismatches before IR is misread.
+local OPCODE_NAMES = {
+  "ADD", "SUB", "MUL", "DIV", "MOD", "POW", "CONCAT",
+  "EQ", "NE", "LT", "LE", "GT", "GE",
+  "UNM", "NOT", "LEN", "TONUM", "FORCMP",
+  "TUPLEGET", "VARARG1", "VARARGM",
+  "CELLNEW", "CELLGET", "CELLSET",
+  "GETGLOBAL", "SETGLOBAL", "GETUPVAL", "SETUPVAL",
+  "GETTABLE", "SETTABLE", "NEWTABLE", "SETLISTM",
+  "CALL0", "CALL1", "CALLM", "CLOSURE",
+  "JMP", "BR", "RETURN",
+}
+
 local function is_int(v)
   return type(v) == "number" and v == math.floor(v)
 end
 
-local function verify_one(proto, O)
-  local function fail(msg)
-    error("IR verify [" .. tostring(proto.name) .. "]: " .. msg, 0)
+local function normalize_ops(O, pname)
+  if type(O) ~= "table" then
+    return nil, "IR verify [" .. tostring(pname) .. "]: bad opcode map"
   end
+  local OO = O.O
+  local names = O.names or {}
+  if OO == nil then OO = O end
+  if type(OO) ~= "table" then
+    return nil, "IR verify [" .. tostring(pname) .. "]: bad opcode map"
+  end
+  local out = {}
+  local seen = {}
+  local known_names = {}
+  for i = 1, #OPCODE_NAMES do
+    local nm = OPCODE_NAMES[i]
+    known_names[nm] = true
+    local v = OO[nm]
+    if not is_int(v) or v < 1 then
+      return nil, "IR verify [" .. tostring(pname) .. "]: missing/bad opcode " .. nm
+    end
+    if seen[v] then
+      return nil, "IR verify [" .. tostring(pname) .. "]: duplicate opcode number " .. tostring(v)
+    end
+    seen[v] = true
+    out[nm] = v
+  end
+  for k, v in pairs(OO) do
+    if type(k) ~= "string" or not known_names[k] then
+      return nil, "IR verify [" .. tostring(pname) .. "]: unknown opcode name " .. tostring(k)
+    end
+    if not is_int(v) then
+      return nil, "IR verify [" .. tostring(pname) .. "]: bad opcode number for " .. tostring(k)
+    end
+  end
+  return out, names
+end
+
+local function verify_one(proto, O, depth, budget, seen)
+  local pname = type(proto) == "table" and proto.name or "?"
+  local function fail(msg)
+    error("IR verify [" .. tostring(pname) .. "]: " .. msg, 0)
+  end
+  if type(proto) ~= "table" then fail("proto is not a table") end
+  if depth > LIMITS.depth then fail("proto nesting too deep (limit " .. LIMITS.depth .. ")") end
+  if seen[proto] then fail("proto cycle or shared child proto") end
+  seen[proto] = true
+  budget.protos = budget.protos + 1
+  if budget.protos > LIMITS.protos_total then
+    fail("too many protos (limit " .. LIMITS.protos_total .. ")")
+  end
+
+  if type(proto.blocks) ~= "table" then fail("proto.blocks is not a table") end
   local nblocks = #proto.blocks
   if nblocks < 1 then fail("proto has no blocks") end
-  local nvalues = proto.nvalues or 0
-  local nconst = proto.nconst or 0
-  if nconst < 0 or nvalues < nconst then fail("bad nconst/nvalues") end
-  if type(proto.params) ~= "table" or #proto.params ~= proto.nparams then
+  if nblocks > LIMITS.blocks_per then
+    fail("too many blocks in proto (" .. tostring(nblocks) .. ", limit " .. LIMITS.blocks_per .. ")")
+  end
+  budget.blocks = budget.blocks + nblocks
+  if budget.blocks > LIMITS.blocks_total then
+    fail("too many total blocks (limit " .. LIMITS.blocks_total .. ")")
+  end
+
+  local nvalues = proto.nvalues
+  local nconst = proto.nconst
+  if not is_int(nconst) or nconst < 0 then fail("bad nconst") end
+  if not is_int(nvalues) or nvalues < 0 then fail("bad nvalues") end
+  if nvalues < nconst then fail("bad nconst/nvalues") end
+  if nconst > LIMITS.consts_per then
+    fail("too many constants (" .. tostring(nconst) .. ", limit " .. LIMITS.consts_per .. ")")
+  end
+  if nvalues > LIMITS.values_per then
+    fail("too many values (" .. tostring(nvalues) .. ", limit " .. LIMITS.values_per .. ")")
+  end
+  budget.consts = budget.consts + nconst
+  if budget.consts > LIMITS.consts_total then
+    fail("too many total constants (limit " .. LIMITS.consts_total .. ")")
+  end
+  budget.values = budget.values + nvalues
+  if budget.values > LIMITS.values_total then
+    fail("too many total values (limit " .. LIMITS.values_total .. ")")
+  end
+
+  if type(proto.consts) ~= "table" then fail("proto.consts is not a table") end
+  for i = 1, nconst do
+    local c = proto.consts[i]
+    local tc = type(c)
+    if tc ~= "nil" and tc ~= "boolean" and tc ~= "number" and tc ~= "string" then
+      fail("bad constant type at k" .. i .. ": " .. tc)
+    end
+  end
+  for k in pairs(proto.consts) do
+    if not is_int(k) or k < 1 or k > nconst then
+      fail("bad constant index " .. tostring(k))
+    end
+  end
+
+  if type(proto.params) ~= "table" or not is_int(proto.nparams) or
+     #proto.params ~= proto.nparams then
     fail("params length mismatch")
   end
-  -- Structural checks on all blocks.
+  local nupvals = proto.nupvals
+  if nupvals == nil then nupvals = 0 end
+  if not is_int(nupvals) or nupvals < 0 or nupvals > LIMITS.nupvals then
+    fail("bad nupvals")
+  end
+  if proto.is_vararg ~= nil and type(proto.is_vararg) ~= "boolean" then
+    fail("bad is_vararg flag")
+  end
+  if type(proto.protos) ~= "table" then fail("proto.protos is not a table") end
+  if #proto.protos > LIMITS.protos_total then
+    fail("too many child protos (" .. tostring(#proto.protos) .. ")")
+  end
+
+  -- Structural checks on all blocks (reachable and unreachable).
+  local known = {}
+  for i = 1, #OPCODE_NAMES do known[O[OPCODE_NAMES[i]]] = OPCODE_NAMES[i] end
+  local no_dst = {
+    [O.CELLSET] = true, [O.SETGLOBAL] = true, [O.SETUPVAL] = true,
+    [O.SETTABLE] = true, [O.SETLISTM] = true, [O.CALL0] = true,
+  }
   for bi = 1, nblocks do
     local b = proto.blocks[bi]
-    if b == nil or b.id ~= bi then fail("block ids not dense") end
-    if b.term == nil then fail("block " .. bi .. " has no terminator") end
+    if type(b) ~= "table" then fail("block " .. bi .. " is not a table") end
+    if b.id ~= bi then fail("block ids not dense") end
+    if type(b.phis) ~= "table" then fail("block " .. bi .. " phis is not a table") end
+    if type(b.instrs) ~= "table" then fail("block " .. bi .. " instrs is not a table") end
+    if #b.phis > LIMITS.phis_total then fail("too many phis in block " .. bi) end
+    if #b.instrs > LIMITS.instrs_total then fail("too many instructions in block " .. bi) end
+    budget.phis = budget.phis + #b.phis
+    if budget.phis > LIMITS.phis_total then
+      fail("too many total phis (limit " .. LIMITS.phis_total .. ")")
+    end
+    budget.instrs = budget.instrs + #b.instrs
+    if budget.instrs > LIMITS.instrs_total then
+      fail("too many total instructions (limit " .. LIMITS.instrs_total .. ")")
+    end
     local t = b.term
+    if type(t) ~= "table" then fail("block " .. bi .. " has no terminator") end
     local top = t[1]
+    if not is_int(top) or known[top] == nil then
+      fail("bad terminator opcode " .. tostring(top) .. " in block " .. bi)
+    end
     if top == O.JMP then
       if not is_int(t.target) or t.target < 1 or t.target > nblocks then
         fail("bad JMP target in block " .. bi)
@@ -43,7 +196,26 @@ local function verify_one(proto, O)
       fail("bad terminator opcode " .. tostring(top) .. " in block " .. bi)
     end
   end
-  -- Reachability and predecessor lists.
+
+  -- All-predecessor lists (includes unreachable blocks for structural PHI
+  -- consistency and opcode/operand checks).
+  local preds = {}
+  for bi = 1, nblocks do preds[bi] = {} end
+  for bi = 1, nblocks do
+    local t = proto.blocks[bi].term
+    local top = t[1]
+    if top == O.JMP then
+      local p = preds[t.target]
+      p[#p + 1] = bi
+    elseif top == O.BR then
+      if t.t == t.f then fail("BR with identical targets in block " .. bi) end
+      local p1 = preds[t.t]; p1[#p1 + 1] = bi
+      local p2 = preds[t.f]; p2[#p2 + 1] = bi
+    end
+  end
+  if #preds[1] > 0 then fail("entry block has predecessors") end
+
+  -- Reachability from entry.
   local reachable = {}
   local stack = { 1 }
   reachable[1] = true
@@ -53,32 +225,17 @@ local function verify_one(proto, O)
     local t = proto.blocks[id].term
     local top = t[1]
     if top == O.JMP then
-      if not reachable[t.target] then reachable[t.target] = true; stack[#stack + 1] = t.target end
+      if not reachable[t.target] then
+        reachable[t.target] = true; stack[#stack + 1] = t.target
+      end
     elseif top == O.BR then
       if not reachable[t.t] then reachable[t.t] = true; stack[#stack + 1] = t.t end
       if not reachable[t.f] then reachable[t.f] = true; stack[#stack + 1] = t.f end
     end
   end
-  local preds = {}
-  for bi = 1, nblocks do preds[bi] = {} end
-  for bi = 1, nblocks do
-    if reachable[bi] then
-      local t = proto.blocks[bi].term
-      local top = t[1]
-      if top == O.JMP then
-        if t.target ~= bi or true then
-          local p = preds[t.target]
-          p[#p + 1] = bi
-        end
-      elseif top == O.BR then
-        if t.t == t.f then fail("BR with identical targets in block " .. bi) end
-        local p1 = preds[t.t]; p1[#p1 + 1] = bi
-        local p2 = preds[t.f]; p2[#p2 + 1] = bi
-      end
-    end
-  end
-  if #preds[1] > 0 then fail("entry block has predecessors") end
-  -- Dominator sets.
+
+  -- Dominator sets for reachable blocks only. Unreachable predecessors do
+  -- not affect dominance on entry-reachable paths.
   local dom = {}
   for bi = 1, nblocks do
     if reachable[bi] then
@@ -96,18 +253,24 @@ local function verify_one(proto, O)
     end
   end
   local changed = true
+  local iters = 0
   while changed do
     changed = false
+    iters = iters + 1
+    if iters > nblocks * 2 + 2 then fail("dominator computation did not converge") end
     for bi = 2, nblocks do
       if reachable[bi] then
         local newd = { [bi] = true }
+        local first = true
         local ps = preds[bi]
-        if #ps > 0 then
-          local first = true
-          for pi = 1, #ps do
-            local pd = dom[ps[pi]]
+        for pi = 1, #ps do
+          local pred = ps[pi]
+          if reachable[pred] then
+            local pd = dom[pred]
             if first then
-              for k in next, pd do newd[k] = true end
+              for k in next, pd do
+                if k ~= bi then newd[k] = true end
+              end
               first = false
             else
               for k in next, newd do
@@ -116,20 +279,25 @@ local function verify_one(proto, O)
             end
           end
         end
+        if first then fail("reachable block " .. bi .. " has no reachable predecessor") end
         local old = dom[bi]
         local diff = false
         for k in next, newd do if not old[k] then diff = true; break end end
-        for k in next, old do if not newd[k] then diff = true; break end end
+        if not diff then
+          for k in next, old do if not newd[k] then diff = true; break end end
+        end
         if diff then dom[bi] = newd; changed = true end
       end
     end
   end
-  -- Definitions.
+
+  -- Definitions across all blocks, including unreachable ones.
   local defblock = {}
   local deforder = {}
+  for bi = 1, nblocks do deforder[bi] = {} end
   local function define(val, blockid, order)
     if not is_int(val) or val < nconst + 1 or val > nvalues then
-      fail("bad definition value id " .. tostring(val))
+      fail("bad definition value id " .. tostring(val) .. " in block " .. blockid)
     end
     if defblock[val] ~= nil then
       fail("value v" .. val .. " defined more than once")
@@ -137,44 +305,48 @@ local function verify_one(proto, O)
     defblock[val] = blockid
     deforder[blockid][val] = order
   end
-  for bi = 1, nblocks do if reachable[bi] then deforder[bi] = {} end end
-  -- Params live in entry.
   for i = 1, #proto.params do
-    local pv = proto.params[i]
-    if not is_int(pv) or pv < nconst + 1 or pv > nvalues then
-      fail("bad param value id " .. tostring(pv))
-    end
-    define(pv, 1, 0)
+    define(proto.params[i], 1, 0)
   end
-  -- Collect phi/instr definitions in reachable blocks.
+  -- Validate instruction opcodes/dst presence before defining values.
   for bi = 1, nblocks do
-    if reachable[bi] then
-      local b = proto.blocks[bi]
-      for pi = 1, #b.phis do
-        define(b.phis[pi].dst, bi, 0)
+    local b = proto.blocks[bi]
+    for ii = 1, #b.instrs do
+      local ins = b.instrs[ii]
+      if type(ins) ~= "table" then fail("instruction is not a table in block " .. bi) end
+      local op = ins[1]
+      if not is_int(op) or known[op] == nil then
+        fail("unknown instruction opcode " .. tostring(op) .. " in b" .. bi)
       end
-      for ii = 1, #b.instrs do
-        local ins = b.instrs[ii]
-        -- Only instructions with a dst field are defined below after op switch.
-        local op = ins[1]
-        local hasdst = true
-        if op == O.CELLSET or op == O.SETGLOBAL or op == O.SETUPVAL or
-           op == O.SETTABLE or op == O.SETLISTM or op == O.CALL0 then
-          hasdst = false
-        end
-        if hasdst then
-          if ins[2] == nil then fail("instruction missing dst in block " .. bi) end
-          define(ins[2], bi, ii)
-        end
+      if not no_dst[op] and ins[2] == nil then
+        fail("instruction missing dst in block " .. bi)
       end
     end
   end
-  -- Value use checks.
+  for bi = 1, nblocks do
+    local b = proto.blocks[bi]
+    for pi = 1, #b.phis do
+      local phi = b.phis[pi]
+      if type(phi) ~= "table" then fail("phi is not a table in b" .. bi) end
+      define(phi.dst, bi, 0)
+    end
+    for ii = 1, #b.instrs do
+      local ins = b.instrs[ii]
+      if not no_dst[ins[1]] then define(ins[2], bi, ii) end
+    end
+  end
+  for v = nconst + 1, nvalues do
+    if defblock[v] == nil then fail("value v" .. v .. " is not defined") end
+  end
+
+  -- Value use and operand layout checks.
   local function isval(x)
     return is_int(x) and x >= 1 and x <= nvalues
   end
   local function check_use(val, bi, order)
-    if not isval(val) then fail("bad value operand " .. tostring(val) .. " in block " .. bi) end
+    if not isval(val) then
+      fail("bad value operand " .. tostring(val) .. " in block " .. bi)
+    end
     if val <= nconst then return end
     local db = defblock[val]
     if db == nil then fail("use of undefined v" .. val .. " in block " .. bi) end
@@ -184,14 +356,16 @@ local function verify_one(proto, O)
       if order ~= nil and order >= 0 and o >= order then
         fail("use before definition of v" .. val .. " in block " .. bi)
       end
-    else
+    elseif reachable[bi] then
       if not dom[bi][db] then
         fail("v" .. val .. " defined in b" .. db .. " does not dominate b" .. bi)
       end
     end
   end
   local function check_use_in_pred(val, pred, target)
-    if not isval(val) then fail("bad phi operand " .. tostring(val)) end
+    if not isval(val) then
+      fail("bad phi operand " .. tostring(val) .. " in block " .. target)
+    end
     if val <= nconst then return end
     local db = defblock[val]
     if db == nil then fail("phi uses undefined v" .. val .. " in block " .. target) end
@@ -199,151 +373,181 @@ local function verify_one(proto, O)
       if deforder[pred][val] == nil then
         fail("phi arg v" .. val .. " not available in pred b" .. pred)
       end
-    else
+    elseif reachable[pred] then
       if not dom[pred][db] then
         fail("phi arg v" .. val .. " defined in b" .. db .. " not dominating pred b" .. pred)
       end
     end
   end
+  local function check_args(args, bi, ii, opname)
+    if type(args) ~= "table" then fail("bad " .. opname .. " args in b" .. bi) end
+    if #args > LIMITS.call_args then fail("too many call args in b" .. bi) end
+    for ai = 1, #args do check_use(args[ai], bi, ii) end
+  end
+
   for bi = 1, nblocks do
-    if reachable[bi] then
-      local b = proto.blocks[bi]
-      -- PHIs.
-      for pi = 1, #b.phis do
-        local phi = b.phis[pi]
-        if type(phi.args) ~= "table" then fail("phi missing args") end
-        local seen = {}
-        for ai = 1, #phi.args do
-          local arg = phi.args[ai]
-          if not is_int(arg.pred) or not is_int(arg.val) then fail("bad phi arg") end
-          if seen[arg.pred] then fail("duplicate phi pred b" .. tostring(arg.pred) .. " in b" .. bi) end
-          seen[arg.pred] = true
-          local found = false
-          for pk = 1, #preds[bi] do if preds[bi][pk] == arg.pred then found = true; break end end
-          if not found then fail("phi pred b" .. arg.pred .. " is not a predecessor of b" .. bi) end
-          check_use_in_pred(arg.val, arg.pred, bi)
+    local b = proto.blocks[bi]
+    -- PHIs.
+    for pi = 1, #b.phis do
+      local phi = b.phis[pi]
+      if type(phi.args) ~= "table" then fail("phi missing args in b" .. bi) end
+      if #phi.args > LIMITS.phi_args then fail("too many phi args in b" .. bi) end
+      local seen_pred = {}
+      for ai = 1, #phi.args do
+        local arg = phi.args[ai]
+        if type(arg) ~= "table" then fail("bad phi arg") end
+        if not is_int(arg.pred) or not is_int(arg.val) then fail("bad phi arg") end
+        if arg.pred < 1 or arg.pred > nblocks then
+          fail("phi pred b" .. tostring(arg.pred) .. " invalid in b" .. bi)
         end
+        if seen_pred[arg.pred] then
+          fail("duplicate phi pred b" .. tostring(arg.pred) .. " in b" .. bi)
+        end
+        seen_pred[arg.pred] = true
+        local found = false
         for pk = 1, #preds[bi] do
-          if not seen[preds[bi][pk]] then
-            fail("phi missing predecessor b" .. preds[bi][pk] .. " in b" .. bi)
-          end
+          if preds[bi][pk] == arg.pred then found = true; break end
         end
-      end
-      -- Instructions.
-      for ii = 1, #b.instrs do
-        local ins = b.instrs[ii]
-        local op = ins[1]
-        if op == O.ADD or op == O.SUB or op == O.MUL or op == O.DIV or
-           op == O.MOD or op == O.POW or op == O.CONCAT or
-           op == O.EQ or op == O.NE or op == O.LT or op == O.LE or
-           op == O.GT or op == O.GE then
-          check_use(ins[3], bi, ii); check_use(ins[4], bi, ii)
-        elseif op == O.UNM or op == O.NOT or op == O.LEN then
-          check_use(ins[3], bi, ii)
-        elseif op == O.TONUM then
-          check_use(ins[3], bi, ii)
-          if ins[4] ~= 1 and ins[4] ~= 2 and ins[4] ~= 3 then fail("bad TONUM kind") end
-        elseif op == O.FORCMP then
-          check_use(ins[3], bi, ii); check_use(ins[4], bi, ii); check_use(ins[5], bi, ii)
-        elseif op == O.TUPLEGET then
-          check_use(ins[3], bi, ii)
-          if not is_int(ins[4]) or ins[4] < 0 then fail("bad TUPLEGET index") end
-        elseif op == O.VARARG1 or op == O.VARARGM then
-          -- only dst
-        elseif op == O.CELLNEW then
-          check_use(ins[3], bi, ii)
-        elseif op == O.CELLGET then
-          check_use(ins[3], bi, ii)
-        elseif op == O.CELLSET then
-          check_use(ins[2], bi, ii); check_use(ins[3], bi, ii)
-        elseif op == O.GETGLOBAL then
-          check_use(ins[3], bi, ii)
-        elseif op == O.SETGLOBAL then
-          check_use(ins[2], bi, ii); check_use(ins[3], bi, ii)
-        elseif op == O.GETUPVAL then
-          if not is_int(ins[3]) or ins[3] < 1 or ins[3] > (proto.nupvals or 0) then
-            fail("bad GETUPVAL index")
-          end
-        elseif op == O.SETUPVAL then
-          if not is_int(ins[2]) or ins[2] < 1 or ins[2] > (proto.nupvals or 0) then
-            fail("bad SETUPVAL index")
-          end
-          check_use(ins[3], bi, ii)
-        elseif op == O.GETTABLE then
-          check_use(ins[3], bi, ii); check_use(ins[4], bi, ii)
-        elseif op == O.SETTABLE then
-          check_use(ins[2], bi, ii); check_use(ins[3], bi, ii); check_use(ins[4], bi, ii)
-        elseif op == O.NEWTABLE then
-          -- dst only
-        elseif op == O.SETLISTM then
-          check_use(ins[2], bi, ii); check_use(ins[4], bi, ii)
-          if not is_int(ins[3]) or ins[3] < 1 then fail("bad SETLISTM start") end
-        elseif op == O.CALL0 then
-          check_use(ins[2], bi, ii)
-          local args = ins[3]
-          if type(args) ~= "table" then fail("bad CALL0 args") end
-          for ai = 1, #args do check_use(args[ai], bi, ii) end
-          if ins[4] ~= nil then check_use(ins[4], bi, ii) end
-        elseif op == O.CALL1 or op == O.CALLM then
-          check_use(ins[3], bi, ii)
-          local args = ins[4]
-          if type(args) ~= "table" then fail("bad CALL args") end
-          for ai = 1, #args do check_use(args[ai], bi, ii) end
-          if ins[5] ~= nil then check_use(ins[5], bi, ii) end
-        elseif op == O.CLOSURE then
-          local pidx = ins[3]
-          if not is_int(pidx) or pidx < 1 or pidx > #proto.protos then
-            fail("bad CLOSURE proto index")
-          end
-          local child = proto.protos[pidx]
-          local srcs = ins[4]
-          if type(srcs) ~= "table" or #srcs ~= (child.nupvals or 0) then
-            fail("CLOSURE upvalue source count mismatch")
-          end
-          for si = 1, #srcs do
-            local src = srcs[si]
-            if src.kind == 0 then
-              check_use(src.val, bi, ii)
-            elseif src.kind == 1 then
-              if not is_int(src.idx) or src.idx < 1 or src.idx > (proto.nupvals or 0) then
-                fail("bad CLOSURE upvalue index")
-              end
-            else
-              fail("bad CLOSURE source kind")
-            end
-          end
-        else
-          fail("unknown instruction opcode " .. tostring(op) .. " in b" .. bi)
+        if not found then
+          fail("phi pred b" .. arg.pred .. " is not a predecessor of b" .. bi)
         end
+        check_use_in_pred(arg.val, arg.pred, bi)
       end
-      -- Terminator uses.
-      local t = b.term
-      local top = t[1]
-      if top == O.BR then
-        check_use(t.cond, bi, -1)
-      elseif top == O.RETURN then
-        for vi = 1, #t.vals do check_use(t.vals[vi], bi, -1) end
-        if t.multi ~= nil then check_use(t.multi, bi, -1) end
+      for pk = 1, #preds[bi] do
+        if not seen_pred[preds[bi][pk]] then
+          fail("phi missing predecessor b" .. preds[bi][pk] .. " in b" .. bi)
+        end
       end
     end
+    -- Instructions (all blocks, reachable or not).
+    for ii = 1, #b.instrs do
+      local ins = b.instrs[ii]
+      local op = ins[1]
+      if op == O.ADD or op == O.SUB or op == O.MUL or op == O.DIV or
+         op == O.MOD or op == O.POW or op == O.CONCAT or
+         op == O.EQ or op == O.NE or op == O.LT or op == O.LE or
+         op == O.GT or op == O.GE then
+        check_use(ins[3], bi, ii); check_use(ins[4], bi, ii)
+      elseif op == O.UNM or op == O.NOT or op == O.LEN then
+        check_use(ins[3], bi, ii)
+      elseif op == O.TONUM then
+        check_use(ins[3], bi, ii)
+        if not is_int(ins[4]) or (ins[4] ~= 1 and ins[4] ~= 2 and ins[4] ~= 3) then
+          fail("bad TONUM kind")
+        end
+      elseif op == O.FORCMP then
+        check_use(ins[3], bi, ii); check_use(ins[4], bi, ii); check_use(ins[5], bi, ii)
+      elseif op == O.TUPLEGET then
+        check_use(ins[3], bi, ii)
+        if not is_int(ins[4]) or ins[4] < 0 then fail("bad TUPLEGET index") end
+      elseif op == O.VARARG1 or op == O.VARARGM then
+        -- only dst
+      elseif op == O.CELLNEW then
+        check_use(ins[3], bi, ii)
+      elseif op == O.CELLGET then
+        check_use(ins[3], bi, ii)
+      elseif op == O.CELLSET then
+        check_use(ins[2], bi, ii); check_use(ins[3], bi, ii)
+      elseif op == O.GETGLOBAL then
+        check_use(ins[3], bi, ii)
+      elseif op == O.SETGLOBAL then
+        check_use(ins[2], bi, ii); check_use(ins[3], bi, ii)
+      elseif op == O.GETUPVAL then
+        if not is_int(ins[3]) or ins[3] < 1 or ins[3] > nupvals then
+          fail("bad GETUPVAL index")
+        end
+      elseif op == O.SETUPVAL then
+        check_use(ins[3], bi, ii)
+        if not is_int(ins[2]) or ins[2] < 1 or ins[2] > nupvals then
+          fail("bad SETUPVAL index")
+        end
+      elseif op == O.GETTABLE then
+        check_use(ins[3], bi, ii); check_use(ins[4], bi, ii)
+      elseif op == O.SETTABLE then
+        check_use(ins[2], bi, ii); check_use(ins[3], bi, ii); check_use(ins[4], bi, ii)
+      elseif op == O.NEWTABLE then
+        -- dst only
+      elseif op == O.SETLISTM then
+        check_use(ins[2], bi, ii); check_use(ins[4], bi, ii)
+        if not is_int(ins[3]) or ins[3] < 1 then fail("bad SETLISTM start") end
+      elseif op == O.CALL0 then
+        check_use(ins[2], bi, ii)
+        check_args(ins[3], bi, ii, "CALL0")
+        if ins[4] ~= nil then check_use(ins[4], bi, ii) end
+      elseif op == O.CALL1 or op == O.CALLM then
+        check_use(ins[3], bi, ii)
+        check_args(ins[4], bi, ii, "CALL")
+        if ins[5] ~= nil then check_use(ins[5], bi, ii) end
+      elseif op == O.CLOSURE then
+        local pidx = ins[3]
+        if not is_int(pidx) or pidx < 1 or pidx > #proto.protos then
+          fail("bad CLOSURE proto index")
+        end
+        local child = proto.protos[pidx]
+        if type(child) ~= "table" then fail("CLOSURE child proto is not a table") end
+        local srcs = ins[4]
+        local child_nup = child.nupvals
+        if child_nup == nil then child_nup = 0 end
+        if type(srcs) ~= "table" or #srcs ~= child_nup then
+          fail("CLOSURE upvalue source count mismatch")
+        end
+        for si = 1, #srcs do
+          local src = srcs[si]
+          if type(src) ~= "table" then fail("bad CLOSURE source") end
+          if src.kind == 0 then
+            check_use(src.val, bi, ii)
+          elseif src.kind == 1 then
+            if not is_int(src.idx) or src.idx < 1 or src.idx > nupvals then
+              fail("bad CLOSURE upvalue index")
+            end
+          else
+            fail("bad CLOSURE source kind")
+          end
+        end
+      else
+        fail("unknown instruction opcode " .. tostring(op) .. " in b" .. bi)
+      end
+    end
+    -- Terminator uses.
+    local t = b.term
+    local top = t[1]
+    if top == O.BR then
+      check_use(t.cond, bi, -1)
+    elseif top == O.RETURN then
+      for vi = 1, #t.vals do check_use(t.vals[vi], bi, -1) end
+      if t.multi ~= nil then check_use(t.multi, bi, -1) end
+    end
   end
-  -- Verify children recursively.
+
+  -- Verify children recursively with depth/node budgets and cycle detection.
   for i = 1, #proto.protos do
-    verify_one(proto.protos[i], O)
+    local child = proto.protos[i]
+    if type(child) ~= "table" then fail("child proto #" .. i .. " is not a table") end
+    verify_one(child, O, depth + 1, budget, seen)
   end
   return true
 end
 
-local function normalize_ops(O)
-  if O.O ~= nil then return O.O, O.names or {} end
-  return O, O.names or {}
-end
-
 function M.verify(proto, O)
-  local OO = normalize_ops(O)
-  local ok, err = pcall(verify_one, proto, OO)
+  local pname = type(proto) == "table" and tostring(proto.name) or "?"
+  local ok, err = pcall(function()
+    if type(proto) ~= "table" then
+      error("IR verify [" .. pname .. "]: proto is not a table", 0)
+    end
+    local OO = normalize_ops(O, pname)
+    if OO == nil then
+      -- normalize_ops returns two values on failure; fetch error explicitly.
+      local _, oerr = normalize_ops(O, pname)
+      error(oerr, 0)
+    end
+    local budget = { protos = 0, blocks = 0, values = 0, consts = 0,
+                     instrs = 0, phis = 0 }
+    verify_one(proto, OO, 0, budget, {})
+  end)
   if ok then return true, nil end
-  return false, err
+  local msg = tostring(err)
+  if string.find(msg, "^IR verify %[", 1) then return false, msg end
+  return false, "IR verify [" .. pname .. "]: " .. msg
 end
 
 -- ---------------------------------------------------------------------------
@@ -363,7 +567,10 @@ local function val_str(proto, id)
   return "v" .. id
 end
 
-local function dump_one(proto, O, names, indent, out)
+local function dump_one(proto, O, names, indent, out, depth)
+  if depth > LIMITS.depth then
+    error("IR dump: proto nesting too deep (limit " .. LIMITS.depth .. ")", 0)
+  end
   local function add(s)
     out[#out + 1] = indent .. s
   end
@@ -483,14 +690,16 @@ local function dump_one(proto, O, names, indent, out)
     end
   end
   for i = 1, #proto.protos do
-    dump_one(proto.protos[i], O, names, indent .. "  ", out)
+    dump_one(proto.protos[i], O, names, indent .. "  ", out, depth + 1)
   end
 end
 
 function M.dump(proto, O)
-  local OO, names = normalize_ops(O)
+  local pname = type(proto) == "table" and tostring(proto.name) or "?"
+  local OO, names = normalize_ops(O, pname)
+  if OO == nil then error(names or "bad opcode map", 0) end
   local out = {}
-  dump_one(proto, OO, names, "", out)
+  dump_one(proto, OO, names, "", out, 0)
   return table.concat(out, "\n")
 end
 

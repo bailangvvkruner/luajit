@@ -142,36 +142,64 @@ local function eq_value(self, a, b)
   return false
 end
 
+local function comp_handler(self, a, b, mm)
+  local ta, tb = type(a), type(b)
+  if (ta ~= "table" and ta ~= "userdata") or
+     (tb ~= "table" and tb ~= "userdata") then
+    return nil
+  end
+  local ha = getmeta_field(self, a, mm)
+  if ha == nil then return nil end
+  local hb = getmeta_field(self, b, mm)
+  if hb ~= nil and hb == ha then return ha end
+  return nil
+end
+
+local function compare_error(ta, tb)
+  if ta == tb then
+    error("attempt to compare two " .. ta .. " values", 0)
+  end
+  error("attempt to compare " .. ta .. " with " .. tb, 0)
+end
+
 local function lt_value(self, a, b)
   local ta, tb = type(a), type(b)
   if ta == "number" and tb == "number" then return a < b end
   if ta == "string" and tb == "string" then return a < b end
-  local h = getmeta_field(self, a, "__lt")
-  if h == nil then h = getmeta_field(self, b, "__lt") end
+  local h = comp_handler(self, a, b, "__lt")
   if h ~= nil then
     local r = call_mm(self, h, a, b)
     return (r ~= nil and r ~= false)
   end
-  error("attempt to compare " .. ta .. " with " .. tb, 0)
+  compare_error(ta, tb)
 end
 
 local function le_value(self, a, b)
   local ta, tb = type(a), type(b)
   if ta == "number" and tb == "number" then return a <= b end
   if ta == "string" and tb == "string" then return a <= b end
-  local h = getmeta_field(self, a, "__le")
-  if h == nil then h = getmeta_field(self, b, "__le") end
+  local h = comp_handler(self, a, b, "__le")
   if h ~= nil then
     local r = call_mm(self, h, a, b)
     return (r ~= nil and r ~= false)
   end
-  -- Lua 5.1 fallback: a <= b  <=>  not (b < a)
-  local hlt = getmeta_field(self, a, "__lt")
-  if hlt == nil then hlt = getmeta_field(self, b, "__lt") end
+  -- Lua 5.1 fallback: a <= b  <=>  not (b < a) with the same __lt handler.
+  local hlt = comp_handler(self, a, b, "__lt")
   if hlt ~= nil then
-    return not lt_value(self, b, a)
+    local r = call_mm(self, hlt, b, a)
+    return not (r ~= nil and r ~= false)
   end
-  error("attempt to compare " .. ta .. " with " .. tb, 0)
+  compare_error(ta, tb)
+end
+
+local function for_step_positive(stp)
+  -- LuaJIT checks the sign bit of the step (including -0 as negative).
+  -- NaN cannot expose its sign in pure Lua 5.1; match the common x86
+  -- LuaJIT 0/0 NaN, whose sign bit is negative (non-positive direction).
+  if stp ~= stp then return false end
+  if stp < 0 then return false end
+  if stp == 0 then return 1 / stp > 0 end
+  return true
 end
 
 local function fn_add(a, b) return a + b end
@@ -501,7 +529,11 @@ while true do
       local idx = vals[ins[3]]
       local lim = vals[ins[4]]
       local stp = vals[ins[5]]
-      vals[ins[2]] = (stp > 0 and idx <= lim) or (stp < 0 and idx >= lim)
+      if for_step_positive(stp) then
+        vals[ins[2]] = (idx <= lim)
+      else
+        vals[ins[2]] = (idx >= lim)
+      end
     elseif op == O.TUPLEGET then
       local t = vals[ins[3]]
       if t ~= nil then
