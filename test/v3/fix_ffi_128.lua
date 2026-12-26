@@ -171,23 +171,24 @@ do -- F-05: 128-bit C call ABI and callbacks reject explicitly, never truncate.
   eq(ffi.C.abs(-5), 5, "ordinary C call still works")
 end
 
-do -- P2-03: unsupported 128-bit operators error, 64-bit paths stay isolated.
+do -- P2-03: 128-bit operators work; unsupported pow/bit.* reject; 64-bit isolated.
   local a = U(10)
+  okstr(a / 2, "5", "128 div")
+  okstr(a % 2, "0", "128 mod")
+  okstr(a // 2, "5", "128 idiv")
+  okstr(a & 3, "2", "128 band")
+  okstr(a | 3, "11", "128 bor")
+  okstr(a ~ 3, "9", "128 bxor")
+  okstr(~a, "340282366920938463463374607431768211445", "128 bnot")
+  okstr(a << 1, "20", "128 shl")
+  okstr(a >> 1, "5", "128 shr")
+  expect_err("attempt to perform arithmetic",
+    function() return a ^ 2 end, "128 pow")
+  expect_err("attempt to divide by zero",
+    function() return a / 0 end, "128 div zero")
+  expect_err("shift count out of range",
+    function() return a << 128 end, "128 shift range")
   for _, op in ipairs({
-    { "div", function() return a / 2 end },
-    { "mod", function() return a % 2 end },
-    { "pow", function() return a ^ 2 end },
-    { "idiv", function() return a // 2 end },
-  }) do
-    expect_err("attempt to perform arithmetic", op[2], "128 "..op[1])
-  end
-  for _, op in ipairs({
-    { "band", function() return a & 3 end },
-    { "bor", function() return a | 3 end },
-    { "bxor", function() return a ~ 3 end },
-    { "bnot", function() return ~a end },
-    { "shl", function() return a << 1 end },
-    { "shr", function() return a >> 1 end },
     { "bit.band", function() return bit.band(a, 3) end },
     { "bit.bor", function() return bit.bor(a, 3) end },
     { "bit.bxor", function() return bit.bxor(a, 3) end },
@@ -198,23 +199,23 @@ do -- P2-03: unsupported 128-bit operators error, 64-bit paths stay isolated.
   }) do
     expect_err("64 bit integer", op[2], "128 "..op[1])
   end
-  -- Mixed 128/64 must reject instead of silently truncating either way.
+  -- Mixed 128/64 converts per FFI convention instead of truncating.
   local i64 = ffi.new("int64_t", 3)
-  expect_err("64 bit integer", function() return i64 & a end, "mixed 64 & 128")
-  expect_err("64 bit integer", function() return a & i64 end, "mixed 128 & 64")
-  expect_err("64 bit integer", function() return i64 << a end, "mixed shift")
-  -- Mixed/upvalue and hot-loop contexts must report the same clean error,
-  -- never crash or corrupt the VM stack (regression from direct bitop path).
+  okstr(i64 & a, "2", "mixed 64 & 128")
+  okstr(a & i64, "2", "mixed 128 & 64")
+  okstr(i64 << a, "3072", "mixed shift")
+  -- Mixed/upvalue and hot-loop contexts stay correct, never crash or
+  -- corrupt the VM stack (regression from direct bitop path).
   local u64 = ffi.new("int64_t", 3)
   local ua = U(10)
   local function mixed_upvalues() return u64 & ua end
-  expect_err("64 bit integer", mixed_upvalues, "upvalue mixed &")
-  expect_err("64 bit integer", function() return ua & u64 end, "upvalue mixed reverse &")
-  local function bad_band(x, y) return x & y end
+  okstr(mixed_upvalues(), "2", "upvalue mixed &")
+  okstr(ua & u64, "2", "upvalue mixed reverse &")
+  local function mixed_band(x, y) return x & y end
   for i = 1, 100 do
-    local ok, err = pcall(bad_band, U(i), ffi.new("int64_t", i))
-    if ok or not tostring(err):find("64 bit integer", 1, true) then
-      fail("hot mixed band loop failed at "..i..": "..tostring(err))
+    local r = mixed_band(U(i), ffi.new("int64_t", i))
+    if tostring(r) ~= tostring(i) then
+      fail("hot mixed band loop failed at "..i..": "..tostring(r))
     end
   end
   -- Custom metatype metamethods still dispatch for aggregates containing
