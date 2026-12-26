@@ -2,6 +2,12 @@
 -- LuaJIT v3 XI-SSA M1 (real Lua TValue/string/local-TNEW-table subset).
 -- Pure Lua 5.1/LuaJIT syntax. Deterministic output, no timings.
 -- Protocol/provenance: v3/docs/XI_SSA_M1_PROOF.md.
+-- M2 amendment (see v3/docs/XI_SSA_M2_PROOF.md): read-only upvalues, nested
+-- fixed 0/1-result calls and fixed 2/4 multiple returns are now accepted M2
+-- shapes. The four old M1 negative probes (upvalue_add, upvalue_bool,
+-- multi_ret, multi_ret_nil) were replaced by genuine M2 rejects (SETUPVAL,
+-- CALLT, multi-result CALL, CALLM, RETM, FNEW child proto) and positive M2
+-- differential/stats/dump probes were added; all M0/M1 checks are preserved.
 --
 -- The oracle is always the original unmodified bytecode function executed in
 -- this same interpreter (default JIT and -joff), compared as an exact result
@@ -1134,6 +1140,132 @@ do
             "td_input_holder: input unchanged after GC")
       check(table_unchanged(itmpl, isnapl),
             "td_input_holder: template unchanged after GC")
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- M2 expanded accepted shapes (read-only upvalues, strict nested fixed CALL,
+-- fixed multiple returns). Added by verifier for M2; all M0/M1 checks remain.
+-- ---------------------------------------------------------------------------
+stats_reset("m2 expanded start")
+do
+  local uvchunk = load_chunk("m2_m1_diff_uv_factory", [[
+    return function(xi)
+      local up = 3
+      local s = "m2-up-str"
+      local t = { a = 7, [2] = "two" }
+      local function add(x) return x + up end
+      local function eqs(x) return x == s end
+      local function gett(k) return t[k] end
+      local w_add, e1 = xi.compile(add)
+      if not w_add then return nil, e1 end
+      local w_eqs, e2 = xi.compile(eqs)
+      if not w_eqs then return nil, e2 end
+      local w_gett, e3 = xi.compile(gett)
+      if not w_gett then return nil, e3 end
+      return { add = add, w_add = w_add, eqs = eqs, w_eqs = w_eqs,
+               gett = gett, w_gett = w_gett, t = t }
+    end
+  ]])
+  local uvr = type(uvchunk) == "function" and uvchunk(xi) or nil
+  if check(type(uvr) == "table", "m2 expanded: upvalue fixtures compile") then
+    local function poscall(label, w, fn, args)
+      local ro = run(fn, args)
+      local b = stats_get(label .. " before")
+      local rw = run(w, args)
+      local a = stats_get(label .. " after")
+      check_results(label, ro, rw)
+      counter_accept_xi(b, a, label)
+      return ro, rw
+    end
+    poscall("m2 upvalue add", uvr.w_add, uvr.add, A(5))
+    poscall("m2 upvalue eqs", uvr.w_eqs, uvr.eqs, A("m2-up-str"))
+    poscall("m2 upvalue eqs false", uvr.w_eqs, uvr.eqs, A("no"))
+    local ro, rw = poscall("m2 upvalue gett table", uvr.w_gett, uvr.gett,
+      A("a"))
+    check(rw.ok and rw.res[1] == 7, "m2 upvalue gett result 7")
+    ro, rw = poscall("m2 upvalue gett miss", uvr.w_gett, uvr.gett, A(2))
+    check(rw.ok and rw.res[1] == "two", "m2 upvalue gett key 2 result")
+    -- Upvalue dump/reload nil semantics: wrapper compiles and matches loaded
+    -- original on shared nil upvalue.
+    local d0 = safe_dump(uvr.add, "m2 upvalue add dump")
+    local ok_ld, loaded = pcall(loadstring_fn, d0 or "")
+    if check(ok_ld and type(loaded) == "function", "m2 upvalue reload") then
+      local wl = compile_accept(loaded, "m2 upvalue reloaded compile")
+      if wl then
+        local rl = run(loaded, A(2))
+        local rwl = run(wl, A(2))
+        check_results("m2 upvalue reloaded nil differential", rl, rwl)
+      end
+    end
+  end
+
+  local cfn = load_expr("m2_cal_add1", "function(x) return x + 1 end")
+  local wc = cfn and compile_accept(cfn, "m2_cal_add1")
+  local kfn = load_expr("m2_call1",
+    "function(callee, x) local r = callee(x) return r end")
+  local wk = kfn and compile_accept(kfn, "m2_call1")
+  if check(cfn and wc and kfn and wk, "m2 expanded nested call compiles") then
+    local ro = run(kfn, A(wc, 4))
+    local b = stats_get("m2 nested call before")
+    local rw = run(wk, A(wc, 4))
+    local a = stats_get("m2 nested call after")
+    check_results("m2 nested call differential", ro, rw)
+    check(rw.ok and rw.res.n == 1 and rw.res[1] == 5,
+          "m2 nested call explicit result 5 (count 1)")
+    expect_stat(a, "fallbacks", b.fallbacks, "m2 nested call fallbacks")
+    expect_stat(a, "executed", b.executed + 1, "m2 nested call executed")
+    expect_stat(a, "compiled", b.compiled, "m2 nested call compiled")
+    expect_stat(a, "rejected", b.rejected, "m2 nested call rejected")
+    if INSNS_DYNAMIC then
+      check(a.xi_insns > b.xi_insns, "m2 nested call dynamic xi_insns")
+    end
+    local d0 = safe_dump(kfn, "m2 nested call dump")
+    local ok_ld, loaded = pcall(loadstring_fn, d0 or "")
+    if check(ok_ld and type(loaded) == "function", "m2 nested call reload") then
+      local wl = compile_accept(loaded, "m2 nested call reload compile")
+      if wl then
+        check(safe_dump(loaded, "m2 nested call reload dump") == d0,
+              "m2 nested call reloaded dump identical")
+        check_results("m2 nested call reloaded differential",
+          run(loaded, A(wc, 4)), run(wl, A(wc, 4)))
+      end
+    end
+  end
+
+  local r2fn = load_expr("m2_ret2", "function(x) return x, x + 1 end")
+  local wr2 = r2fn and compile_accept(r2fn, "m2_ret2")
+  local r4fn = load_expr("m2_ret4",
+    "function(x) local t = {} t[1] = x return x, \"s\", t, nil end")
+  local wr4 = r4fn and compile_accept(r4fn, "m2_ret4")
+  if check(r2fn and wr2 and r4fn and wr4,
+           "m2 expanded multiple returns compile") then
+    local ro2 = run(r2fn, A(7))
+    local b2 = stats_get("m2 ret2 before")
+    local rw2 = run(wr2, A(7))
+    local a2 = stats_get("m2 ret2 after")
+    check_results("m2 ret2 differential", ro2, rw2)
+    check(rw2.ok and rw2.res.n == 2 and rw2.res[1] == 7 and
+          rw2.res[2] == 8, "m2 ret2 explicit count 2/values")
+    counter_accept_xi(b2, a2, "m2 ret2")
+    local ro4 = run(r4fn, A(7))
+    local b4 = stats_get("m2 ret4 before")
+    local rw4 = run(wr4, A(7))
+    local a4 = stats_get("m2 ret4 after")
+    check_results("m2 ret4 differential", ro4, rw4)
+    check(rw4.ok and rw4.res.n == 4 and rw4.res[1] == 7 and
+          rw4.res[2] == "s" and type(rw4.res[3]) == "table" and
+          rw4.res[4] == nil, "m2 ret4 explicit count 4/values")
+    counter_accept_xi(b4, a4, "m2 ret4")
+    local d0 = safe_dump(r4fn, "m2 ret4 dump")
+    local ok_ld, loaded = pcall(loadstring_fn, d0 or "")
+    if check(ok_ld and type(loaded) == "function", "m2 ret4 reload") then
+      local wl = compile_accept(loaded, "m2 ret4 reload compile")
+      if wl then
+        check_results("m2 ret4 reloaded differential",
+          run(loaded, A(3)), run(wl, A(3)))
+      end
     end
   end
 end
@@ -2661,15 +2793,26 @@ req_negative("len_table",
   "return function(x) local t = {x} return #t end", A(3))
 req_negative("concat_string",
   "return function(x) return x .. \"!\" end", A("a"))
-req_negative("upvalue_add",
-  "local up = 3 return function(x) return x + up end", A(5), nil, true)
-req_negative("upvalue_bool",
-  "local up = true return function(x) if up then return x else return -x end end",
-  A(5), nil, true)
+req_negative("upvalue_setupval",
+  "local up = 0 return function(x) up = x return x end", A(5), nil, true)
+req_negative("upvalue_setupval_compound",
+  "local up = 1 return function(x) up = up + x return x end", A(5), nil, true)
 req_negative("vararg_only", "return function(...) return 1 end", A(5))
 req_negative("vararg_fixed", "return function(x, ...) return x end", A(5))
-req_negative("multi_ret", "return function(x) return x, x end", A(5))
-req_negative("multi_ret_nil", "return function(x) return x, nil end", A(5))
+req_negative("call_tail",
+  "return function(c, x) return c(x) end",
+  A(function(x) return x * 2 end, 5))
+req_negative("call_multi_result",
+  "return function(c, x) local a, b = c(x) return a end",
+  A(function(x) return x, x + 1 end, 5))
+req_negative("call_multret_args",
+  "return function(c, g, x) local r = c(g(x)) return r end",
+  A(function(a) return a end, function(x) return x + 1 end, 5))
+req_negative("ret_multret_call",
+  "return function(c, x) return 1, c(x) end",
+  A(function(x) return x, x + 1 end, 5))
+req_negative("fnew_child_explicit",
+  "return function(x) local h = function() return x end return x end", A(5))
 req_negative("closure_inline",
   "return function(x) local h = function(y) return y end " ..
   "if x < 0 then return h(x) end return x end", A(5))
