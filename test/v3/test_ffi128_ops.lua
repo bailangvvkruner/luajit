@@ -117,7 +117,7 @@ do -- Boundary values, union field access and decimal/hex representation.
   eq(hex128(ffi.cast("int128_t", umax)), hex128(umax), "cast preserves bits")
 end
 
-do -- Bitwise & | ~ ^, unary ~, identities, result types and compounds.
+do -- Bitwise & | ~ (xor), unary ~, identities, result types and compounds.
   local a = from_words(u64(0, 1), u64(0, 0xf))
   local b = from_words(u64(0, 3), u64(0, 0xc))
 
@@ -143,7 +143,7 @@ do -- Bitwise & | ~ ^, unary ~, identities, result types and compounds.
 
   -- Unary bitwise not on signed and unsigned values.
   eq(hex128(~a), "fffffffffffffffefffffffffffffff0", "not constructed")
-  check_words(~a, u64(0xfffffffe, 0xffffffff),
+  check_words(~a, u64(0xffffffff, 0xfffffffe),
               u64(0xffffffff, 0xfffffff0), "not words")
   eq(~a == U(-1) - a, true, "unsigned not equals max minus a")
   eq(tostring(~I(a)), "-18446744073709551632", "signed not decimal")
@@ -166,6 +166,10 @@ do -- Bitwise & | ~ ^, unary ~, identities, result types and compounds.
   eq(tostring((I(1) & ffi.new("int64_t", 3))), "1", "signed band int64")
   eq(tostring(U(0xf0) & ffi.new("int64_t", 0x3c)), "48",
      "unsigned band int64")
+  eq(tostring(1 & U(3)), "1", "number band u128")
+  eq(tostring(1 | U(2)), "3", "number bor u128")
+  eq(tostring(ffi.new("int64_t", 3) | U(4)), "7",
+     "mixed int64/u128 bor")
 
   -- Compound bit assignments.
   local x = a
@@ -230,6 +234,8 @@ do -- Shifts: 0, 1, 63, 64 and 127 are valid; negative/>=128 error.
      "signed shift i128 count")
   eq(tostring(I(1) << U(127)), "170141183460469231731687303715884105728",
      "mixed shift u128 count")
+  eq(tostring(1 << U(64)), "18446744073709551616",
+     "number shifted by u128 count")
   eq(ffi.istype("uint128_t", I(1) << U(1)), true,
      "mixed shift unsigned result type")
 
@@ -291,6 +297,31 @@ do -- Division and modulo: unsigned, signed trunc/floor, sign matrix, errors.
   eq(uq * U(3) == U(-1), true, "unsigned div identity")
   eq(tostring(U(-1) / U(2)), "170141183460469231731687303715884105727",
      "max / 2")
+  local p127 = U(1) << 127
+  eq(tostring(U(-1) / p127), "1", "max / 2^127 divisor high bit")
+  eq(tostring(U(-1) % p127), "170141183460469231731687303715884105727",
+     "max % 2^127 divisor high bit")
+  eq(tostring(p127 / U(-1)), "0", "2^127 / max")
+  eq(tostring(p127 % U(-1)), "170141183460469231731687303715884105728",
+     "2^127 % max")
+  eq(tostring(U(-1) / U(-1)), "1", "max / max")
+  eq(tostring(U(-1) % U(-1)), "0", "max % max")
+
+  -- Arbitrary 128-bit operands, including a divisor with the high bit set.
+  for _, p in ipairs({
+    { from_words(u64(0x01234567, 0x89abcdef),
+                 u64(0xfedcba98, 0x76543210)),
+      from_words(u64(0, 0), u64(0x9e3779b9, 0x7f4a7c15)) },
+    { from_words(u64(0xfedcba98, 0x76543210),
+                 u64(0x01234567, 0x89abcdef)),
+      from_words(u64(0x81234567, 0x89abcdef),
+                 u64(0x0f0f0f0f, 0x0f0f0f0f)) },
+  }) do
+    local qq, rr = p[1] / p[2], p[1] % p[2]
+    eq(qq * p[2] + rr == p[1], true, "unsigned div identity big")
+    eq(qq == p[1] // p[2], true, "unsigned floor equals div")
+    eq(rr < p[2], true, "unsigned remainder < divisor")
+  end
 
   -- Signed truncation toward zero for /, remainder sign of dividend for %,
   -- and floor semantics for //.
@@ -311,6 +342,23 @@ do -- Division and modulo: unsigned, signed trunc/floor, sign matrix, errors.
     eq(tostring(a / c[2]), tostring(c[3]), "signed div number "..label)
     eq(tostring(a % c[2]), tostring(c[4]), "signed mod number "..label)
     eq(tostring(a // c[2]), tostring(c[5]), "signed idiv number "..label)
+  end
+  for i = -12, 12 do
+    for j = -5, 5 do
+      if j ~= 0 then
+        local a, b = I(i), I(j)
+        local q, r = a / b, a % b
+        local qf = a // b
+        local label = "property "..i.."/"..j
+        eq(q * b + r == a, true, label.." identity")
+        eq(r == I(0) or ((i < 0) == (r < I(0))), true,
+           label.." remainder sign")
+        if r ~= I(0) and ((i < 0) ~= (j < 0)) then
+          q = q - I(1)
+        end
+        eq(qf == q, true, label.." floor")
+      end
+    end
   end
 
   local p100i = I(1) << 100
@@ -347,6 +395,12 @@ do -- Division and modulo: unsigned, signed trunc/floor, sign matrix, errors.
   local q3, r3 = smin / I(3), smin % I(3)
   eq(q3 * I(3) + r3 == smin, true, "signed div identity")
   eq(r3 == I(-2), true, "signed remainder instance")
+  eq(tostring(smin / smax), "-1", "min / max high divisor")
+  eq(tostring(smin % smax), "-1", "min % max high divisor")
+  eq(tostring(smin // smax), "-2", "min // max high divisor")
+  eq(tostring(smax / smin), "0", "max / min high divisor")
+  eq(tostring(smax % smin), MAX_I128, "max % min high divisor")
+  eq(tostring(smax // smin), "-1", "max // min high divisor")
 
   -- Signed/unsigned mixing uses the FFI unsigned-dominance convention.
   eq(tostring(I(-7) / U(2)), "170141183460469231731687303715884105724",
@@ -460,7 +514,7 @@ local function uloop(n)
   for i = 1, n do
     local x = (a ~ U(u32(i * 2654435761))) & M
     local y = (x << 3) & M
-    local z = ((x >> 5) | (y ^ M)) & M
+    local z = ((x >> 5) | (y ~ M)) & M
     local q = z / U(3)
     local r = z % U(7)
     acc = (acc + q + (r & U(1)) + (z ~ z)) & M
