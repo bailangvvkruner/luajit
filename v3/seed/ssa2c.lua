@@ -350,12 +350,14 @@ local function generate(input_path, output_path)
 
   w("KVal lj3_seed_guest(KState *ks, KVal arg0)")
   w("{")
-  w("  KVal slots[" .. tostring(nvalues) .. "];")
+  -- SSA value ids are 1..nvalues; slot 0 stays unused so the C array is
+  -- nvalues + 1 entries and every legal id is in bounds.
+  w("  KVal slots[" .. tostring(nvalues + 1) .. "];")
   w("  KFrame frame;")
   if max_phi > 0 then
     w("  KVal phi_tmp[" .. tostring(max_phi) .. "];")
   end
-  w("  k_frame_enter(ks, &frame, slots, " .. tostring(nvalues) .. ");")
+  w("  k_frame_enter(ks, &frame, slots, " .. tostring(nvalues + 1) .. ");")
 
   -- Initialize constants into rooted SSA slots.
   for i = 1, proto.nconst do

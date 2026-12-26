@@ -1,6 +1,6 @@
 /*
 ** LuaJIT v3 selfhost seed M0a -- kernel-internal definitions.
-** Not part of the public kernel ABI; only v3/kernel/*.c include this.
+** Not part of the public kernel ABI; only the v3/kernel C files include it.
 */
 #ifndef LJ3_KINTERNAL_H
 #define LJ3_KINTERNAL_H
@@ -13,6 +13,8 @@ typedef enum KObjKind {
   K_OBJ_STR = 0,
   K_OBJ_TAB = 1
 } KObjKind;
+
+typedef struct KObj KObj;
 
 /* Common GC object header.  All objects are linked in KState.objects. */
 struct KObj {

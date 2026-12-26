@@ -92,8 +92,6 @@ static void tab_rehash(KState *ks, KTab *tab, uint32_t newcap)
   if (newcap < 8) newcap = 8;
   if ((newcap & (newcap - 1)) != 0)
     k_panic(ks, "hash capacity must be a power of two");
-  if ((uint64_t)newcap > (uint64_t)(SIZE_MAX / sizeof(KEntry)))
-    k_panic(ks, "hash table too large");
 
   old = tab->hash;
   oldcap = tab->hcap;
