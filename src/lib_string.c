@@ -1200,8 +1200,10 @@ execute_state:
       pat_raise(op, LJ_ERR_STRPATX);
     op->work++;
     if (op->backtrack_seen) {
-      if (op->memo_active && op->work > PAT_MEMO_WORK_LIMIT)
-	pat_raise(op, LJ_ERR_STRPATX); else if (prog->has_quant) {
+      if (op->memo_active) {
+	if (op->work > PAT_MEMO_WORK_LIMIT)
+	  pat_raise(op, LJ_ERR_STRPATX);
+      } else if (prog->has_quant) {
 	if (!op->memo_disabled && prog->memo_ok &&
 	    op->work > PAT_MEMO_TRIGGER)
 	  return 2;  /* restart with memoization */
@@ -1762,9 +1764,19 @@ static int pat_match_run(PatOp *op, const char *start)
       op->force_iter = 1;
       continue;
     }
-    op->work = 0;
-    op->backtrack_seen = 0;
-    return pat_match_iter(op, start);
+    {
+      int r;
+      op->work = 0;
+      op->backtrack_seen = 0;
+      r = pat_match_iter(op, start);
+      if (r == 2) {
+	if (!pat_enable_memo(op)) op->force_iter = 1;
+	op->work = 0;
+	op->backtrack_seen = 0;
+	r = pat_match_iter(op, start);
+      }
+      return r;
+    }
   }
 }
 
@@ -1803,6 +1815,12 @@ static int pat_search(PatOp *op, const char *sstr, int anchor,
       op->backtrack_seen = 0;
       do {
 	int r = pat_match_iter(op, cur);
+	if (r == 2) {
+	  if (!pat_enable_memo(op)) op->force_iter = 1;
+	  op->work = 0;
+	  op->backtrack_seen = 0;
+	  r = pat_match_iter(op, cur);
+	}
 	if (r == 1) {
 	  *mstart = cur;
 	  *mend = op->match_end;
