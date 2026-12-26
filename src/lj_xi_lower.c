@@ -1436,7 +1436,8 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
     }
     if (!xivec_reserve(L, &c.phiargs, argcur, LXIR_MAX_PHIARGS,
 		       err, errsz)) goto done;
-    memset(c.phiargs.p, 0xff, (size_t)argcur * sizeof(uint32_t));
+    if (argcur)
+      memset(c.phiargs.p, 0xff, (size_t)argcur * sizeof(uint32_t));
     c.phiargs.n = argcur;
     c.nphis = c.phis.n;
     c.ndefs = c.nphis;
