@@ -1,0 +1,12 @@
+print("add", 1 + 2, 7 - 3, 4 * 5, 8 / 2, 7 % 3, 2 ^ 5)
+print("prec", 1 + 2 * 3, (1 + 2) * 3, -2 ^ 2, 2 ^ 3 ^ 2)
+print("unm", -5, -(-3), #"hello", not true, not nil, not 0)
+print("cmp", 3 < 4, 4 <= 4, 5 > 2, 2 >= 3, 3 == 3, 3 ~= 4)
+print("logic", true and 1, false and 1, nil or "x", 0 or "y", 1 and 2 and 3)
+print("concat", "a" .. 1 .. "b", 12 .. 34, (1 .. 2) .. "!")
+local a, b = 10, 3
+print("divmod", a / b, a % b, -7 % 3, 7 % -3)
+local ok1, r1 = pcall(function() return "10" + 2 end)
+local ok2, r2 = pcall(function() return "3.5" * 2 end)
+print("coerce", ok1, r1, ok2, r2)
+print("tonum", tonumber("ff", 16), tonumber("  -101 ", 2), tonumber("12x", 10))
