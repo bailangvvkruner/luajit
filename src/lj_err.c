@@ -9,6 +9,7 @@
 #include "lj_obj.h"
 #include "lj_err.h"
 #include "lj_debug.h"
+#include "lj_introspect.h"
 #include "lj_str.h"
 #include "lj_func.h"
 #include "lj_state.h"
@@ -1035,6 +1036,42 @@ LJ_NOINLINE void lj_err_callermsg(lua_State *L, const char *msg)
     }
   }
   lj_debug_addloc(L, msg, pframe, frame);
+  lj_err_run(L);
+}
+
+/* Assertion failure: preserve error semantics, optionally dump diagnostics. */
+LJ_NOINLINE void lj_err_assert(lua_State *L, const char *msg)
+{
+  TValue *frame = NULL, *pframe = NULL;
+  if (!(LJ_HASJIT && tvref(G(L)->jit_base))) {
+    frame = L->base-1;
+    if (frame_islua(frame)) {
+      pframe = frame_prevl(frame);
+    } else if (frame_iscont(frame)) {
+      if (frame_iscont_fficb(frame)) {
+	pframe = frame;
+	frame = NULL;
+      } else {
+	pframe = frame_prevd(frame);
+#if LJ_HASFFI
+	if (frame_func(frame)->c.ffid >= FF_ffi_meta___index &&
+	    frame_func(frame)->c.ffid <= FF_ffi_meta___tostring) {
+	  L->base = pframe+1;
+	  L->top = frame;
+	  setcframe_pc(cframe_raw(L->cframe), frame_contpc(frame));
+	}
+#endif
+      }
+    }
+  }
+  lj_debug_addloc(L, msg, pframe, frame);
+  {
+    TValue *tv = L->top - 1;
+    if (tv && tvisstr(tv))
+      lj_assert_dump(L, strVdata(tv), NULL);
+    else
+      lj_assert_dump(L, msg, NULL);
+  }
   lj_err_run(L);
 }
 

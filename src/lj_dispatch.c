@@ -27,6 +27,7 @@
 #endif
 #include "lj_trace.h"
 #include "lj_dispatch.h"
+#include "lj_introspect.h"
 #if LJ_HASPROFILE
 #include "lj_profile.h"
 #endif
@@ -225,9 +226,15 @@ void LJ_FASTCALL lj_dispatch_update(global_State *g, int nolock)
 static void setptmode(global_State *g, GCproto *pt, int mode)
 {
   if ((mode & LUAJIT_MODE_ON)) {  /* (Re-)enable JIT compilation. */
+    if (lj_bp_proto_has(mainthread(g), pt)) {
+      lj_bp_set_auto(mainthread(g), pt, 1);
+      return;  /* Keep JIT disabled while breakpoints are installed. */
+    }
     pt->flags &= ~PROTO_NOJIT;
     lj_trace_reenableproto(pt);  /* Unpatch all ILOOP etc. bytecodes. */
   } else {  /* Flush and/or disable JIT compilation. */
+    if (lj_bp_proto_has(mainthread(g), pt))
+      lj_bp_set_auto(mainthread(g), pt, 0);
     if (!(mode & LUAJIT_MODE_FLUSH))
       pt->flags |= PROTO_NOJIT;
     lj_trace_flushproto(g, pt);  /* Flush all traces of prototype. */
@@ -341,7 +348,9 @@ LUA_API int lua_sethook(lua_State *L, lua_Hook func, int mask, int count)
   if (func == NULL || mask == 0) { mask = 0; func = NULL; }  /* Consistency. */
   g->hookf = func;
   g->hookcount = g->hookcstart = (int32_t)count;
-  g->hookmask = (uint8_t)((g->hookmask & ~HOOK_EVENTMASK) | mask);
+  g->userhookmask = (uint8_t)mask;
+  g->hookmask = (uint8_t)((g->hookmask & ~HOOK_EVENTMASK) |
+    (mask & HOOK_EVENTMASK) | (g->bpactive ? LUA_MASKLINE : 0));
   lj_trace_abort(g);  /* Abort recording on any hook change. */
   lj_dispatch_update(g, 0);
   return 1;
@@ -354,7 +363,7 @@ LUA_API lua_Hook lua_gethook(lua_State *L)
 
 LUA_API int lua_gethookmask(lua_State *L)
 {
-  return G(L)->hookmask & HOOK_EVENTMASK;
+  return G(L)->userhookmask & HOOK_EVENTMASK;
 }
 
 LUA_API int lua_gethookcount(lua_State *L)
@@ -439,7 +448,7 @@ void LJ_FASTCALL lj_dispatch_ins(lua_State *L, const BCIns *pc)
     callhook(L, LUA_HOOKCOUNT, -1);
     L->top = L->base + slots;  /* Fix top again. */
   }
-  if ((g->hookmask & LUA_MASKLINE)) {
+  if ((g->hookmask & LUA_MASKLINE) && (g->userhookmask & LUA_MASKLINE)) {
     BCPos npc = proto_bcpos(pt, pc) - 1;
     BCPos opc = proto_bcpos(pt, oldpc) - 1;
     BCLine line = lj_debug_line(pt, npc);
@@ -447,6 +456,10 @@ void LJ_FASTCALL lj_dispatch_ins(lua_State *L, const BCIns *pc)
       callhook(L, LUA_HOOKLINE, line);
       L->top = L->base + slots;  /* Fix top again. */
     }
+  }
+  if (g->bpactive && (g->hookmask & LUA_MASKLINE)) {
+    lj_bp_check(L, pt, pc, oldpc);
+    L->top = L->base + slots;
   }
   if ((g->hookmask & LUA_MASKRET) && bc_isret(bc_op(pc[-1])))
     callhook(L, LUA_HOOKRET, -1);

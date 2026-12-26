@@ -18,6 +18,7 @@
 #include "lj_err.h"
 #include "lj_debug.h"
 #include "lj_lib.h"
+#include "lj_introspect.h"
 
 /* ------------------------------------------------------------------------ */
 
@@ -396,11 +397,81 @@ LJLIB_CF(debug_traceback)
 
 /* ------------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------------ */
+
+static int debug_vmstate_fn(lua_State *L)
+{
+  return lj_vmstate_lua(L);
+}
+
+static int debug_vmstats_fn(lua_State *L)
+{
+  return lj_vmstats_lua(L);
+}
+
+static int debug_setassertdump_fn(lua_State *L)
+{
+  return lj_assert_setdump_lua(L);
+}
+
+static int debug_getassertdump_fn(lua_State *L)
+{
+  return lj_assert_getdump_lua(L);
+}
+
+static int debug_setbreakpoint_fn(lua_State *L)
+{
+  return lj_bp_set_lua(L);
+}
+
+static int debug_getbreakpoint_fn(lua_State *L)
+{
+  return lj_bp_get_lua(L);
+}
+
+static int debug_getbreakpoints_fn(lua_State *L)
+{
+  return lj_bp_getall_lua(L);
+}
+
+static int debug_clearbreakpoints_fn(lua_State *L)
+{
+  return lj_bp_clear_lua(L);
+}
+
 #include "lj_libdef.h"
+
+static const struct {
+  const char *name;
+  lua_CFunction func;
+} debug_vm_ext[] = {
+  { "vmstate", debug_vmstate_fn },
+  { "vmstats", debug_vmstats_fn },
+  { "setassertdump", debug_setassertdump_fn },
+  { "getassertdump", debug_getassertdump_fn },
+  { "setbreakpoint", debug_setbreakpoint_fn },
+  { "getbreakpoint", debug_getbreakpoint_fn },
+  { "getbreakpoints", debug_getbreakpoints_fn },
+  { "clearbreakpoints", debug_clearbreakpoints_fn }
+};
 
 LUALIB_API int luaopen_debug(lua_State *L)
 {
   LJ_LIB_REG(L, LUA_DBLIBNAME, debug);
+  /* Expose VM introspection extensions via a metatable __index table so
+  ** the standard raw debug library contents remain 5.1-compatible.
+  */
+  {
+    size_t i;
+    lua_createtable(L, 0, 1);  /* metatable */
+    lua_createtable(L, 0, (int)(sizeof(debug_vm_ext)/sizeof(debug_vm_ext[0])));
+    for (i = 0; i < sizeof(debug_vm_ext)/sizeof(debug_vm_ext[0]); i++) {
+      lua_pushcfunction(L, debug_vm_ext[i].func);
+      lua_setfield(L, -2, debug_vm_ext[i].name);
+    }
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, -2);
+  }
   return 1;
 }
 

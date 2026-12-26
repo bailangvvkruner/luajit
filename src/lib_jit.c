@@ -33,6 +33,7 @@
 #include "lj_vm.h"
 #include "lj_vmevent.h"
 #include "lj_lib.h"
+#include "lj_introspect.h"
 
 #include "luajit.h"
 
@@ -166,6 +167,12 @@ static void setintfield(lua_State *L, GCtab *t, const char *name, int32_t val)
   setintV(lj_tab_setstr(L, t, lj_str_newz(L, name)), val);
 }
 
+/* local stats = jit.util.vmstats([thread_or_opts]) */
+LJLIB_CF(jit_util_vmstats)
+{
+  return lj_vmstats_lua(L);
+}
+
 /* local info = jit.util.funcinfo(func [,pc]) */
 LJLIB_CF(jit_util_funcinfo)
 {
@@ -173,7 +180,7 @@ LJLIB_CF(jit_util_funcinfo)
   if (pt) {
     BCPos pc = (BCPos)lj_lib_optint(L, 2, 0);
     GCtab *t;
-    lua_createtable(L, 0, 16);  /* Increment hash size if fields are added. */
+    lua_createtable(L, 0, 20);  /* Increment hash size if fields are added. */
     t = tabV(L->top-1);
     setintfield(L, t, "linedefined", pt->firstline);
     setintfield(L, t, "lastlinedefined", pt->firstline + pt->numline);
@@ -189,6 +196,11 @@ LJLIB_CF(jit_util_funcinfo)
     lua_setfield(L, -2, "isvararg");
     lua_pushboolean(L, (pt->flags & PROTO_CHILD));
     lua_setfield(L, -2, "children");
+    lua_pushboolean(L, (pt->flags & PROTO_NOJIT));
+    lua_setfield(L, -2, "nojit");
+    lua_pushboolean(L, lj_bp_proto_has(L, pt));
+    lua_setfield(L, -2, "hasbreakpoints");
+    setintfield(L, t, "trace", pt->trace);
     setstrV(L, L->top++, proto_chunkname(pt));
     lua_setfield(L, -2, "source");
     lj_debug_pushloc(L, pt, pc);
