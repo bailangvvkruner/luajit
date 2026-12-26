@@ -1,5 +1,5 @@
 /*
-** XI-SSA: per-function CFG-SSA IR for LuaJIT v3 (M1 subset).
+** XI-SSA: per-function CFG-SSA IR for LuaJIT v3 (M2 subset).
 ** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 **
 ** Sidecar immutable IR attached to a GCproto. The IR contains no GC
@@ -14,9 +14,9 @@
 #include "lj_obj.h"
 
 #define LXIR_MAGIC		0x58495231u	/* "XIR1" */
-#define LXIR_VERSION		2u
+#define LXIR_VERSION		3u
 
-/* Conservative M0/M1 limits. */
+/* Conservative M0/M1/M2 limits. */
 #define LXIR_MAX_BLOCKS		2048u
 #define LXIR_MAX_INSNS		32768u
 #define LXIR_MAX_DEFS		65536u
@@ -25,6 +25,7 @@
 #define LXIR_MAX_PHIARGS	131072u
 #define LXIR_MAX_PREDS		8192u
 #define LXIR_MAX_BCINS		32768u
+#define LXIR_MAX_OPARGS		131072u
 
 #define XI_NODEF		0xffffffffu
 #define XI_NOSLOT		0xffffu
@@ -78,6 +79,9 @@ typedef enum {
   XI_OP_GT,
   XI_OP_GE,
   XI_OP_NOT,		/* a = not a (boolean) */
+  XI_OP_GETUPVAL,	/* def = upvalue[imm] (any TValue) */
+  XI_OP_CALL,		/* optional def; callee a, args opargs[b..b+imm) */
+  XI_OP_RETN,		/* return opargs[a..a+imm), imm = nresults >= 2 */
   XI_OP_BR,		/* unconditional branch (block succ[0]) */
   XI_OP_BRTRUE,		/* branch to succ[0] if a is truthy, else succ[1] */
   XI_OP_BRFALSE,	/* branch to succ[0] if a is falsey, else succ[1] */
@@ -139,12 +143,14 @@ typedef struct LXIR {
   uint32_t npreds;
   uint32_t nconsts;
   uint32_t ndefs;
+  uint32_t nopargs;
   uint32_t off_blocks;
   uint32_t off_insns;
   uint32_t off_phis;
   uint32_t off_phiargs;
   uint32_t off_preds;
   uint32_t off_consts;
+  uint32_t off_opargs;	/* uint32_t[nopargs] CALL/RETN operand defs */
   uint32_t off_paramreq;	/* uint8_t[numparams] entry guard bits */
 } LXIR;
 
@@ -175,6 +181,10 @@ static LJ_AINLINE const uint32_t *xi_preds(const LXIR *xi)
 static LJ_AINLINE const XIConst *xi_consts(const LXIR *xi)
 {
   return (const XIConst *)((const char *)xi + xi->off_consts);
+}
+static LJ_AINLINE const uint32_t *xi_opargs(const LXIR *xi)
+{
+  return (const uint32_t *)((const char *)xi + xi->off_opargs);
 }
 static LJ_AINLINE const uint8_t *xi_paramreq(const LXIR *xi)
 {
