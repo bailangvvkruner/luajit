@@ -1,5 +1,5 @@
 /*
-** LuaJIT v3 selfhost seed M0a -- kernel-internal definitions.
+** LuaJIT v3 selfhost seed M0a/M0b -- kernel-internal definitions.
 ** Not part of the public kernel ABI; only the v3/kernel C files include it.
 */
 #ifndef LJ3_KINTERNAL_H
@@ -11,7 +11,10 @@
 
 typedef enum KObjKind {
   K_OBJ_STR = 0,
-  K_OBJ_TAB = 1
+  K_OBJ_TAB = 1,
+  K_OBJ_FUNC = 2,
+  K_OBJ_CELL = 3,
+  K_OBJ_TUPLE = 4
 } KObjKind;
 
 typedef struct KObj KObj;
@@ -44,6 +47,24 @@ struct KTab {
   KEntry *hash;        /* open-addressed string-key table, power-of-two cap */
   uint32_t hcap;
   uint32_t hused;
+};
+
+struct KCell {
+  KObj obj;
+  KVal value;
+};
+
+struct KFunc {
+  KObj obj;
+  uint32_t proto;      /* guest program proto id */
+  uint32_t nupvals;
+  KVal upvals[];       /* K_TAG_CELL values captured by this closure */
+};
+
+struct KTuple {
+  KObj obj;
+  uint32_t count;
+  KVal vals[];         /* multi-return values, index 0..count-1 */
 };
 
 struct KState {

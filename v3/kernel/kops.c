@@ -1,5 +1,5 @@
 /*
-** LuaJIT v3 selfhost seed M0a -- raw numeric/string/table operations.
+** LuaJIT v3 selfhost seed M0a/M0b -- raw numeric/string/table operations.
 **
 ** Semantics intentionally cover the documented seed subset only:
 **  - IEEE-754 double arithmetic + - * / (no pow, no bitwise ops),
@@ -136,6 +136,12 @@ KVal k_eq(KState *ks, KVal a, KVal b)
     return k_bool(k_str_equal(a.u.str, b.u.str));
   case K_TAG_TAB:
     return k_bool(a.u.tab == b.u.tab);
+  case K_TAG_FUNC:
+    return k_bool(a.u.func == b.u.func);
+  case K_TAG_CELL:
+    return k_bool(a.u.cell == b.u.cell);
+  case K_TAG_TUPLE:
+    return k_bool(a.u.tuple == b.u.tuple);
   }
   return k_bool(0);
 }
