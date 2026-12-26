@@ -19,6 +19,10 @@ local LIMITS = {
   phi_args = 2048,
   call_args = 4096,
   nupvals = 4096,
+  params = 4096,
+  str_len = 16777216,
+  line = 2147483647,
+  immediate = 2147483647,
 }
 
 -- Keep this list in the same order as opcodes.lua. Verifying the opcode map
@@ -40,15 +44,226 @@ local function is_int(v)
   return type(v) == "number" and v == math.floor(v)
 end
 
+local function is_uint32(v)
+  return is_int(v) and v >= 0 and v <= 4294967295
+end
+
+-- ---------------------------------------------------------------------------
+-- Deterministic scalar encodings and hashing (pure Lua 5.1, no %q/tostring)
+-- ---------------------------------------------------------------------------
+local HEX = "0123456789abcdef"
+
+local function uint_str(n)
+  if n == 0 then return "0" end
+  local digits = {}
+  local k = 0
+  while n > 0 do
+    local q = math.floor(n / 10)
+    local d = n - q * 10
+    k = k + 1
+    digits[k] = string.sub(HEX, d + 1, d + 1)
+    n = q
+  end
+  local out = {}
+  for i = k, 1, -1 do out[#out + 1] = digits[i] end
+  return table.concat(out)
+end
+
+local function hex32(n)
+  local out = {}
+  for i = 8, 1, -1 do
+    local d = n % 16
+    out[i] = string.sub(HEX, d + 1, d + 1)
+    n = (n - d) / 16
+  end
+  return table.concat(out)
+end
+
+-- IEEE-754 binary64 bit split (hi, lo as unsigned 32-bit Lua numbers).
+-- NaNs are canonicalized to 0x7ff80000/0x00000000.
+local function number_to_bits(v)
+  if v ~= v then return 2146959360, 0 end -- 0x7ff80000
+  if v == 0 then
+    if 1 / v < 0 then return 2147483648, 0 end -- -0 => 0x80000000
+    return 0, 0
+  end
+  local sign = 0
+  if v < 0 then sign = 2147483648; v = -v end
+  if v == math.huge then return sign + 2146435072, 0 end -- 0x7ff00000
+  local m, e = math.frexp(v)
+  local exp = e + 1022
+  local mant
+  if exp > 0 then
+    if exp > 2046 then exp = 2046 end
+    mant = math.floor(m * 9007199254740992 - 4503599627370496)
+  else
+    exp = 0
+    mant = math.floor(math.ldexp(m, e + 1074))
+  end
+  if mant < 0 then mant = 0 end
+  if mant > 4503599627370495 then mant = 4503599627370495 end
+  local mhi = math.floor(mant / 4294967296)
+  local mlo = mant - mhi * 4294967296
+  local hi = sign + exp * 1048576 + mhi
+  return hi, mlo
+end
+
+local NEG_ZERO = -0.0
+local function bits_to_number(hi, lo)
+  local sign = false
+  if hi >= 2147483648 then sign = true; hi = hi - 2147483648 end
+  local exp = math.floor(hi / 1048576)
+  local mhi = hi - exp * 1048576
+  local mant = mhi * 4294967296 + lo
+  if exp == 2047 then
+    if mant == 0 then
+      if sign then return -math.huge end
+      return math.huge
+    end
+    return 0 / 0
+  end
+  if exp == 0 then
+    if mant == 0 then
+      if sign then return NEG_ZERO end
+      return 0
+    end
+    local v = math.ldexp(mant, -1074)
+    if sign then return -v end
+    return v
+  end
+  local sig = 4503599627370496 + mant
+  local v = math.ldexp(sig, exp - 1075)
+  if sign then return -v end
+  return v
+end
+
+local function enc_str(s)
+  local out = { '"' }
+  for i = 1, #s do
+    local b = string.byte(s, i)
+    if b == 34 then out[#out + 1] = '\\"'
+    elseif b == 92 then out[#out + 1] = "\\\\"
+    elseif b >= 32 and b <= 126 then
+      out[#out + 1] = string.char(b)
+    else
+      out[#out + 1] = "\\x" .. string.sub(HEX, math.floor(b / 16) + 1,
+        math.floor(b / 16) + 1) .. string.sub(HEX, b % 16 + 1, b % 16 + 1)
+    end
+  end
+  out[#out + 1] = '"'
+  return table.concat(out)
+end
+
+local function encode_number(v)
+  if v ~= v then return "nan" end
+  if v == math.huge then return "inf" end
+  if v == -math.huge then return "-inf" end
+  local hi, lo = number_to_bits(v)
+  if lo == 0 and hi == 0 then return "0" end
+  if lo == 0 and hi == 2147483648 then return "-0" end
+  return "0x" .. hex32(hi) .. hex32(lo)
+end
+
+local function scalar_token(v)
+  local t = type(v)
+  if v == nil then return "nil" end
+  if t == "boolean" then if v then return "true" else return "false" end end
+  if t == "number" then return encode_number(v) end
+  if t == "string" then return enc_str(v) end
+  return "<" .. t .. ">"
+end
+
+local function id_str(id)
+  if type(id) == "number" and id == id and id == math.floor(id) then
+    if id >= 0 then return uint_str(id) end
+    return "-" .. uint_str(-id)
+  end
+  if type(id) == "number" then return encode_number(id) end
+  return scalar_token(id)
+end
+
+local XOR4 = {}
+do
+  local function xorb(a, b)
+    local r, bit = 0, 1
+    for _ = 1, 4 do
+      local aa = math.floor(a / bit) % 2
+      local bb = math.floor(b / bit) % 2
+      if aa ~= bb then r = r + bit end
+      bit = bit * 2
+    end
+    return r
+  end
+  for a = 0, 15 do
+    for b = 0, 15 do XOR4[a * 16 + b] = xorb(a, b) end
+  end
+end
+
+local function xor8(a, b)
+  local al = a % 16; local ah = (a - al) / 16
+  local bl = b % 16; local bh = (b - bl) / 16
+  return XOR4[ah * 16 + bh] * 16 + XOR4[al * 16 + bl]
+end
+
+local function mul32(a, b)
+  local a0 = a % 65536; local a1 = (a - a0) / 65536
+  local b0 = b % 65536; local b1 = (b - b0) / 65536
+  local lo = a0 * b0
+  local cross = ((a1 * b0) % 65536 + (a0 * b1) % 65536) % 65536
+  local high = (math.floor(lo / 65536) + cross) % 65536
+  return high * 65536 + lo % 65536
+end
+
+local function hash_string(s, h)
+  h = h or 2166136261
+  for i = 1, #s do
+    local low = h % 256
+    h = mul32(h - low + xor8(low, string.byte(s, i)), 16777619)
+  end
+  return h
+end
+
+local function validate_names(names, pname, prefix)
+  local n = #OPCODE_NAMES
+  if type(names) ~= "table" then
+    return nil, prefix .. "[" .. tostring(pname) .. "]: bad opcode names"
+  end
+  if #names ~= n then
+    return nil, prefix .. "[" .. tostring(pname) .. "]: opcode names length mismatch"
+  end
+  for i = 1, n do
+    if names[i] ~= OPCODE_NAMES[i] then
+      return nil, prefix .. "[" .. tostring(pname) .. "]: opcode names mismatch at " ..
+        uint_str(i) .. " (" .. tostring(names[i]) .. ")"
+    end
+  end
+  for k in pairs(names) do
+    if not is_int(k) or k < 1 or k > n then
+      return nil, prefix .. "[" .. tostring(pname) .. "]: bad opcode names entry"
+    end
+  end
+  return true
+end
+
 local function normalize_ops(O, pname)
   if type(O) ~= "table" then
     return nil, "IR verify [" .. tostring(pname) .. "]: bad opcode map"
   end
   local OO = O.O
-  local names = O.names or {}
+  local names = O.names
+  local is_module = OO ~= nil
   if OO == nil then OO = O end
   if type(OO) ~= "table" then
     return nil, "IR verify [" .. tostring(pname) .. "]: bad opcode map"
+  end
+  if is_module or names ~= nil then
+    if names == nil then
+      return nil, "IR verify [" .. tostring(pname) .. "]: missing opcode names"
+    end
+    local ok, nerr = validate_names(names, pname, "IR verify ")
+    if not ok then return nil, nerr end
+  else
+    names = OPCODE_NAMES
   end
   local out = {}
   local seen = {}
@@ -74,13 +289,30 @@ local function normalize_ops(O, pname)
       return nil, "IR verify [" .. tostring(pname) .. "]: bad opcode number for " .. tostring(k)
     end
   end
-  return out, names
+  for i = 1, #OPCODE_NAMES do
+    local nm = OPCODE_NAMES[i]
+    if out[nm] ~= i then
+      return nil, "IR verify [" .. tostring(pname) .. "]: opcode number/name mismatch for " ..
+        nm .. " (got " .. tostring(out[nm]) .. ", expected " .. uint_str(i) .. ")"
+    end
+  end
+  return out, OPCODE_NAMES
 end
 
 local function verify_one(proto, O, depth, budget, seen)
   local pname = type(proto) == "table" and proto.name or "?"
   local function fail(msg)
     error("IR verify [" .. tostring(pname) .. "]: " .. msg, 0)
+  end
+  local function check_line(v, what, bi)
+    if v == nil then return end
+    if type(v) ~= "number" or v ~= v or v ~= math.floor(v) or
+       v < 0 or v > LIMITS.line then
+      fail("bad " .. what .. " in block " .. tostring(bi))
+    end
+    if v == 0 and 1 / v < 0 then
+      fail("bad " .. what .. " in block " .. tostring(bi))
+    end
   end
   if type(proto) ~= "table" then fail("proto is not a table") end
   if depth > LIMITS.depth then fail("proto nesting too deep (limit " .. LIMITS.depth .. ")") end
@@ -90,6 +322,11 @@ local function verify_one(proto, O, depth, budget, seen)
   if budget.protos > LIMITS.protos_total then
     fail("too many protos (limit " .. LIMITS.protos_total .. ")")
   end
+
+  if type(proto.name) ~= "string" then fail("proto.name is not a string") end
+  if #proto.name > LIMITS.str_len then fail("proto.name too long") end
+  if type(proto.chunkname) ~= "string" then fail("proto.chunkname is not a string") end
+  if #proto.chunkname > LIMITS.str_len then fail("proto.chunkname too long") end
 
   if type(proto.blocks) ~= "table" then fail("proto.blocks is not a table") end
   local nblocks = #proto.blocks
@@ -129,6 +366,9 @@ local function verify_one(proto, O, depth, budget, seen)
     if tc ~= "nil" and tc ~= "boolean" and tc ~= "number" and tc ~= "string" then
       fail("bad constant type at k" .. i .. ": " .. tc)
     end
+    if tc == "string" and #c > LIMITS.str_len then
+      fail("constant string too long at k" .. i)
+    end
   end
   for k in pairs(proto.consts) do
     if not is_int(k) or k < 1 or k > nconst then
@@ -139,6 +379,9 @@ local function verify_one(proto, O, depth, budget, seen)
   if type(proto.params) ~= "table" or not is_int(proto.nparams) or
      #proto.params ~= proto.nparams then
     fail("params length mismatch")
+  end
+  if proto.nparams < 0 or proto.nparams > LIMITS.params then
+    fail("bad nparams")
   end
   local nupvals = proto.nupvals
   if nupvals == nil then nupvals = 0 end
@@ -178,6 +421,7 @@ local function verify_one(proto, O, depth, budget, seen)
     end
     local t = b.term
     if type(t) ~= "table" then fail("block " .. bi .. " has no terminator") end
+    check_line(t.line, "terminator line", bi)
     local top = t[1]
     if not is_int(top) or known[top] == nil then
       fail("bad terminator opcode " .. tostring(top) .. " in block " .. bi)
@@ -193,6 +437,7 @@ local function verify_one(proto, O, depth, budget, seen)
       end
     elseif top == O.RETURN then
       if type(t.vals) ~= "table" then fail("bad RETURN vals") end
+      if #t.vals > LIMITS.call_args then fail("too many RETURN vals") end
     else
       fail("bad terminator opcode " .. tostring(top) .. " in block " .. bi)
     end
@@ -315,6 +560,7 @@ local function verify_one(proto, O, depth, budget, seen)
     for ii = 1, #b.instrs do
       local ins = b.instrs[ii]
       if type(ins) ~= "table" then fail("instruction is not a table in block " .. bi) end
+      check_line(ins.line, "instruction line", bi)
       local op = ins[1]
       if not is_int(op) or known[op] == nil then
         fail("unknown instruction opcode " .. tostring(op) .. " in b" .. bi)
@@ -532,8 +778,68 @@ local function verify_one(proto, O, depth, budget, seen)
   return true
 end
 
+local function extract_opmap(x, label)
+  if type(x) ~= "table" then return nil, label .. ": bad opcode map" end
+  local OO = x.O
+  local names = x.names
+  local is_module = OO ~= nil
+  if OO == nil then OO = x end
+  if type(OO) ~= "table" then return nil, label .. ": bad opcode map" end
+  if is_module or names ~= nil then
+    if names == nil then return nil, label .. ": missing opcode names" end
+    local ok, nerr = validate_names(names, label, "opcode map ")
+    if not ok then return nil, nerr end
+  end
+  local out = {}
+  local known = {}
+  for i = 1, #OPCODE_NAMES do
+    local nm = OPCODE_NAMES[i]
+    known[nm] = true
+    local v = OO[nm]
+    if not is_int(v) or v < 1 then
+      return nil, label .. ": missing/bad opcode " .. nm
+    end
+    out[nm] = v
+  end
+  for k, v in pairs(OO) do
+    if type(k) ~= "string" or not known[k] then
+      return nil, label .. ": unknown opcode name " .. tostring(k)
+    end
+    if not is_int(v) then
+      return nil, label .. ": bad opcode number for " .. tostring(k)
+    end
+  end
+  for i = 1, #OPCODE_NAMES do
+    local nm = OPCODE_NAMES[i]
+    if out[nm] ~= i then
+      return nil, label .. ": opcode number/name mismatch for " .. nm
+    end
+  end
+  return out
+end
+
+function M.same_opmap(a, b, names)
+  if names ~= nil then
+    local ok, nerr = validate_names(names, "compare", "opcode map ")
+    if not ok then return false, nerr end
+  end
+  local oa, ea = extract_opmap(a, "left")
+  if not oa then return false, ea end
+  local ob, eb = extract_opmap(b, "right")
+  if not ob then return false, eb end
+  for i = 1, #OPCODE_NAMES do
+    local nm = OPCODE_NAMES[i]
+    if oa[nm] ~= ob[nm] then
+      return false, nm .. " left=" .. tostring(oa[nm]) ..
+        " right=" .. tostring(ob[nm])
+    end
+  end
+  return true, nil
+end
+
 function M.verify(proto, O)
-  local pname = type(proto) == "table" and tostring(proto.name) or "?"
+  local pname = type(proto) == "table" and
+    (type(proto.name) == "string" and proto.name or "?") or "?"
   local ok, err = pcall(function()
     if type(proto) ~= "table" then
       error("IR verify [" .. pname .. "]: proto is not a table", 0)
@@ -557,16 +863,16 @@ end
 -- ---------------------------------------------------------------------------
 local function val_str(proto, id)
   if id == nil then return "nil" end
-  if id <= proto.nconst then
+  if type(id) == "number" and id >= 1 and id <= proto.nconst then
     local c = proto.consts[id]
-    if c == nil then return "k" .. id .. "(nil)"
-    elseif type(c) == "string" then
-      return "k" .. id .. "(" .. string.format("%q", c) .. ")"
-    else
-      return "k" .. id .. "(" .. tostring(c) .. ")"
-    end
+    return "k" .. id_str(id) .. "(" .. scalar_token(c) .. ")"
   end
-  return "v" .. id
+  return "v" .. id_str(id)
+end
+
+local function line_token(x)
+  if x == nil then return "0" end
+  return id_str(x)
 end
 
 local function dump_one(proto, O, names, indent, out, depth)
@@ -577,31 +883,30 @@ local function dump_one(proto, O, names, indent, out, depth)
     out[#out + 1] = indent .. s
   end
   local function v(id) return val_str(proto, id) end
-  local function n(op) return names[op] or tostring(op) end
-  add("proto " .. tostring(proto.name) .. " chunk=" .. tostring(proto.chunkname) ..
-      " nparams=" .. tostring(proto.nparams) .. " vararg=" .. tostring(proto.is_vararg) ..
-      " nconst=" .. tostring(proto.nconst) .. " nvalues=" .. tostring(proto.nvalues) ..
-      " nupvals=" .. tostring(proto.nupvals or 0))
+  local function n(op) return names[op] or id_str(op) end
+  local vararg = proto.is_vararg and "true" or "false"
+  add("proto " .. enc_str(type(proto.name) == "string" and proto.name or "?") ..
+      " chunk=" .. enc_str(type(proto.chunkname) == "string" and proto.chunkname or "?") ..
+      " nparams=" .. id_str(proto.nparams) .. " vararg=" .. vararg ..
+      " nconst=" .. id_str(proto.nconst) .. " nvalues=" .. id_str(proto.nvalues) ..
+      " nupvals=" .. id_str(proto.nupvals or 0))
   local cs = {}
   for i = 1, proto.nconst do
-    local c = proto.consts[i]
-    if c == nil then cs[#cs + 1] = "k" .. i .. "=nil"
-    elseif type(c) == "string" then cs[#cs + 1] = "k" .. i .. "=" .. string.format("%q", c)
-    else cs[#cs + 1] = "k" .. i .. "=" .. tostring(c) end
+    cs[#cs + 1] = "k" .. id_str(i) .. "=" .. scalar_token(proto.consts[i])
   end
   add("  consts: " .. table.concat(cs, " "))
   local ps = {}
-  for i = 1, #proto.params do ps[#ps + 1] = "v" .. proto.params[i] end
+  for i = 1, #proto.params do ps[#ps + 1] = "v" .. id_str(proto.params[i]) end
   add("  params: " .. table.concat(ps, " "))
   for bi = 1, #proto.blocks do
     local b = proto.blocks[bi]
-    add("  block b" .. bi .. ":")
+    add("  block b" .. id_str(bi) .. ":")
     for pi = 1, #b.phis do
       local phi = b.phis[pi]
       local a = {}
       for ai = 1, #phi.args do
         local arg = phi.args[ai]
-        a[#a + 1] = "b" .. arg.pred .. ":" .. v(arg.val)
+        a[#a + 1] = "b" .. id_str(arg.pred) .. ":" .. v(arg.val)
       end
       add("    " .. v(phi.dst) .. " = phi [" .. table.concat(a, ", ") .. "]")
     end
@@ -620,11 +925,11 @@ local function dump_one(proto, O, names, indent, out, depth)
       elseif op == O.UNM or op == O.NOT or op == O.LEN or op == O.BNOT then
         s = v(ins[2]) .. " = " .. n(op) .. " " .. v(ins[3])
       elseif op == O.TONUM then
-        s = v(ins[2]) .. " = TONUM(" .. tostring(ins[4]) .. ") " .. v(ins[3])
+        s = v(ins[2]) .. " = TONUM(" .. id_str(ins[4]) .. ") " .. v(ins[3])
       elseif op == O.FORCMP then
         s = v(ins[2]) .. " = FORCMP " .. v(ins[3]) .. ", " .. v(ins[4]) .. ", " .. v(ins[5])
       elseif op == O.TUPLEGET then
-        s = v(ins[2]) .. " = TUPLEGET " .. v(ins[3]) .. "[" .. tostring(ins[4]) .. "]"
+        s = v(ins[2]) .. " = TUPLEGET " .. v(ins[3]) .. "[" .. id_str(ins[4]) .. "]"
       elseif op == O.VARARG1 then
         s = v(ins[2]) .. " = VARARG1"
       elseif op == O.VARARGM then
@@ -642,9 +947,9 @@ local function dump_one(proto, O, names, indent, out, depth)
       elseif op == O.SETGLOBAL then
         s = "SETGLOBAL " .. v(ins[2]) .. ", " .. v(ins[3])
       elseif op == O.GETUPVAL then
-        s = v(ins[2]) .. " = GETUPVAL $" .. tostring(ins[3])
+        s = v(ins[2]) .. " = GETUPVAL $" .. id_str(ins[3])
       elseif op == O.SETUPVAL then
-        s = "SETUPVAL $" .. tostring(ins[2]) .. ", " .. v(ins[3])
+        s = "SETUPVAL $" .. id_str(ins[2]) .. ", " .. v(ins[3])
       elseif op == O.GETTABLE then
         s = v(ins[2]) .. " = GETTABLE " .. v(ins[3]) .. "[" .. v(ins[4]) .. "]"
       elseif op == O.SETTABLE then
@@ -652,7 +957,7 @@ local function dump_one(proto, O, names, indent, out, depth)
       elseif op == O.NEWTABLE then
         s = v(ins[2]) .. " = NEWTABLE"
       elseif op == O.SETLISTM then
-        s = "SETLISTM " .. v(ins[2]) .. "[" .. tostring(ins[3]) .. "...] = " .. v(ins[4])
+        s = "SETLISTM " .. v(ins[2]) .. "[" .. id_str(ins[3]) .. "...] = " .. v(ins[4])
       elseif op == O.CALL0 or op == O.CALL1 or op == O.CALLM then
         local callee, args, multi
         if op == O.CALL0 then
@@ -675,25 +980,26 @@ local function dump_one(proto, O, names, indent, out, depth)
         for si = 1, #srcs do
           local src = srcs[si]
           if src.kind == 0 then parts[#parts + 1] = "cell:" .. v(src.val)
-          else parts[#parts + 1] = "$" .. tostring(src.idx) end
+          else parts[#parts + 1] = "$" .. id_str(src.idx) end
         end
-        s = v(ins[2]) .. " = CLOSURE #" .. tostring(ins[3]) .. " [" .. table.concat(parts, ", ") .. "]"
+        s = v(ins[2]) .. " = CLOSURE #" .. id_str(ins[3]) .. " [" .. table.concat(parts, ", ") .. "]"
       else
         s = n(op)
       end
-      add("    " .. s)
+      add("    @" .. line_token(ins.line) .. " " .. s)
     end
     local t = b.term
     local top = t[1]
     if top == O.JMP then
-      add("    jmp b" .. tostring(t.target))
+      add("    @" .. line_token(t.line) .. " jmp b" .. id_str(t.target))
     elseif top == O.BR then
-      add("    br " .. v(t.cond) .. " ? b" .. tostring(t.t) .. " : b" .. tostring(t.f))
+      add("    @" .. line_token(t.line) .. " br " .. v(t.cond) .. " ? b" ..
+          id_str(t.t) .. " : b" .. id_str(t.f))
     elseif top == O.RETURN then
       local parts = {}
       for vi = 1, #t.vals do parts[#parts + 1] = v(t.vals[vi]) end
       if t.multi ~= nil then parts[#parts + 1] = v(t.multi) .. "..." end
-      add("    return " .. table.concat(parts, ", "))
+      add("    @" .. line_token(t.line) .. " return " .. table.concat(parts, ", "))
     end
   end
   for i = 1, #proto.protos do
@@ -702,12 +1008,20 @@ local function dump_one(proto, O, names, indent, out, depth)
 end
 
 function M.dump(proto, O)
-  local pname = type(proto) == "table" and tostring(proto.name) or "?"
+  local pname = type(proto) == "table" and
+    (type(proto.name) == "string" and proto.name or "?") or "?"
   local OO, names = normalize_ops(O, pname)
   if OO == nil then error(names or "bad opcode map", 0) end
   local out = {}
   dump_one(proto, OO, names, "", out, 0)
   return table.concat(out, "\n")
 end
+
+M.LIMITS = LIMITS
+M.number_to_bits = number_to_bits
+M.bits_to_number = bits_to_number
+M.encode_number = encode_number
+M.encode_string = enc_str
+M.hash = hash_string
 
 return M
