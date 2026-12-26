@@ -165,6 +165,8 @@ end
 local STAT_FIELDS = {
   "compiled", "rejected", "fallbacks", "executed", "xi_insns", "reused"
 }
+-- Optional implementation-exported mid-run counters; validated when present.
+local EXTRA_STAT_FIELDS = { "midfallbacks", "deopts" }
 
 local function stats_reset(label)
   local ok, err = pcall(xi.statsreset)
@@ -181,6 +183,9 @@ local function stats_get(label)
   end
   local out = {}
   for _, k in ipairs(STAT_FIELDS) do out[k] = s[k] end
+  for _, k in ipairs(EXTRA_STAT_FIELDS) do
+    if s[k] ~= nil then out[k] = s[k] end
+  end
   return out
 end
 
@@ -193,12 +198,28 @@ local function stats_shape(s, label)
             label .. ": stats." .. k .. " is nonnegative finite integer")
     end
   end
+  for _, k in ipairs(EXTRA_STAT_FIELDS) do
+    if s[k] ~= nil then
+      local v = s[k]
+      check(type(v) == "number", label .. ": stats." .. k .. " is number")
+      if type(v) == "number" then
+        check(v == v and v ~= math.huge and v >= 0 and v == math.floor(v),
+              label .. ": stats." .. k .. " is nonnegative finite integer")
+      end
+    end
+  end
 end
 
 local function stats_zero(s, label)
   for _, k in ipairs(STAT_FIELDS) do
     check(s[k] == 0,
           label .. ": stats." .. k .. " reset to 0 (got " .. fmt(s[k]) .. ")")
+  end
+  for _, k in ipairs(EXTRA_STAT_FIELDS) do
+    if s[k] ~= nil then
+      check(s[k] == 0,
+            label .. ": stats." .. k .. " reset to 0 (got " .. fmt(s[k]) .. ")")
+    end
   end
 end
 
@@ -381,11 +402,26 @@ end
 -- ---------------------------------------------------------------------------
 -- Counter assertion helpers
 -- ---------------------------------------------------------------------------
+local function check_extra_stats(before, after, label, mode)
+  for _, k in ipairs(EXTRA_STAT_FIELDS) do
+    if before[k] ~= nil or after[k] ~= nil then
+      if before[k] == nil or after[k] == nil then
+        check(false, label .. ": stats." .. k .. " present consistency")
+      elseif mode == "inc" then
+        expect_stat(after, k, before[k] + 1, label)
+      else
+        expect_stat(after, k, before[k], label)
+      end
+    end
+  end
+end
+
 local function counter_accept_xi(before, after, label)
   expect_stat(after, "compiled", before.compiled, label)
   expect_stat(after, "rejected", before.rejected, label)
   expect_stat(after, "fallbacks", before.fallbacks, label)
   expect_stat(after, "executed", before.executed + 1, label)
+  check_extra_stats(before, after, label, "same")
   if INSNS_DYNAMIC then
     check(after.xi_insns > before.xi_insns,
           label .. ": dynamic xi_insns increases (" ..
@@ -401,22 +437,25 @@ local function counter_entry_fallback(before, after, label)
   expect_stat(after, "fallbacks", before.fallbacks + 1, label)
   expect_stat(after, "executed", before.executed, label)
   expect_stat(after, "xi_insns", before.xi_insns, label)
+  check_extra_stats(before, after, label, "same")
 end
 
--- Mid-run / runtime guard fallback. The exact documented policy is checked by
--- checking the contract invariants here; mid-run executed/xi_insns specifics
--- are asserted in the dedicated documented-counters probe below.
+-- Mid-run / runtime guard fallback. A fallback is not a successful XI call:
+-- executed stays unchanged, xi_insns records the partial XI prefix when
+-- dynamic (or stays static), and exported mid-run counters increment once.
 local function counter_runtime_fallback(before, after, label)
   expect_stat(after, "compiled", before.compiled, label)
   expect_stat(after, "rejected", before.rejected, label)
   expect_stat(after, "fallbacks", before.fallbacks + 1, label)
-  local ex = after.executed - before.executed
-  check(ex == 0 or ex == 1,
-        label .. ": runtime fallback executed delta in {0,1} (got " ..
-        fmt(ex) .. ")")
-  check(after.xi_insns >= before.xi_insns,
-        label .. ": runtime fallback xi_insns nondecreasing (" ..
-        fmt(before.xi_insns) .. " -> " .. fmt(after.xi_insns) .. ")")
+  expect_stat(after, "executed", before.executed, label)
+  check_extra_stats(before, after, label, "inc")
+  if INSNS_DYNAMIC then
+    check(after.xi_insns > before.xi_insns,
+          label .. ": runtime fallback dynamic xi_insns increases (" ..
+          fmt(before.xi_insns) .. " -> " .. fmt(after.xi_insns) .. ")")
+  else
+    expect_stat(after, "xi_insns", before.xi_insns, label)
+  end
 end
 
 local function call_counter(label, w, fn, args, expectation)
@@ -441,15 +480,32 @@ local function call_counter(label, w, fn, args, expectation)
     expect_stat(after, "rejected", before.rejected, label)
     if fb == 1 then
       expect_stat(after, "xi_insns", before.xi_insns, label)
+      check_extra_stats(before, after, label, "same")
+    else
+      check_extra_stats(before, after, label, "same")
+      if INSNS_DYNAMIC then
+        check(after.xi_insns > before.xi_insns, label .. ": xi_insns increases")
+      end
     end
   elseif expectation == "fallback_or_xi" then
     local fb = after.fallbacks - before.fallbacks
     local ex = after.executed - before.executed
-    check((fb == 0 and ex == 1) or (fb == 1 and ex <= 1),
+    check((fb == 0 and ex == 1) or (fb == 1 and ex == 0),
           label .. ": either accepted or fallback (fb=" .. fmt(fb) ..
           " ex=" .. fmt(ex) .. ")")
     expect_stat(after, "compiled", before.compiled, label)
     expect_stat(after, "rejected", before.rejected, label)
+    if fb == 1 then
+      check_extra_stats(before, after, label, "inc")
+      if INSNS_DYNAMIC then
+        check(after.xi_insns > before.xi_insns,
+              label .. ": fallback partial xi_insns increases")
+      else
+        expect_stat(after, "xi_insns", before.xi_insns, label)
+      end
+    else
+      check_extra_stats(before, after, label, "same")
+    end
   end
   return ro
 end
@@ -849,13 +905,14 @@ do
       if k == "missing" then
         check(fb == 1, label .. " missing: fallback for metatable __index (got " ..
               fmt(fb) .. ")")
-        -- If the guard is an entry guard, XI must not execute before fallback;
-        -- allow runtime guard fallback only if result/side-effect exact above.
+        -- Either entry guard (no XI execution) or runtime guard before raw
+        -- lookup is permitted; result and __index side effects already exact.
         if fb == 1 then
-          check(ex == 0 or ex == 1, label .. " missing: executed delta 0/1")
-          if ex == 0 then
-            expect_stat(after, "xi_insns", before.xi_insns,
-                        label .. " missing entry guard")
+          check(ex == 0, label .. " missing: fallback executed unchanged")
+          if after.xi_insns == before.xi_insns then
+            check_extra_stats(before, after, label .. " missing", "same")
+          else
+            check_extra_stats(before, after, label .. " missing rt", "inc")
           end
         end
       else
@@ -865,6 +922,9 @@ do
         if fb == 1 then
           expect_stat(after, "xi_insns", before.xi_insns,
                       label .. " present fallback")
+          check_extra_stats(before, after, label .. " present", "same")
+        else
+          check_extra_stats(before, after, label .. " present", "same")
         end
       end
       check(table_unchanged(t, snap), label .. " " .. k .. ": input unchanged")
@@ -910,14 +970,16 @@ do
                   "tget_field " .. nt[1])
       expect_stat(after, "rejected", before.rejected,
                   "tget_field " .. nt[1])
+      -- Missing/non-table argument for a table-read-required param is an
+      -- entry guard: no XI instruction execution and no mid-run counter.
       check(after.fallbacks == before.fallbacks + 1,
             "tget_field " .. nt[1] .. ": fallback on non-table (got " ..
             fmt(after.fallbacks - before.fallbacks) .. ")")
-      -- Entry/type guard should not execute XI for a required table type.
-      if after.executed == before.executed then
-        expect_stat(after, "xi_insns", before.xi_insns,
-                    "tget_field " .. nt[1] .. " entry guard")
-      end
+      check(after.executed == before.executed,
+            "tget_field " .. nt[1] .. ": executed unchanged")
+      expect_stat(after, "xi_insns", before.xi_insns,
+                  "tget_field " .. nt[1] .. " entry guard")
+      check_extra_stats(before, after, "tget_field " .. nt[1], "same")
     end
   end
 
@@ -945,6 +1007,7 @@ do
       local snap_o = snapshot_table(outer)
       local snap_i = snapshot_table(inner)
       for _, k in ipairs({ "present", "missing" }) do
+        local nb = stats_get("tget_nested_meta " .. k .. " before")
         calls = 0
         local ro = run(nested, A(outer, k))
         local co = calls
@@ -952,6 +1015,9 @@ do
         local rw = run(wn, A(outer, k))
         local cw = calls
         check_results("tget_nested_meta " .. k, ro, rw)
+        counter_runtime_fallback(nb,
+          stats_get("tget_nested_meta " .. k .. " after"),
+          "tget_nested_meta " .. k)
         check(co == cw, "tget_nested_meta " .. k ..
               ": __index side-effect count matches (" .. fmt(co) .. " vs " ..
               fmt(cw) .. ")")
@@ -1206,14 +1272,7 @@ do
       local rw = run(weq, a)
       check_results(lbl, ro, rw)
       local after = stats_get(lbl .. " after")
-      expect_stat(after, "compiled", before.compiled, lbl)
-      expect_stat(after, "rejected", before.rejected, lbl)
-      check(after.fallbacks == before.fallbacks + 1,
-            lbl .. ": equality non-scalar must fallback (got fb=" ..
-            fmt(after.fallbacks - before.fallbacks) .. ")")
-      check(after.executed == before.executed or
-            after.executed == before.executed + 1,
-            lbl .. ": equality fallback executed delta 0/1")
+      counter_runtime_fallback(before, after, lbl)
     end
 
     -- Table __eq metamethod and side-effect count.
@@ -1235,9 +1294,8 @@ do
     check(ro.ok and ro.res[1] == true, "g_eq __eq: oracle anchor")
     check(co == cw and co == 1, "g_eq __eq: __eq side-effect count matches (" ..
           fmt(co) .. " vs " .. fmt(cw) .. ")")
-    local after = stats_get("g_eq __eq after")
-    check(after.fallbacks == before.fallbacks + 1,
-          "g_eq __eq: fallback count increments")
+    counter_runtime_fallback(before, stats_get("g_eq __eq after"),
+                             "g_eq __eq")
   end
 
   -- Table keys: get and set with nil/NaN/table/function/bool/string/number.
@@ -1247,9 +1305,11 @@ do
     local tab_key = { marker = "tabkey" }
     local fn_key = function() end
     local keyspecs = {
-      { "nil", nil }, { "nan", NAN }, { "true", true }, { "false", false },
-      { "string", "s" }, { "number", 2 }, { "float", 2.5 },
-      { "table", tab_key }, { "function", fn_key },
+      { "nil", nil, true }, { "nan", NAN, true },
+      { "true", true, false }, { "false", false, false },
+      { "string", "s", false }, { "number", 2, false },
+      { "float", 2.5, false }, { "table", tab_key, true },
+      { "function", fn_key, true },
     }
     local t = {
       s = "strval", [2] = "numval", [2.5] = "floatval",
@@ -1267,11 +1327,11 @@ do
       local after = stats_get(lbl .. " after")
       expect_stat(after, "compiled", before.compiled, lbl)
       expect_stat(after, "rejected", before.rejected, lbl)
-      local fb = after.fallbacks - before.fallbacks
-      local ex = after.executed - before.executed
-      check((fb == 0 and ex == 1) or (fb == 1 and ex <= 1),
-            lbl .. ": get either XI or fallback (fb=" .. fmt(fb) ..
-            " ex=" .. fmt(ex) .. ")")
+      if ks[3] then
+        counter_runtime_fallback(before, after, lbl)
+      else
+        counter_accept_xi(before, after, lbl)
+      end
       check(table_unchanged(t, snap), lbl .. ": input table unchanged")
     end
     -- Missing scalar/table keys return one nil result.
@@ -1293,15 +1353,15 @@ do
     local tab_key = { marker = "tabkey" }
     local fn_key = function() end
     local set_specs = {
-      { "nil", nil, "v" },
-      { "nan", NAN, "v" },
-      { "true", true, "tv" },
-      { "false", false, "fv" },
-      { "string", "sk", "sv" },
-      { "number", 7, "nv" },
-      { "float", 2.5, "flv" },
-      { "table", tab_key, "tblv" },
-      { "function", fn_key, "fnv" },
+      { "nil", nil, "v", true },
+      { "nan", NAN, "v", true },
+      { "true", true, "tv", false },
+      { "false", false, "fv", false },
+      { "string", "sk", "sv", false },
+      { "number", 7, "nv", false },
+      { "float", 2.5, "flv", false },
+      { "table", tab_key, "tblv", true },
+      { "function", fn_key, "fnv", true },
     }
     for _, ks in ipairs(set_specs) do
       local a = A(ks[2], ks[3])
@@ -1323,16 +1383,20 @@ do
                 lbl .. ": stable string error")
           check_results(lbl .. " error", ro, rw)
         end
-        check(after.fallbacks == before.fallbacks + 1,
-              lbl .. ": invalid key fallback count increments (got " ..
-              fmt(after.fallbacks - before.fallbacks) .. ")")
+        counter_runtime_fallback(before, after, lbl)
+      elseif ks[4] then
+        -- table/function keys are unsupported by the raw key guard -> exact
+        -- original fallback, not silent XI key handling.
+        check_ok(lbl, rw)
+        counter_runtime_fallback(before, after, lbl)
+        if rw.ok then
+          local rt = rw.res[1]
+          check(rt[ks[2]] == ks[3] and rt[1] == ks[3],
+                lbl .. ": fallback local table contains key/value and [1]")
+        end
       else
         check_ok(lbl, rw)
-        local fb = after.fallbacks - before.fallbacks
-        local ex = after.executed - before.executed
-        check((fb == 0 and ex == 1) or (fb == 1 and ex <= 1),
-              lbl .. ": valid key either XI or fallback (fb=" .. fmt(fb) ..
-              " ex=" .. fmt(ex) .. ")")
+        counter_accept_xi(before, after, lbl)
         if rw.ok then
           local rt = rw.res[1]
           check(rt[ks[2]] == ks[3] and rt[1] == ks[3],
@@ -1813,10 +1877,9 @@ do
       expect_stat(after, "xi_insns", before.xi_insns,
                   label .. ": entry fallback xi_insns unchanged")
     else
-      local exd = after.executed - before.executed
-      check(exd == 0 or exd == 1,
-            label .. ": runtime fallback executed delta 0/1 (got " ..
-            fmt(exd) .. ")")
+      expect_stat(after, "executed", before.executed,
+                  label .. ": runtime fallback executed unchanged")
+      check_extra_stats(before, after, label .. " runtime", "inc")
       if INSNS_DYNAMIC then
         check(after.xi_insns > before.xi_insns,
               label .. ": runtime fallback executed partial XI insns (" ..
@@ -2226,11 +2289,21 @@ do
     local mix_ex = s2.executed - s1.executed
     check(mix_fb == 800, "hot_m1 mix fallback count expected 800 got " ..
           fmt(mix_fb))
-    check(mix_ex == 3200 or mix_ex == 4000,
-          "hot_m1 mix executed delta expected 3200 documented-success or " ..
-          "4000 attempted, got " .. fmt(mix_ex))
-    check(s2.xi_insns >= s1.xi_insns and s2.xi_insns > 0,
-          "hot_m1 mix xi_insns nondecreasing and >0")
+    check(mix_ex == 3200,
+          "hot_m1 mix executed delta expected 3200 successful XI calls, got " ..
+          fmt(mix_ex))
+    -- 800 fallback calls increment midfallbacks/deopts by 800 if exported.
+    for _, k in ipairs(EXTRA_STAT_FIELDS) do
+      if s1[k] ~= nil and s2[k] ~= nil then
+        expect_stat(s2, k, s1[k] + 800, "hot_m1 mix " .. k)
+      end
+    end
+    if INSNS_DYNAMIC then
+      check(s2.xi_insns > s1.xi_insns,
+            "hot_m1 mix dynamic xi_insns increases")
+    else
+      expect_stat(s2, "xi_insns", s1.xi_insns, "hot_m1 mix static xi_insns")
+    end
   end
 end
 
