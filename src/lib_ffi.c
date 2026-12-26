@@ -354,42 +354,42 @@ LJLIB_CF(ffi_meta___ipairs)
 }
 
 /* New v3 arithmetic/bit metamethods (appended to preserve FF IDs). */
-LJLIB_CF(ffi_meta___idiv)
+LJLIB_CF(ffi_meta___idiv)	LJLIB_REC(cdata_arith MM_idiv)
 {
   return lj_carith_op(L, MM_idiv);
 }
 
-LJLIB_CF(ffi_meta___bnot)
+LJLIB_CF(ffi_meta___bnot)	LJLIB_REC(cdata_arith MM_bnot)
 {
   return lj_carith_op(L, MM_bnot);
 }
 
-LJLIB_CF(ffi_meta___band)
+LJLIB_CF(ffi_meta___band)	LJLIB_REC(cdata_arith MM_band)
 {
   return lj_carith_op(L, MM_band);
 }
 
-LJLIB_CF(ffi_meta___bor)
+LJLIB_CF(ffi_meta___bor)	LJLIB_REC(cdata_arith MM_bor)
 {
   return lj_carith_op(L, MM_bor);
 }
 
-LJLIB_CF(ffi_meta___bxor)
+LJLIB_CF(ffi_meta___bxor)	LJLIB_REC(cdata_arith MM_bxor)
 {
   return lj_carith_op(L, MM_bxor);
 }
 
-LJLIB_CF(ffi_meta___shl)
+LJLIB_CF(ffi_meta___shl)	LJLIB_REC(cdata_arith MM_shl)
 {
   return lj_carith_op(L, MM_shl);
 }
 
-LJLIB_CF(ffi_meta___shr)
+LJLIB_CF(ffi_meta___shr)	LJLIB_REC(cdata_arith MM_shr)
 {
   return lj_carith_op(L, MM_shr);
 }
 
-LJLIB_CF(ffi_meta___sar)
+LJLIB_CF(ffi_meta___sar)	LJLIB_REC(cdata_arith MM_sar)
 {
   return lj_carith_op(L, MM_sar);
 }

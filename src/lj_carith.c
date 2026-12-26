@@ -295,6 +295,100 @@ static void carith_mul128(uint64_t alo, uint64_t ahi,
   *rhi = (uint64_t)r[2] | ((uint64_t)r[3] << 32);
 }
 
+static void carith_neg128(uint64_t *lop, uint64_t *hip)
+{
+  uint64_t lo = *lop, hi = *hip;
+  *lop = 0 - lo;
+  *hip = ~hi + (lo == 0 ? 1u : 0u);
+}
+
+static void carith_sub128(uint64_t *lop, uint64_t *hip,
+			  uint64_t slo, uint64_t shi)
+{
+  uint64_t lo = *lop;
+  *lop = lo - slo;
+  *hip = *hip - shi - (lo < slo ? 1u : 0u);
+}
+
+static void carith_abs128(uint64_t lo, uint64_t hi,
+			  uint64_t *alo, uint64_t *ahi, int *neg)
+{
+  int sign = (int)(hi >> 63);
+  *alo = lo; *ahi = hi;
+  if (sign) carith_neg128(alo, ahi);
+  *neg = sign;
+}
+
+/* Portable unsigned 128 bit division by restoring long division. */
+static void carith_divmod128(uint64_t alo, uint64_t ahi,
+			     uint64_t blo, uint64_t bhi,
+			     uint64_t *qlo, uint64_t *qhi,
+			     uint64_t *rlo, uint64_t *rhi)
+{
+  uint64_t ql = 0, qh = 0, rl = 0, rh = 0;
+  int i;
+  lj_assertX((blo | bhi) != 0, "128 bit division by zero");
+  for (i = 127; i >= 0; i--) {
+    uint64_t bit = (i >= 64) ? ((ahi >> (i-64)) & 1u) : ((alo >> i) & 1u);
+    uint64_t oldlo = rl;
+    rh = (rh << 1) | (oldlo >> 63);
+    rl = (oldlo << 1) | bit;
+    if (carith_cmp128(rl, rh, blo, bhi, 1) >= 0) {
+      carith_sub128(&rl, &rh, blo, bhi);
+      if (i >= 64) qh |= ((uint64_t)1 << (i-64));
+      else ql |= ((uint64_t)1 << i);
+    }
+  }
+  *qlo = ql; *qhi = qh; *rlo = rl; *rhi = rh;
+}
+
+static void carith_shl128(uint64_t alo, uint64_t ahi, unsigned sh,
+			  uint64_t *rlo, uint64_t *rhi)
+{
+  if (sh == 0) {
+    *rlo = alo; *rhi = ahi;
+  } else if (sh < 64) {
+    *rlo = alo << sh;
+    *rhi = (ahi << sh) | (alo >> (64-sh));
+  } else {
+    *rlo = 0;
+    *rhi = alo << (sh-64);
+  }
+}
+
+static void carith_shr128(uint64_t alo, uint64_t ahi, unsigned sh,
+			  uint64_t *rlo, uint64_t *rhi)
+{
+  if (sh == 0) {
+    *rlo = alo; *rhi = ahi;
+  } else if (sh < 64) {
+    *rlo = (alo >> sh) | (ahi << (64-sh));
+    *rhi = ahi >> sh;
+  } else {
+    *rlo = ahi >> (sh-64);
+    *rhi = 0;
+  }
+}
+
+static void carith_sar128(uint64_t alo, uint64_t ahi, unsigned sh, int sign,
+			  uint64_t *rlo, uint64_t *rhi)
+{
+  if (sh == 0) {
+    *rlo = alo; *rhi = ahi;
+  } else if (sh < 64) {
+    uint64_t fill = sign ? (~(uint64_t)0 << (64-sh)) : 0;
+    *rlo = (alo >> sh) | (ahi << (64-sh));
+    *rhi = (ahi >> sh) | fill;
+  } else {
+    unsigned s = sh - 64;
+    *rhi = sign ? ~(uint64_t)0 : 0;
+    if (s == 0)
+      *rlo = ahi;
+    else
+      *rlo = (ahi >> s) | (sign ? (~(uint64_t)0 << (64-s)) : 0);
+  }
+}
+
 /* 128 bit integer arithmetic. */
 static int carith_int128(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
 {
@@ -315,7 +409,7 @@ static int carith_int128(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
   id = isunsigned ? CTID_UINT128 : CTID_INT128;
   ct = ctype_get(cts, id);
   lj_cconv_ct_ct(cts, ct, ct0, a, ca->p[0], 0);
-  if (mm != MM_unm) {
+  if (mm != MM_unm && mm != MM_bnot) {
     ct = ctype_get(cts, id);
     lj_cconv_ct_ct(cts, ct, ct1, b, ca->p[1], 0);
     carith_load128(b, &blo, &bhi);
@@ -354,18 +448,61 @@ static int carith_int128(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
     rlo = 0 - alo;
     rhi = ~ahi + (alo == 0 ? 1u : 0u);
     break;
-  case MM_bnot: case MM_band: case MM_bor: case MM_bxor:
-  case MM_shl: case MM_shr: case MM_sar: {
-    /* Bit operations are only implemented for <= 64 bit integers. Never
-    ** fall through to a 64-bit fast path and truncate a 128 bit operand.
-    */
-    CType *bad = ct0->size > 8 ? ct0 : ct1;
-    lj_err_callerv(L, LJ_ERR_FFI_BADCONV,
-		   strdata(lj_ctype_repr(L, ctype_typeid(cts, bad), NULL)),
-		   "64 bit integer");
-    return 0;  /* unreachable */
-  }
-  default:  /* NYI: div/mod/pow/idiv for 128 bit integers. */
+  case MM_bnot:
+    rlo = ~alo; rhi = ~ahi;
+    break;
+  case MM_band:
+    rlo = alo & blo; rhi = ahi & bhi;
+    break;
+  case MM_bor:
+    rlo = alo | blo; rhi = ahi | bhi;
+    break;
+  case MM_bxor:
+    rlo = alo ^ blo; rhi = ahi ^ bhi;
+    break;
+  case MM_shl:
+  case MM_shr:
+  case MM_sar: {
+    unsigned sh;
+    if (bhi != 0 || blo >= 128)
+      lj_err_callerv(L, LJ_ERR_FFI_BADSHIFT);
+    sh = (unsigned)blo;
+    if (mm == MM_shl) {
+      carith_shl128(alo, ahi, sh, &rlo, &rhi);
+    } else if (mm == MM_shr || isunsigned) {
+      carith_shr128(alo, ahi, sh, &rlo, &rhi);
+    } else {
+      carith_sar128(alo, ahi, sh, (int)(ahi >> 63), &rlo, &rhi);
+    }
+    break;
+    }
+  case MM_div:
+  case MM_mod:
+  case MM_idiv: {
+    uint64_t qlo, qhi, mlo, mhi;
+    if (blo == 0 && bhi == 0)
+      lj_err_callerv(L, LJ_ERR_FFI_DIVZERO);
+    if (isunsigned) {
+      carith_divmod128(alo, ahi, blo, bhi, &qlo, &qhi, &mlo, &mhi);
+    } else {
+      uint64_t al, ah, bl, bh;
+      int aneg, bneg;
+      carith_abs128(alo, ahi, &al, &ah, &aneg);
+      carith_abs128(blo, bhi, &bl, &bh, &bneg);
+      carith_divmod128(al, ah, bl, bh, &qlo, &qhi, &mlo, &mhi);
+      if (aneg ^ bneg) carith_neg128(&qlo, &qhi);
+      if (aneg) carith_neg128(&mlo, &mhi);
+      if (mm == MM_idiv && (mlo != 0 || mhi != 0) && (aneg ^ bneg))
+	carith_sub128(&qlo, &qhi, 1, 0);
+    }
+    if (mm == MM_mod) {
+      rlo = mlo; rhi = mhi;
+    } else {
+      rlo = qlo; rhi = qhi;
+    }
+    break;
+    }
+  default:  /* NYI: pow for 128 bit integers. */
     return 0;
   }
   {
