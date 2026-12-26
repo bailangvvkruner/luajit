@@ -3,12 +3,23 @@
 -- Only a small bootstrap floor is captured from the enclosing runtime:
 --   type, tostring, tonumber, error, select, unpack, pcall, print,
 --   next, rawget, rawset, rawequal, collectgarbage,
---   string.byte/char/sub/len/rep,
+--   string.byte/char/sub/len/rep/format,
 --   math.floor/ceil/abs/sqrt/sin/cos/tan/asin/acos/atan/atan2/exp/log/log10/
 --        pow/fmod/modf/frexp/ldexp/huge/pi
--- Everything else (base wrappers, tostring metamethod, tonumber with base,
--- pcall/xpcall/assert/error, pairs/ipairs, string patterns/format/case,
--- table.*, math.min/max/random, metatable protection) is Lua code below.
+-- Everything else is Lua code below: base wrappers, tostring metamethod,
+-- tonumber with base, pcall/xpcall/assert/error with partial guest location,
+-- pairs/ipairs, string case/pattern engine (supports classes, sets, captures
+-- including position captures and %1..%9 backrefs, %b and %f, quantifiers,
+-- anchoring, gsub/gmatch; bounded by PAT_WORK_LIMIT=60000 and
+-- PAT_DEPTH_LIMIT=180), table.*/math.min/max/random, metatable protection.
+-- string.format validates C-printf flags/width/precision and supported
+-- directives in Lua, then delegates actual conversion to the captured
+-- string.format primitive (exact %d/%i/%u/%o/%x/%X/%c/%s/%q/%e/%E/%f/%g/%G
+-- for the enclosing runtime; %s does not call a guest __tostring) and strips
+-- host paths from errors before adding guest call location. Unsupported
+-- directives are rejected explicitly. Script-level runtime errors carry a
+-- chunk:line prefix when statement line metadata is available; variable
+-- names, full traceback and error(msg, level>=2) are not implemented.
 --
 -- lib.make(vm) returns a fresh guest globals table G wired to vm.
 
