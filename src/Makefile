@@ -670,12 +670,12 @@ $(MINILUA_T): $(MINILUA_O)
 	$(E) "HOSTLINK  $@"
 	$(Q)$(HOST_CC) $(HOST_ALDFLAGS) -o $@ $(MINILUA_O) $(MINILUA_LIBS) $(HOST_ALIBS)
 
-luajit.h: $(MINILUA_DEP) $(GIT_DEP) luajit_rolling.h
+luajit.h: $(MINILUA_DEP) $(GIT_DEP) luajit_rolling.h host/genversion.lua
 	$(E) "VERSION   $@"
 	$(Q)$(GIT_RELVER)
 	$(Q)$(HOST_LUA) host/genversion.lua
 
-host/buildvm_arch.h: $(DASM_DASC) $(MINILUA_DEP) lj_arch.h lua.h luaconf.h
+host/buildvm_arch.h: $(DASM_DASC) $(MINILUA_DEP) $(DASM_DIR)/dynasm.lua $(wildcard $(DASM_DIR)/dasm_*.h) lj_arch.h lua.h luaconf.h
 	$(E) "DYNASM    $@"
 	$(Q)$(DASM) $(DASM_FLAGS) -o $@ $(DASM_DASC)
 

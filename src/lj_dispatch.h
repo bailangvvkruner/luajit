@@ -127,6 +127,35 @@ typedef struct GG_State {
 #define GG_DISP2HOT	(GG_OFS(hotcount) - GG_OFS(dispatch))
 #define GG_DISP2STATIC	(GG_LEN_DDISP*(int)sizeof(ASMFunction))
 
+#if LJ_TARGET_ARM && !LJ_TARGET_NX
+/* ARM32 VM code uses rotated 8-bit immediates for DISPATCH_GL() offsets,
+** notably the sub instructions for strempty/tmpbuf/tmptv.  An 8-bit value
+** rotated right by an even number of bits is encodable iff all set bits lie
+** within one of these 8-bit rotated masks.  Assert the relevant dispatch
+** offsets stay encodable for every LJ_TARGET_ARM build so layout drift is a
+** compile-time failure instead of a delayed DynASM error.
+*/
+#define LJ_ARM_IMM_MASK(v, mask) (((unsigned)(v) & ~(unsigned)(mask)) == 0)
+#define LJ_ARM_IMM_ENC(v) ( \
+  LJ_ARM_IMM_MASK(v, 0x000000ffu) || LJ_ARM_IMM_MASK(v, 0x000003fcu) || \
+  LJ_ARM_IMM_MASK(v, 0x00000ff0u) || LJ_ARM_IMM_MASK(v, 0x00003fc0u) || \
+  LJ_ARM_IMM_MASK(v, 0x0000ff00u) || LJ_ARM_IMM_MASK(v, 0x0003fc00u) || \
+  LJ_ARM_IMM_MASK(v, 0x000ff000u) || LJ_ARM_IMM_MASK(v, 0x003fc000u) || \
+  LJ_ARM_IMM_MASK(v, 0x00ff0000u) || LJ_ARM_IMM_MASK(v, 0x03fc0000u) || \
+  LJ_ARM_IMM_MASK(v, 0x0ff00000u) || LJ_ARM_IMM_MASK(v, 0x3fc00000u) || \
+  LJ_ARM_IMM_MASK(v, 0xff000000u) || LJ_ARM_IMM_MASK(v, 0xfc000003u) || \
+  LJ_ARM_IMM_MASK(v, 0xf000000fu) || LJ_ARM_IMM_MASK(v, 0xc000003fu))
+#define LJ_ARM_DISP_DIST(field) \
+  ((int)(offsetof(GG_State, dispatch) - offsetof(GG_State, g) - \
+         offsetof(global_State, field)))
+LJ_STATIC_ASSERT(LJ_ARM_IMM_ENC(LJ_ARM_DISP_DIST(strempty)));
+LJ_STATIC_ASSERT(LJ_ARM_IMM_ENC(LJ_ARM_DISP_DIST(tmpbuf)));
+LJ_STATIC_ASSERT(LJ_ARM_IMM_ENC(LJ_ARM_DISP_DIST(tmptv)));
+#undef LJ_ARM_DISP_DIST
+#undef LJ_ARM_IMM_ENC
+#undef LJ_ARM_IMM_MASK
+#endif
+
 #define hotcount_get(gg, pc) \
   (gg)->hotcount[(u32ptr(pc)>>2) & (HOTCOUNT_SIZE-1)]
 #define hotcount_set(gg, pc, val) \
