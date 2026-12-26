@@ -64,6 +64,29 @@ run_bench fannkuch-redux "38 73196" -joff
 run_bench binary-trees "32767 163830" -joff
 run_bench nsieve "98610" -joff
 
+if [ -d "$ROOT/v3/tests" ]; then
+  section "v3 JIT tests (v3/tests/jit_*.lua, default + -joff)"
+  for t in "$ROOT"/v3/tests/jit_*.lua; do
+    [ -e "$t" ] || continue
+    base="$(basename "$t")"
+    for mode in "" "-joff"; do
+      out="$(cd "$ROOT" && timeout 120 "$BIN" $mode "v3/tests/$base" 2>&1)"; rc=$?
+      if [ "$rc" -eq 0 ]; then echo "PASS $base (${mode:-default})"; else echo "FAIL $base (${mode:-default}) rc=$rc"; echo "$out" | tail -5; fail=1; fi
+    done
+  done
+fi
+
+if [ "${V3_CHECK_SELFHOST:-1}" = 1 ]; then
+  section "selfhost SSA compiler/VM tests"
+  out="$(LUAJIT="$BIN" TIMEOUT="${V3_SELFHOST_TIMEOUT:-120}" timeout 240 sh "$ROOT/v3/selfhost/run_tests.sh" 2>&1)"; rc=$?
+  echo "$out" | tail -4
+  if [ "$rc" -ne 0 ] || ! echo "$out" | grep -q "ALL SELFHOST TESTS PASSED"; then
+    echo "FAIL selfhost tests"; fail=1
+  else
+    echo "PASS selfhost tests"
+  fi
+fi
+
 if [ "${V3_CHECK_51:-0}" = 1 ]; then
   section "lua5.1 suite"
   out="$(cd "$ARENA/bench/tests/lua5.1_test" && timeout 180 env LUA_PATH='./?.lua;;' LUA_INIT='package.path = "?;"..package.path' "$BIN" all.lua 2>&1)"; rc=$?
@@ -82,13 +105,16 @@ if [ "${V3_CHECK_LJ2:-0}" = 1 ]; then
   if [ "$rc" -ne 0 ]; then echo "NOTE luajit2 suite failed"; fail=1; else echo "PASS luajit2 suite"; fi
 fi
 
-# New v3 tests (each agent adds under test/v3); run all *.lua with timeout.
+# New v3 tests (each agent adds under test/v3); run all *.lua default and -joff.
 if [ -d "$ROOT/test/v3" ]; then
-  section "v3 tests (test/v3/*.lua)"
+  section "v3 tests (test/v3/*.lua, default + -joff)"
   for t in "$ROOT"/test/v3/*.lua; do
     [ -e "$t" ] || continue
-    out="$(cd "$ROOT/test/v3" && timeout 120 "$BIN" "$(basename "$t")" 2>&1)"; rc=$?
-    if [ "$rc" -eq 0 ]; then echo "PASS $(basename "$t")"; else echo "FAIL $(basename "$t") rc=$rc"; echo "$out" | tail -5; fail=1; fi
+    base="$(basename "$t")"
+    for mode in "" "-joff"; do
+      out="$(cd "$ROOT" && timeout 120 "$BIN" $mode "test/v3/$base" 2>&1)"; rc=$?
+      if [ "$rc" -eq 0 ]; then echo "PASS $base (${mode:-default})"; else echo "FAIL $base (${mode:-default}) rc=$rc"; echo "$out" | tail -5; fail=1; fi
+    done
   done
 fi
 

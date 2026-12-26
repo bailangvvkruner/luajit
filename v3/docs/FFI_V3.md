@@ -1,6 +1,6 @@
 # FFI v3: 64-bit bitfields and partial 128-bit integer support
 
-Branch: `v3/ffi` (worktree `/tmp/lj3_ffi`, base commit `b82d612`).
+Branch: `v3/ffi` (base commit `b82d612`; integration worktree `/workspace/luajit3/integ`).
 Date: 2026-12-26. Target tested: Linux x86-64, little-endian, LuaJIT 2.1 HEAD + v3 syntax backport.
 
 ## 1. Scope and research

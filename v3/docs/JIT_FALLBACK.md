@@ -1,6 +1,6 @@
 # JIT Fallback/NYI Governance and IR Coverage (v3/jit)
 
-Worktree: `/tmp/lj3_jit` (branch `v3/jit`, baseline `b82d612`).
+Branch: `v3/jit` (base commit `b82d612`; integration worktree `/workspace/luajit3/integ`).
 All measurements below are from the official C/DynASM LuaJIT tree, not the
 retired Rust prototype.  Only this worktree was modified; no push was made.
 
@@ -129,7 +129,7 @@ targeted here.
 
 ### Build and tests
 
-* `cd /tmp/lj3_jit && timeout 180 make -j2` -> rc 0, no warnings.
+* `cd /workspace/luajit3/integ && timeout 180 make -j2` -> rc 0, no warnings.
 * New tests:
   * `v3/tests/jit_semantics.lua`: fmod special values, `%s` primitives and
     `__tostring` mutation, table.insert edge positions/aliasing/GC, FNEW

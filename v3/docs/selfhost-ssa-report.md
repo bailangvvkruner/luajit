@@ -1,7 +1,7 @@
 # #1092 Self-hosted VM / SSA 解释器原型报告
 
 日期：2026-12-26  
-工作区：`/tmp/lj3_selfhost`（分支 `v3/selfhost`，基线官方 LuaJIT commit `b82d612`）  
+分支 `v3/selfhost`（基线官方 LuaJIT commit `b82d612`；集成树 `/workspace/luajit3/integ`）  
 范围：`v3/selfhost/` 新增纯 Lua 5.1 兼容原型；未修改官方 C 源码。  
 定位：**可运行垂直切片/教学级原型**，不是生产 VM，不声称是已发布的 LuaJIT 3.0。
 
@@ -96,7 +96,7 @@
 
 ## 6. Bootstrap 链路实测
 
-本机（`/tmp/lj3_selfhost/src/luajit`，LuaJIT 2.1，2026-12-26）：
+本机（`/workspace/luajit3/integ/src/luajit`，LuaJIT 2.1，2026-12-26）：
 
 - 宿主编译 `compiler.lua`：约 0.14s（验证通过）。
 - stage1：`C1` 在 VM 内加载约 0.00x s（模块顶层仅创建闭包表）；`C1` 在 VM 内编译 fib 测试 ~0.019s（早期版本）/ 整体 stage1 10 测试 ~0.95s(default)/1.15s(`-joff`)。

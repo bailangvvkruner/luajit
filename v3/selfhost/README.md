@@ -117,7 +117,7 @@ cd <repo>
 
 ## 6. 基准实测与“SSA 稍慢”来源分析
 
-`bench.lua` 串行启动 4 个模式 × 3 个基准的独立进程（`host_jit`=官方 LuaJIT 默认、`host_off`=官方 `-joff` 寄存器字节码解释器基线、`ssa_jit`/`ssa_off`=本 SSA 原型；`reps` 预热后在计时区重复，报告 `total/reps` 单工作单元）。本机一轮结果（2026-12-26，`/tmp/lj3_selfhost/src/luajit`，`timeout 180`；不同运行有约 ±5–15% 波动）：
+`bench.lua` 串行启动 4 个模式 × 3 个基准的独立进程（`host_jit`=官方 LuaJIT 默认、`host_off`=官方 `-joff` 寄存器字节码解释器基线、`ssa_jit`/`ssa_off`=本 SSA 原型；`reps` 预热后在计时区重复，报告 `total/reps` 单工作单元）。本机一轮结果（2026-12-26，`/workspace/luajit3/integ/src/luajit`，`timeout 180`；不同运行有约 ±5–15% 波动）：
 
 | 基准（单工作单元） | host_jit | host_off (`-joff`) | ssa_jit | ssa_off (`-joff`) | ssa_jit/host_jit | ssa_jit/host_off | ssa_off/host_off |
 |---|---:|---:|---:|---:|---:|---:|---:|

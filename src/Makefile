@@ -738,6 +738,9 @@ include Makefile.dep
 # Target file rules.
 ##############################################################################
 
+# Ensure generated headers exist before any target object is compiled (parallel builds).
+$(LJVMCORE_O) $(LUAJIT_O): $(ALL_HDRGEN)
+
 $(LUAJIT_A): $(LJVMCORE_O)
 	$(E) "AR        $@"
 	$(Q)$(TARGET_AR) $@ $(LJVMCORE_O)
