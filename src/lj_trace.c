@@ -461,8 +461,36 @@ void lj_trace_freestate(global_State *g)
   lj_mcode_free(J);
   lj_mem_freevec(g, J->snapmapbuf, J->sizesnapmap, SnapEntry);
   lj_mem_freevec(g, J->snapbuf, J->sizesnap, SnapShot);
-  lj_mem_freevec(g, J->irbuf + J->irbotlim, J->irtoplim - J->irbotlim, IRIns);
+  if (J->irbuf)
+    lj_mem_freevec(g, J->irbuf + J->irbotlim, J->irtoplim - J->irbotlim, IRIns);
   lj_mem_freevec(g, J->trace, J->sizetrace, GCRef);
+}
+
+/* Release temporary trace compiler buffers. Used after an OOM abort under an
+** allocator limit, so their memory doesn't permanently pin the limit.
+*/
+static void trace_reclaim_tmpbufs(jit_State *J)
+{
+  global_State *g = J2G(J);
+  if (J->snapmapbuf) {
+    lj_mem_freevec(g, J->snapmapbuf, J->sizesnapmap, SnapEntry);
+    J->snapmapbuf = NULL;
+    J->sizesnapmap = 0;
+  }
+  if (J->snapbuf) {
+    lj_mem_freevec(g, J->snapbuf, J->sizesnap, SnapShot);
+    J->snapbuf = NULL;
+    J->sizesnap = 0;
+  }
+  if (J->irbuf) {
+    lj_mem_freevec(g, J->irbuf + J->irbotlim, J->irtoplim - J->irbotlim, IRIns);
+    J->irbuf = NULL;
+    J->irbotlim = 0;
+    J->irtoplim = 0;
+  }
+  J->cur.ir = NULL;
+  J->cur.snap = NULL;
+  J->cur.snapmap = NULL;
 }
 
 /* -- Penalties and blacklisting ------------------------------------------ */
@@ -775,12 +803,20 @@ static int trace_abort(jit_State *J)
   if (e == LJ_TRERR_DOWNREC) {
     return trace_downrec(J);
   } else if (e == LJ_TRERR_MCODEAL) {
+    uint32_t limoff = J->flags & JIT_F_LIMIT_OFF;
+    J->flags &= ~(uint32_t)JIT_F_LIMIT_OFF;
     if (!J->mcarea) {  /* Disable JIT compiler if first mcode alloc fails. */
-      J->flags &= ~JIT_F_ON;
+      J->flags &= ~(uint32_t)JIT_F_ON;
+      /* Remember allocator-limit disables so raising/clearing the limit
+      ** can re-enable the compiler instead of killing normal JIT use.
+      */
+      J->flags |= limoff;
       lj_dispatch_update(J2G(J), 0);
     }
     lj_trace_flushall(L);
   }
+  if (e != LJ_TRERR_DOWNREC && J2G(J)->gc.limit_pending)
+    trace_reclaim_tmpbufs(J);
   return 0;
 }
 

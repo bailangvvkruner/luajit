@@ -370,11 +370,19 @@ static void *mcode_alloc(jit_State *J, size_t sz)
 static void mcode_allocarea(jit_State *J)
 {
   MCode *oldarea = J->mcarea;
+  global_State *g = J2G(J);
   size_t sz = (size_t)J->param[JIT_P_sizemcode] << 10;
-  if (lj_gc_mem_over_limit(J2G(J), (GCSize)sz))
+  if (!lj_gc_mem_try(J->L, (GCSize)sz)) {
+    if (g->gc.alloclimit != 0 && !g->gc.limit_bypass &&
+        ((GCSize)sz > LJ_MAX_MEM ||
+         g->gc.total > LJ_MAX_MEM - (GCSize)sz ||
+         g->gc.total + (GCSize)sz > g->gc.alloclimit))
+      J->flags |= JIT_F_LIMIT_OFF;
     lj_trace_err(J, LJ_TRERR_MCODEAL);
+  }
+  J->flags &= ~(uint32_t)JIT_F_LIMIT_OFF;
   J->mcarea = (MCode *)mcode_alloc(J, sz);
-  lj_gc_mem_account(J2G(J), (GCSize)sz);
+  lj_gc_mem_account(g, (GCSize)sz);
   J->szmcarea = sz;
   J->mcprot = MCPROT_GEN;
   J->mctop = (MCode *)((char *)J->mcarea + J->szmcarea);
