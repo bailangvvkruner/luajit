@@ -23,6 +23,8 @@ local LIMITS = {
   str_len = 16777216,
   line = 2147483647,
   immediate = 2147483647,
+  phi_args_total = 262144,
+  call_args_total = 262144,
 }
 
 -- Keep this list in the same order as opcodes.lua. Verifying the opcode map
@@ -629,6 +631,10 @@ local function verify_one(proto, O, depth, budget, seen)
   local function check_args(args, bi, ii, opname)
     if type(args) ~= "table" then fail("bad " .. opname .. " args in b" .. bi) end
     if #args > LIMITS.call_args then fail("too many call args in b" .. bi) end
+    budget.call_args = budget.call_args + #args
+    if budget.call_args > LIMITS.call_args_total then
+      fail("too many total call args (limit " .. LIMITS.call_args_total .. ")")
+    end
     for ai = 1, #args do check_use(args[ai], bi, ii) end
   end
 
@@ -639,6 +645,10 @@ local function verify_one(proto, O, depth, budget, seen)
       local phi = b.phis[pi]
       if type(phi.args) ~= "table" then fail("phi missing args in b" .. bi) end
       if #phi.args > LIMITS.phi_args then fail("too many phi args in b" .. bi) end
+      budget.phi_args = budget.phi_args + #phi.args
+      if budget.phi_args > LIMITS.phi_args_total then
+        fail("too many total phi args (limit " .. LIMITS.phi_args_total .. ")")
+      end
       local seen_pred = {}
       for ai = 1, #phi.args do
         local arg = phi.args[ai]
@@ -689,7 +699,9 @@ local function verify_one(proto, O, depth, budget, seen)
         check_use(ins[3], bi, ii); check_use(ins[4], bi, ii); check_use(ins[5], bi, ii)
       elseif op == O.TUPLEGET then
         check_use(ins[3], bi, ii)
-        if not is_int(ins[4]) or ins[4] < 0 then fail("bad TUPLEGET index") end
+        if not is_int(ins[4]) or ins[4] < 0 or ins[4] > LIMITS.immediate then
+          fail("bad TUPLEGET index")
+        end
       elseif op == O.VARARG1 or op == O.VARARGM or op == O.VARGT then
         -- only dst
       elseif op == O.CELLNEW then
@@ -719,7 +731,9 @@ local function verify_one(proto, O, depth, budget, seen)
         -- dst only
       elseif op == O.SETLISTM then
         check_use(ins[2], bi, ii); check_use(ins[4], bi, ii)
-        if not is_int(ins[3]) or ins[3] < 1 then fail("bad SETLISTM start") end
+        if not is_int(ins[3]) or ins[3] < 1 or ins[3] > LIMITS.immediate then
+          fail("bad SETLISTM start")
+        end
       elseif op == O.CALL0 then
         check_use(ins[2], bi, ii)
         check_args(ins[3], bi, ii, "CALL0")
@@ -849,7 +863,7 @@ function M.verify(proto, O)
       error(oerr or ("IR verify [" .. pname .. "]: bad opcode map"), 0)
     end
     local budget = { protos = 0, blocks = 0, values = 0, consts = 0,
-                     instrs = 0, phis = 0 }
+                     instrs = 0, phis = 0, phi_args = 0, call_args = 0 }
     verify_one(proto, OO, 0, budget, {})
   end)
   if ok then return true, nil end
@@ -1018,6 +1032,8 @@ function M.dump(proto, O)
 end
 
 M.LIMITS = LIMITS
+M.OPCODE_NAMES = OPCODE_NAMES
+M.normalize_ops = normalize_ops
 M.number_to_bits = number_to_bits
 M.bits_to_number = bits_to_number
 M.encode_number = encode_number
