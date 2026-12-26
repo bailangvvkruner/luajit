@@ -47,6 +47,18 @@ local invalid = {
   "if true then break end",
   "local function f()\n  break\nend",
   "return 1;;", -- valid
+  -- v3 syntax: ^= is rejected, compounds require adjacent '=', named vararg
+  -- bindings are const and cannot be assigned or redeclared.
+  "x ^= 1",
+  "x + = 1",
+  "local function f(...va) va = 1 end",
+  "local function f(...va) va += 1 end",
+  "local function f(...va) local va = 1 end",
+  "local function f(...va) return function() va = 1 end end",
+  "local function f(...va, x) end",
+  "local function f(...va, ...vb) end",
+  "local function f(...1) end",
+  "local function f(...end) end",
 }
 for i = 1, #invalid do
   local src = invalid[i]
@@ -77,6 +89,8 @@ local valid = {
   "while true do break end return 2",
   "local x = 0; for i = 1, 5 do if i == 3 then break end x = x + i end; return x",
   "local function f(x) if x then return 1;; else return 2 end end return f(true)",
+  "local x = 7; x //= 2; x &= 3; x |= 8; x ~= 1; return x",
+  "local f = |a, ...va| -> a + va.n + (va[1] or 0); return f(10, 20, nil)",
 }
 for i = 1, #valid do
   local src = valid[i]

@@ -13,6 +13,7 @@ local names = {
   "GETTABLE", "SETTABLE", "NEWTABLE", "SETLISTM",
   "CALL0", "CALL1", "CALLM", "CLOSURE",
   "JMP", "BR", "RETURN",
+  "IDIV", "BAND", "BOR", "BXOR", "SHL", "SHR", "SAR", "BNOT", "VARGT",
 }
 
 local O = {}
@@ -29,11 +30,13 @@ return {
   binary = {
     ["ADD"] = true, ["SUB"] = true, ["MUL"] = true, ["DIV"] = true,
     ["MOD"] = true, ["POW"] = true, ["CONCAT"] = true,
+    ["IDIV"] = true, ["BAND"] = true, ["BOR"] = true, ["BXOR"] = true,
+    ["SHL"] = true, ["SHR"] = true, ["SAR"] = true,
     ["EQ"] = true, ["NE"] = true, ["LT"] = true, ["LE"] = true,
     ["GT"] = true, ["GE"] = true,
   },
   -- Instructions with one value operand and a dst: {op, dst, a}
   unary = {
-    ["UNM"] = true, ["NOT"] = true, ["LEN"] = true,
+    ["UNM"] = true, ["NOT"] = true, ["LEN"] = true, ["BNOT"] = true,
   },
 }

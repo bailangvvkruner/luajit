@@ -267,16 +267,64 @@ local function lex(src, chunkname)
       end
     else
       local c2 = string.byte(src, pos + 1)
+      local c3 = string.byte(src, pos + 2)
+      local c4 = string.byte(src, pos + 3)
       if c == 46 and c2 == 46 then
-        if string.byte(src, pos + 2) == 46 then
+        if c3 == 46 then
           add("...", nil, ln); pos = pos + 3
+        elseif c3 == 61 then
+          add("..=", nil, ln); pos = pos + 3
         else
           add("..", nil, ln); pos = pos + 2
         end
+      elseif c == 47 then
+        if c2 == 47 then
+          if c3 == 61 then add("//=", nil, ln); pos = pos + 3
+          else add("//", nil, ln); pos = pos + 2 end
+        elseif c2 == 61 then add("/=", nil, ln); pos = pos + 2
+        else add("/", nil, ln); pos = pos + 1 end
+      elseif c == 43 then
+        if c2 == 61 then add("+=", nil, ln); pos = pos + 2
+        else add("+", nil, ln); pos = pos + 1 end
+      elseif c == 45 then
+        if c2 == 62 then add("->", nil, ln); pos = pos + 2
+        elseif c2 == 61 then add("-=", nil, ln); pos = pos + 2
+        else add("-", nil, ln); pos = pos + 1 end
+      elseif c == 42 then
+        if c2 == 61 then add("*=", nil, ln); pos = pos + 2
+        else add("*", nil, ln); pos = pos + 1 end
+      elseif c == 37 then
+        if c2 == 61 then add("%=", nil, ln); pos = pos + 2
+        else add("%", nil, ln); pos = pos + 1 end
+      elseif c == 38 then
+        if c2 == 61 then add("&=", nil, ln); pos = pos + 2
+        else add("&", nil, ln); pos = pos + 1 end
+      elseif c == 124 then
+        if c2 == 61 then add("|=", nil, ln); pos = pos + 2
+        else add("|", nil, ln); pos = pos + 1 end
+      elseif c == 126 then
+        if c2 == 62 then
+          if c3 == 62 then
+            if c4 == 61 then add("~>>=", nil, ln); pos = pos + 4
+            else add("~>>", nil, ln); pos = pos + 3 end
+          else
+            lex_error("invalid syntax near '~'", ln)
+          end
+        elseif c2 == 61 then add("~=", nil, ln); pos = pos + 2
+        else add("~", nil, ln); pos = pos + 1 end
+      elseif c == 60 then
+        if c2 == 60 then
+          if c3 == 61 then add("<<=", nil, ln); pos = pos + 3
+          else add("<<", nil, ln); pos = pos + 2 end
+        elseif c2 == 61 then add("<=", nil, ln); pos = pos + 2
+        else add("<", nil, ln); pos = pos + 1 end
+      elseif c == 62 then
+        if c2 == 62 then
+          if c3 == 61 then add(">>=", nil, ln); pos = pos + 3
+          else add(">>", nil, ln); pos = pos + 2 end
+        elseif c2 == 61 then add(">=", nil, ln); pos = pos + 2
+        else add(">", nil, ln); pos = pos + 1 end
       elseif c == 61 and c2 == 61 then add("==", nil, ln); pos = pos + 2
-      elseif c == 126 and c2 == 61 then add("~=", nil, ln); pos = pos + 2
-      elseif c == 60 and c2 == 61 then add("<=", nil, ln); pos = pos + 2
-      elseif c == 62 and c2 == 61 then add(">=", nil, ln); pos = pos + 2
       else
         local ch = string.char(c)
         if VALID_PUNCT[ch] then
@@ -377,20 +425,25 @@ local function parse_tokens(toks, chunkname)
     return { k = "table", fields = fields }
   end
 
-  parse_funcbody = function(implicit_self)
-    expect("(")
+  local function parse_param_list(close_tok, implicit_names)
     local params = {}
     local np = 0
-    if implicit_self then
-      np = np + 1
-      params[np] = "self"
+    if implicit_names ~= nil then
+      for i = 1, #implicit_names do
+        np = np + 1
+        params[np] = implicit_names[i]
+      end
     end
     local vararg = false
-    if not check(")") then
+    local namedvararg = nil
+    if not check(close_tok) then
       while true do
         if check("...") then
           advance()
           vararg = true
+          if tok().t == "name" then
+            namedvararg = advance().v
+          end
           break
         end
         local nm = parse_name()
@@ -403,6 +456,14 @@ local function parse_tokens(toks, chunkname)
         end
       end
     end
+    return params, vararg, namedvararg
+  end
+
+  parse_funcbody = function(implicit_self)
+    local fline = tok().line
+    expect("(")
+    local implicit = implicit_self and { "self" } or nil
+    local params, vararg, namedvararg = parse_param_list(")", implicit)
     expect(")")
     local old_loop = p.loop_depth
     p.loop_depth = 0
@@ -411,7 +472,42 @@ local function parse_tokens(toks, chunkname)
     expect("end")
     p.vararg_stack[#p.vararg_stack] = nil
     p.loop_depth = old_loop
-    return { k = "func", params = params, vararg = vararg, body = body }
+    return { k = "func", params = params, vararg = vararg,
+             namedvararg = namedvararg, body = body, line = fline }
+  end
+
+  local function parse_shortfunc()
+    local fline = tok().line
+    local params, vararg, namedvararg
+    if check("|") then
+      advance()
+      if check("|") then
+        advance()
+        params, vararg, namedvararg = {}, false, nil
+      else
+        params, vararg, namedvararg = parse_param_list("|", nil)
+        expect("|")
+      end
+    else
+      perror("unexpected symbol")
+    end
+    expect("->")
+    local old_loop = p.loop_depth
+    p.loop_depth = 0
+    p.vararg_stack[#p.vararg_stack + 1] = vararg
+    local body
+    if check("do") then
+      advance()
+      body = parse_block()
+      expect("end")
+    else
+      local e = parse_expr()
+      body = { stmts = { { k = "return", exprs = { e } } } }
+    end
+    p.vararg_stack[#p.vararg_stack] = nil
+    p.loop_depth = old_loop
+    return { k = "func", params = params, vararg = vararg,
+             namedvararg = namedvararg, body = body, line = fline }
   end
 
   local function parse_suffixes(e)
@@ -476,6 +572,8 @@ local function parse_tokens(toks, chunkname)
     elseif t == "function" then
       advance()
       return parse_funcbody(false)
+    elseif t == "|" then
+      return parse_shortfunc()
     elseif t == "{" then
       return parse_table()
     elseif t == "name" or t == "(" then
@@ -488,9 +586,9 @@ local function parse_tokens(toks, chunkname)
 
   local function parse_unary()
     local t = tok().t
-    if t == "not" or t == "-" or t == "#" then
+    if t == "not" or t == "-" or t == "#" or t == "~" then
       advance()
-      local e = parse_expr(7)
+      local e = parse_expr(11)
       return { k = "un", op = t, e = e }
     end
     return parse_primary()
@@ -499,10 +597,12 @@ local function parse_tokens(toks, chunkname)
   local BINPREC = {
     ["or"] = 1, ["and"] = 2,
     ["<"] = 3, [">"] = 3, ["<="] = 3, [">="] = 3, ["~="] = 3, ["=="] = 3,
-    [".."] = 4,
-    ["+"] = 5, ["-"] = 5,
-    ["*"] = 6, ["/"] = 6, ["%"] = 6,
-    ["^"] = 8,
+    ["|"] = 4, ["~"] = 5, ["&"] = 6,
+    ["<<"] = 7, [">>"] = 7, ["~>>"] = 7,
+    [".."] = 8,
+    ["+"] = 9, ["-"] = 9,
+    ["*"] = 10, ["/"] = 10, ["%"] = 10, ["//"] = 10,
+    ["^"] = 12,
   }
   local RIGHT = { [".."] = true, ["^"] = true }
 
@@ -539,6 +639,19 @@ local function parse_tokens(toks, chunkname)
   local function is_block_end(t)
     return t == "end" or t == "else" or t == "elseif" or t == "until" or t == "eof"
   end
+
+  local COMPOUND_OPS = {
+    ["+="] = "+", ["-="] = "-", ["*="] = "*", ["/="] = "/",
+    ["%="] = "%", ["..="] = "..", ["//="] = "//",
+    ["&="] = "&", ["|="] = "|", ["~="] = "~",
+    ["<<="] = "<<", [">>="] = ">>", ["~>>="] = "~>>",
+  }
+  local COMPOUND_BASES = {
+    ["+"] = true, ["-"] = true, ["*"] = true, ["/"] = true,
+    ["%"] = true, [".."] = true, ["//"] = true, ["&"] = true,
+    ["|"] = true, ["~"] = true, ["<<"] = true, [">>"] = true,
+    ["~>>"] = true, ["^"] = true,
+  }
 
   local function parse_statement_inner()
     local t = tok().t
@@ -683,7 +796,16 @@ local function parse_tokens(toks, chunkname)
       return st
     else
       local e = parse_prefixexp()
-      if check("=") or check(",") then
+      local ct = tok().t
+      if COMPOUND_OPS[ct] ~= nil then
+        advance()
+        if e.k ~= "name" and e.k ~= "index" then
+          perror("syntax error: invalid assignment target")
+        end
+        local rhs = parse_expr()
+        return { k = "compound", target = e, op = COMPOUND_OPS[ct],
+                 rhs = rhs }
+      elseif check("=") or check(",") then
         local targets = { e }
         local nt = 1
         while check(",") do
@@ -704,6 +826,11 @@ local function parse_tokens(toks, chunkname)
       else
         if e.k == "call" or (e.k == "paren" and e.e and e.e.k == "call") then
           return { k = "callstmt", expr = e }
+        end
+        if e.k == "name" or e.k == "index" then
+          if COMPOUND_BASES[ct] then
+            perror("'=' expected near '" .. ct .. "'")
+          end
         end
         perror("syntax error: unexpected expression statement")
       end
@@ -764,6 +891,7 @@ local function new_fn_ctx(parent)
     upvals = {},
     uvmap = {},
     scopes = {},
+    chunkname = parent and parent.chunkname or nil,
   }
 end
 
@@ -774,7 +902,27 @@ local function pop_scope(ctx)
   local n = #ctx.scopes
   ctx.scopes[n] = nil
 end
-local function declare_local(ctx, name)
+local function find_visible_const(ctx, name)
+  local c = ctx
+  while c ~= nil do
+    for i = #c.scopes, 1, -1 do
+      local d = c.scopes[i][name]
+      if d ~= nil then
+        if d.const then return d end
+        break
+      end
+    end
+    c = c.parent
+  end
+  return nil
+end
+
+local function declare_local(ctx, name, line)
+  local prev = find_visible_const(ctx, name)
+  if prev ~= nil then
+    error((ctx.chunkname or "?") .. ":" .. tostring(line or 0) ..
+      ": attempt to re-declare const variable '" .. tostring(name) .. "'", 0)
+  end
   resolver_decl_id = resolver_decl_id + 1
   local decl = { id = resolver_decl_id, name = name, fn = ctx, captured = false }
   local sc = ctx.scopes[#ctx.scopes]
@@ -828,15 +976,31 @@ end
 
 local resolve_expr, resolve_block, resolve_stmt, resolve_func
 
+local function check_assign_const(ctx, stmt, target)
+  if target.k == "name" and target.binding ~= nil then
+    local b = target.binding
+    local d = b.decl
+    if d ~= nil and d.const then
+      error((ctx.chunkname or "?") .. ":" .. tostring(stmt.line or 0) ..
+        ": attempt to assign to const variable '" .. tostring(d.name) .. "'", 0)
+    end
+  end
+end
+
 resolve_func = function(parent_ctx, fnode)
   local ctx = new_fn_ctx(parent_ctx)
   fnode._fn = ctx
   push_scope(ctx)
   local pdecls = {}
   for i = 1, #fnode.params do
-    pdecls[i] = declare_local(ctx, fnode.params[i])
+    pdecls[i] = declare_local(ctx, fnode.params[i], fnode.line)
   end
   fnode.pdecls = pdecls
+  if fnode.namedvararg ~= nil then
+    local d = declare_local(ctx, fnode.namedvararg, fnode.line)
+    d.const = true
+    fnode.named_decl = d
+  end
   resolve_block(ctx, fnode.body)
   pop_scope(ctx)
 end
@@ -858,18 +1022,23 @@ resolve_stmt = function(ctx, stmt)
     local decls = {}
     local names = stmt.names
     for i = 1, #names do
-      decls[i] = declare_local(ctx, names[i])
+      decls[i] = declare_local(ctx, names[i], stmt.line)
     end
     stmt.decls = decls
   elseif k == "localfunc" then
-    local d = declare_local(ctx, stmt.name)
+    local d = declare_local(ctx, stmt.name, stmt.line)
     stmt.decl = d
     resolve_expr(ctx, stmt.func)
   elseif k == "assign" then
     local targets = stmt.targets
     for i = 1, #targets do resolve_expr(ctx, targets[i]) end
+    for i = 1, #targets do check_assign_const(ctx, stmt, targets[i]) end
     local exprs = stmt.exprs
     for i = 1, #exprs do resolve_expr(ctx, exprs[i]) end
+  elseif k == "compound" then
+    resolve_expr(ctx, stmt.target)
+    check_assign_const(ctx, stmt, stmt.target)
+    resolve_expr(ctx, stmt.rhs)
   elseif k == "callstmt" then
     resolve_expr(ctx, stmt.expr)
   elseif k == "if" then
@@ -897,7 +1066,7 @@ resolve_stmt = function(ctx, stmt)
     resolve_expr(ctx, stmt.limit)
     if stmt.step ~= nil then resolve_expr(ctx, stmt.step) end
     push_scope(ctx)
-    local d = declare_local(ctx, stmt.var)
+    local d = declare_local(ctx, stmt.var, stmt.line)
     stmt.vdecl = d
     resolve_block(ctx, stmt.block)
     pop_scope(ctx)
@@ -908,7 +1077,7 @@ resolve_stmt = function(ctx, stmt)
     local decls = {}
     local names = stmt.names
     for i = 1, #names do
-      decls[i] = declare_local(ctx, names[i])
+      decls[i] = declare_local(ctx, names[i], stmt.line)
     end
     stmt.ndecls = decls
     resolve_block(ctx, stmt.block)
@@ -959,6 +1128,7 @@ end
 -- ===========================================================================
 local function compile_program(ast, chunkname, O)
   local fnctx = new_fn_ctx(nil)
+  fnctx.chunkname = chunkname
   ast._fn = fnctx
   -- Chunks are vararg functions with an outermost local scope.
   resolve_block(fnctx, ast)
@@ -1147,6 +1317,38 @@ local function compile_program(ast, chunkname, O)
     end
   end
 
+  local function emit_binop(fs, op, l, r, compound)
+    local opn
+    if op == "+" then opn = O.ADD
+    elseif op == "-" then opn = O.SUB
+    elseif op == "*" then opn = O.MUL
+    elseif op == "/" then opn = O.DIV
+    elseif op == "%" then opn = O.MOD
+    elseif op == "^" then opn = O.POW
+    elseif op == ".." then opn = O.CONCAT
+    elseif op == "//" then opn = O.IDIV
+    elseif op == "&" then opn = O.BAND
+    elseif op == "|" then opn = O.BOR
+    elseif op == "~" then opn = O.BXOR
+    elseif op == "<<" then opn = O.SHL
+    elseif op == ">>" then opn = O.SHR
+    elseif op == "~>>" then opn = O.SAR
+    elseif op == "==" then opn = O.EQ
+    elseif op == "~=" then opn = O.NE
+    elseif op == "<" then opn = O.LT
+    elseif op == "<=" then opn = O.LE
+    elseif op == ">" then opn = O.LT; l, r = r, l
+    elseif op == ">=" then opn = O.LE; l, r = r, l
+    else error("unknown binary operator: " .. tostring(op)) end
+    local d = newval(fs)
+    if compound then
+      emit(fs, { opn, d, l, r, true })
+    else
+      emit(fs, { opn, d, l, r })
+    end
+    return d
+  end
+
   compile_expr_single = function(fs, e)
     local k = e.k
     if k == "nil" then return intern_const(fs, nil)
@@ -1187,6 +1389,7 @@ local function compile_program(ast, chunkname, O)
       local op = e.op
       if op == "-" then emit(fs, { O.UNM, d, a })
       elseif op == "not" then emit(fs, { O.NOT, d, a })
+      elseif op == "~" then emit(fs, { O.BNOT, d, a })
       else emit(fs, { O.LEN, d, a }) end
       return d
     elseif k == "bin" then
@@ -1223,24 +1426,7 @@ local function compile_program(ast, chunkname, O)
       end
       local l = compile_expr_single(fs, e.l)
       local r = compile_expr_single(fs, e.r)
-      local d = newval(fs)
-      local opn
-      if op == "+" then opn = O.ADD
-      elseif op == "-" then opn = O.SUB
-      elseif op == "*" then opn = O.MUL
-      elseif op == "/" then opn = O.DIV
-      elseif op == "%" then opn = O.MOD
-      elseif op == "^" then opn = O.POW
-      elseif op == ".." then opn = O.CONCAT
-      elseif op == "==" then opn = O.EQ
-      elseif op == "~=" then opn = O.NE
-      elseif op == "<" then opn = O.LT
-      elseif op == "<=" then opn = O.LE
-      elseif op == ">" then opn = O.LT; l, r = r, l
-      elseif op == ">=" then opn = O.LE; l, r = r, l
-      else error("unknown binary operator: " .. tostring(op)) end
-      emit(fs, { opn, d, l, r })
-      return d
+      return emit_binop(fs, op, l, r, nil)
     elseif k == "index" then
       local t = compile_expr_single(fs, e.t)
       local key = compile_expr_single(fs, e.key)
@@ -1498,6 +1684,24 @@ local function compile_program(ast, chunkname, O)
       else
         local cl = compile_closure_value(fs, stmt.func)
         fs.env[d.id] = cl
+      end
+    elseif k == "compound" then
+      local tg = stmt.target
+      local op = stmt.op
+      if tg.k == "name" then
+        local binding = tg.binding
+        local old = compile_expr_single(fs, tg)
+        local rhs = compile_expr_single(fs, stmt.rhs)
+        local res = emit_binop(fs, op, old, rhs, true)
+        assign_name(fs, binding, res)
+      else
+        local t = compile_expr_single(fs, tg.t)
+        local key = compile_expr_single(fs, tg.key)
+        local old = newval(fs)
+        emit(fs, { O.GETTABLE, old, t, key })
+        local rhs = compile_expr_single(fs, stmt.rhs)
+        local res = emit_binop(fs, op, old, rhs, true)
+        emit(fs, { O.SETTABLE, t, key, res })
       end
     elseif k == "assign" then
       local targets = stmt.targets
@@ -1823,10 +2027,12 @@ local function compile_program(ast, chunkname, O)
         local op = ins[1]
         if op == O.ADD or op == O.SUB or op == O.MUL or op == O.DIV or
            op == O.MOD or op == O.POW or op == O.CONCAT or
+           op == O.IDIV or op == O.BAND or op == O.BOR or op == O.BXOR or
+           op == O.SHL or op == O.SHR or op == O.SAR or
            op == O.EQ or op == O.NE or op == O.LT or op == O.LE or
            op == O.GT or op == O.GE then
           ins[2] = rv(ins[2]); ins[3] = rv(ins[3]); ins[4] = rv(ins[4])
-        elseif op == O.UNM or op == O.NOT or op == O.LEN then
+        elseif op == O.UNM or op == O.NOT or op == O.LEN or op == O.BNOT then
           ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
         elseif op == O.TONUM then
           ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
@@ -1834,7 +2040,7 @@ local function compile_program(ast, chunkname, O)
           ins[2] = rv(ins[2]); ins[3] = rv(ins[3]); ins[4] = rv(ins[4]); ins[5] = rv(ins[5])
         elseif op == O.TUPLEGET then
           ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
-        elseif op == O.VARARG1 or op == O.VARARGM then
+        elseif op == O.VARARG1 or op == O.VARARGM or op == O.VARGT then
           ins[2] = rv(ins[2])
         elseif op == O.CELLNEW or op == O.CELLGET then
           ins[2] = rv(ins[2]); ins[3] = rv(ins[3])
@@ -1905,6 +2111,19 @@ local function compile_program(ast, chunkname, O)
         fs.env[d.id] = cell
       else
         fs.env[d.id] = pv
+      end
+      push_active(fs, d)
+    end
+    if fnode.named_decl ~= nil then
+      local d = fnode.named_decl
+      local v = newval(fs)
+      emit(fs, { O.VARGT, v })
+      if d.captured then
+        local cell = newval(fs)
+        emit(fs, { O.CELLNEW, cell, v })
+        fs.env[d.id] = cell
+      else
+        fs.env[d.id] = v
       end
       push_active(fs, d)
     end
