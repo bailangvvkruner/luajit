@@ -90,6 +90,7 @@ static void print_usage(void)
   "  -v        Show version information.\n"
   "  -E        Ignore environment variables.\n"
   "  --global-plus  Enable load-time global/module binding and linter.\n"
+  "  --global-plus=off  Disable Global+ (overrides environment).\n"
   "  --global-plus-strict  Also reject unknown global reads at load time.\n"
   "  --        Stop handling options.\n"
   "  -         Execute stdin and stop handling options.\n", stderr);
@@ -417,6 +418,7 @@ static int dobytecode(lua_State *L, char **argv)
 #define FLAGS_NOENV		16
 #define FLAGS_GLOBAL_PLUS	32
 #define FLAGS_GLOBAL_STRICT	64
+#define FLAGS_GLOBAL_OFF	128
 
 static int collectargs(char **argv, int *flags)
 {
@@ -427,13 +429,21 @@ static int collectargs(char **argv, int *flags)
     if (strcmp(argv[i], "--global-plus") == 0 ||
 	strcmp(argv[i], "--global-plus=on") == 0 ||
 	strcmp(argv[i], "--global-plus=1") == 0) {
-      *flags |= FLAGS_GLOBAL_PLUS;
+      *flags = (*flags & ~(FLAGS_GLOBAL_STRICT | FLAGS_GLOBAL_OFF)) |
+               FLAGS_GLOBAL_PLUS;
       continue;
     }
     if (strcmp(argv[i], "--global-plus-strict") == 0 ||
 	strcmp(argv[i], "--global-plus=strict") == 0 ||
 	strcmp(argv[i], "--global-plus=2") == 0) {
-      *flags |= FLAGS_GLOBAL_PLUS | FLAGS_GLOBAL_STRICT;
+      *flags = (*flags & ~FLAGS_GLOBAL_OFF) |
+               FLAGS_GLOBAL_PLUS | FLAGS_GLOBAL_STRICT;
+      continue;
+    }
+    if (strcmp(argv[i], "--global-plus=off") == 0 ||
+	strcmp(argv[i], "--global-plus=0") == 0) {
+      *flags = (*flags & ~(FLAGS_GLOBAL_PLUS | FLAGS_GLOBAL_STRICT)) |
+               FLAGS_GLOBAL_OFF;
       continue;
     }
     switch (argv[i][1]) {  /* Check option. */
@@ -463,7 +473,8 @@ static int collectargs(char **argv, int *flags)
       break;
     case 'O': break;  /* LuaJIT extension */
     case 'b':  /* LuaJIT extension */
-      if (*flags) return -1;
+      if (*flags & ~(FLAGS_GLOBAL_PLUS | FLAGS_GLOBAL_STRICT | FLAGS_GLOBAL_OFF))
+        return -1;
       *flags |= FLAGS_EXEC;
       return i+1;
     case 'E':
@@ -578,6 +589,7 @@ static int pmain(lua_State *L)
   {
     int gpmode = (flags & FLAGS_GLOBAL_STRICT) ? LUAJIT_GLOBAL_PLUS_STRICT :
 		 (flags & FLAGS_GLOBAL_PLUS) ? LUAJIT_GLOBAL_PLUS_ON :
+		 (flags & FLAGS_GLOBAL_OFF) ? LUAJIT_GLOBAL_PLUS_OFF :
 		 (flags & FLAGS_NOENV) ? LUAJIT_GLOBAL_PLUS_OFF : globalplus_env();
     luaJIT_setglobalplus(L, gpmode);
   }

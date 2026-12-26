@@ -2614,8 +2614,6 @@ static void gp_finalize_alias(LexState *ls, GPState *gp, GPPath *p,
       break;
     }
     if (!tvistab(nt)) {
-      if (!gp_tab_dynamic(tab) && !gp_skip_missing_path(gp, p, 1, p->alias))
-        gp_record_missing(gp, p, i+1, 1, p->alias, al->name, p->line);
       gp_emit_path_chain(ls, e, p);
       return;
     }
@@ -2695,9 +2693,6 @@ static void gp_finalize_global(LexState *ls, GPState *gp, GPPath *p,
       return;
     }
     if (!tvistab(nt)) {
-      if (ismod && !gp_tab_dynamic(tabV(val)) &&
-          !gp_skip_missing_path(gp, p, 0, 0))
-        gp_record_missing(gp, p, i+1, 0, 0, p->root_name, p->line);
       gp_emit_path_chain(ls, e, p);
       return;
     }
@@ -2766,6 +2761,31 @@ static void gp_materialize_lvalue(LexState *ls, ExpDesc *e)
     expr_toanyreg(fs, e);
     expr_index(fs, e, &key);
   }
+}
+
+/* Parse a colon method suffix using a bound path for the method lookup. */
+static void gp_parse_method(LexState *ls, ExpDesc *v, GPPath *p, GCstr *key)
+{
+  FuncState *fs = ls->fs;
+  ExpDesc objv, fun;
+  BCReg objreg, func, fr2, savefree;
+  objv = *v;
+  objv.gp = p;
+  gp_path_finalize_read(ls, &objv);
+  gp_path_add(ls, p, key);
+  fun = *v;
+  fun.gp = p;
+  objreg = expr_toanyreg(fs, &objv);
+  expr_free(fs, &objv);
+  func = fs->freereg;
+  fr2 = ls->fr2;
+  bcemit_AD(fs, BC_MOV, func+1+fr2, objreg);
+  bcreg_reserve(fs, 2+fr2);
+  savefree = fs->freereg;
+  gp_path_finalize_read(ls, &fun);
+  expr_toreg_nobranch(fs, &fun, func);
+  fs->freereg = savefree;
+  expr_init(v, VNONRELOC, func);
 }
 
 /* Emit diagnostics and strict errors at the end of a successful main parse. */
@@ -3298,10 +3318,14 @@ static BCPos expr_primary_nav(LexState *ls, ExpDesc *v, int eflags)
 	break;
       }
       gp_capture_break(ls);
-      if (v->gp) gp_path_finalize_read(ls, v);
       lj_lex_next(ls);  /* Skip ':'. */
       expr_str(ls, &key);
-      bcemit_method(fs, v, &key);
+      if (v->gp) {
+	GPPath *p = v->gp;
+	gp_parse_method(ls, v, p, key.u.sval);
+      } else {
+	bcemit_method(fs, v, &key);
+      }
       nav = 0;
       if (!(eflags & EXPR_F_NONAV) && lex_opt(ls, TK_nav)) {
 	nav = 1;
