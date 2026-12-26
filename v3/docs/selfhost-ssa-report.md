@@ -287,9 +287,10 @@ tableloop -30.8%/-22.4%（ssa_jit/ssa_off），无 SSA 回退。绝对倍率主�
 - v3 方言仍为切片；完整方言/更多库边界/类型化 IR/统一 XI-SSA 未做。
 - 全模块固定点/VM2 仍依赖宿主 Lua 驱动/VM0/primitives；本原型无 standalone C seed/ELF/
   IR loader/独立 guest bootstrap；codec guest smoke verify 仍绑定 host ir0。
-  （仓库另有 seed M0a 独立 ELF 垂直切片 `v3/kernel/`+`v3/seed/`，但只是构建期
-  guest CFG 生成子集，不是本 selfhost VM 的官方字节码 loader/固定点 bootstrap，
-  也未淘汰 `dasc`；详见 `SELFHOST_SEED_M0.md`。）
+  （仓库另有 seed M0a/M0b 独立 ELF 垂直切片 `v3/kernel/`+`v3/seed/`：M0a 归档
+  guest-specialized CFG 生成切片，M0b 当前默认为通用数据驱动 IR VM 引擎（多函数/
+  调用帧/多返回/闭包/upvalue/递归 cap 256），但都不是本 selfhost VM 的官方字节码
+  loader/固定点 bootstrap，也未淘汰 `dasc`；详见 `SELFHOST_SEED_M0*.md`。）
 - codec v1 为固定 schema，拒绝不同 opcode 编号 map（不迁移重编号）；无压缩/流式/
   完整 fuzz/ASan 覆盖；OOM/恶意构造虽有分配前长度/数量/深度检查，仍非生产安全审计。
 - P1-2 已实现 PHI 清理/计划缓存/帧常量共享/bench 值校验；仍无非 PHI 死代码

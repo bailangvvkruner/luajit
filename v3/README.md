@@ -43,7 +43,8 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `a59ea36` | Merge selfhost standalone seed M0a kernel/generator + independent verification (`v3/core-seed-m0`/`v3/core-seed-m0-verify`; `1d3434c`..`c9ec638`) |
 | `e6e9477` | Seed M0a docs/counts sync |
 | `06c3c99` | Merge XI-SSA M2 read-only upvalues/strict nested calls/fixed returns + independent verification (`v3/core-xi-m2`/`v3/core-xi-m2-verify`; `08edfd8`/`13e36a9`/`4a0ddb6`/`079e6ce`) |
-| `v3-integ` | Current integration head (XI-SSA M0+M1+M2 + standalone seed M0a + full prior feature set; remote build/tests/matrix/ASan + independent XI/seed verification) |
+| `ab73b35` | Merge selfhost seed M0b generic VM engine/data + kernel frames/closures + independent verification (`v3/core-seed-m0b`/`v3/core-seed-m0b-verify`; `2793a38`/`4da1ff7`/`1e2ce34`) |
+| `v3-integ` | Current integration head (XI-SSA M0+M1+M2 + standalone seed M0a/M0b + full prior feature set; remote build/tests/matrix/ASan + independent XI/seed verification) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
 reported validation provenance, and detailed remaining gaps.
@@ -61,7 +62,8 @@ reported validation provenance, and detailed remaining gaps.
 | FFI completion | 64-bit bitfields (GCC x86-64 layout, packed overhang, JIT loads/stores) + 128-bit conversions/compare/add/sub/mul/neg/bitwise/shifts/`/`/`%`/`//` | `docs/FFI_V3.md`, `test/v3/ffi_*.lua`, `test/v3/test_ffi128_ops.lua` | `^` power, `bit.*` on 128-bit, 128-bit bitfields, by-value 128-bit C ABI/callbacks, and specialized 128-bit JIT IR are unsupported (clean errors/fallback); #27/#28/#29/#57 not done. |
 | Instrumentation / debugging | Limited subset: `debug.vmstate/vmstats`, `jit.util.vmstats`, extended `funcinfo`, assert dump, source-line breakpoints | `docs/VM_INTROSPECTION.md`, `test/v3/instr_*.lua` | Breakpoints are interpreter line checks with `PROTO_NOJIT` (not mcode patching); assert dump default off; new introspection schema is experimental. |
 | Self-hosted SSA VM prototype | Pure Lua compiler, SSA IR/verifier, deterministic line/metadata dump, versioned binary IR codec v1, interpreter/builtins subset, stage0-3 bootstrap, all-module C0/C1/C2 fixed point, stage3 guest C2/nested VM2, pruned/forwarded PHIs, cached VM PHI plans, shared frame constants, v3 syntax slice, proper tail calls (`TAILCALL` frame reuse), global host-reentry budget (`max_reentry=256`) | `selfhost/README.md`, `docs/selfhost-ssa-report.md`, `docs/SELFHOST_SEED_M0.md` | Pure-Lua prototype runs on host LuaJIT (`loadfile`/io/os/arg, VM0, lib primitives); standalone seed M0a (separate row) only covers a generated guest CFG slice; no full guest VM/IR loader/bootstrap fixed point; incomplete builtins/GC/coroutines/io/os/debug/ffi/load; partial error metadata/traceback; v3 syntax only a slice; codec verify smoke binds host `ir0`; nested stage3 is slow (~105/178s default/`-joff`). |
-| Selfhost standalone seed M0a | Built-time host LuaJIT + `v3/selfhost` compiler generates deterministic C from guest source/SSA (`v3/seed/ssa2c.lua`); standalone CLI `lj3_seed` links only libc and executes CFG ops over an owned kernel (`v3/kernel/`: heap/accounting, mark-sweep GC, explicit `KFrame` roots + temp root scopes, strings, raw tables); independent 144-check H-S1–H-S8 PASS | `docs/SELFHOST_SEED_M0.md`, `docs/SELFHOST_SEED_M0_PROOF.md`, `v3/scripts/seed_check.sh`, `v3/seed/verify/verify_seed.sh` | Vertical slice, not official-bytecode VM/bootstrap fixed point or `dasc` removal; build still needs host LuaJIT as generator/oracle; narrow single-function/one-param/one-return subset, no calls/closures/globals/varargs/for/multret/coroutine/io/os/ffi/pcall; x86-64 Linux only; stop-the-world GC without barriers/weak/finalizers; runtime errors are process-fatal exit 2. |
+| Selfhost standalone seed M0a | Built-time host LuaJIT + `v3/selfhost` compiler generates deterministic C from guest source/SSA (`v3/seed/ssa2c.lua`); standalone CLI `lj3_seed` links only libc and executes CFG ops over an owned kernel (`v3/kernel/`: heap/accounting, mark-sweep GC, explicit `KFrame` roots + temp root scopes, strings, raw tables); independent 144-check H-S1–H-S8 PASS | `docs/SELFHOST_SEED_M0.md`, `docs/SELFHOST_SEED_M0_PROOF.md`, `v3/seed/m0a_legacy/`, `v3/seed/verify/` | Historical archived vertical slice (base `e6e9477`): not official-bytecode VM/bootstrap fixed point or `dasc` removal; build still needs host LuaJIT as generator/oracle; narrow single-function/one-param/one-return subset, no calls/closures/globals/varargs/for/multret/coroutine/io/os/ffi/pcall; x86-64 Linux only; stop-the-world GC without barriers/weak/finalizers; runtime errors are process-fatal exit 2. |
+| Selfhost standalone seed M0b (default) | Generic standalone C VM engine (`v3/seed/vm_engine.c`) compiled once, driven by deterministic data-only `VmProgram` from build-time `ssa2c.lua` (selfhost compiler + IR verifier); multiple functions, explicit call frames/multi-return/PHIs, closures/cells/mutable upvalues, recursion cap 256, tables/strings/ops, kernel `KFunc/KCell/KTuple` GC/roots; independent 366-check H-T1–H-T8 PASS, 9 custom guests share identical normalized engine code | `docs/SELFHOST_SEED_M0B.md`, `docs/SELFHOST_SEED_M0B_PROOF.md`, `v3/seed/verify_m0b/`, `v3/scripts/seed_check.sh` | Vertical slice, not official LuaJIT bytecode VM/bootstrap fixed point or `dasc` removal; build-time host LuaJIT generator/verifier/oracle still required; rejects TAILCALL/TCO/numeric for/TONUM/POW/IDIV/bitwise/varargs/globals/SETLISTM; CONCAT strings-only; 256-frame recursion cap differs from stock; x86-64 Linux only; stop-the-world GC without incremental/write barrier/weak/finalizer; OOM/type errors process-fatal; compiled-in trusted data, no external loader. |
 | CTFE prototype | Pure Lua sandbox evaluator with step/time/depth/memory/string/output limits, deterministic Lua-literal/JSON output, deterministic serialization budgets | `ctfe/README.md`, `docs/CTFE_PROTOTYPE.md`, `test/v3/ctfe_*.lua` | Cooperative in-process sandbox, not OS isolation; not wired into the C compiler/IR/JIT; independent encoder kept alongside serializer; no macro syntax or dependency graph. |
 | Serializer prototype | Deterministic pure-Lua JSON, versioned/checksummed envelope v1 (`LJ3S`), C `lj_serialize.c` decoder bounds/count hardening, deterministic fuzz/mutation matrix | `serializer/README.md`, `docs/SERIALIZER_ENVELOPE.md`, `test/v3/serializer_*.lua` | Envelope is Lua-only (not integrated into C compiler/IR/selfhost/cache); C binary wire format unchanged/unversioned; single-frame/streaming/schema gaps; ADLER-32 not cryptographic. |
 | Dump loader / compatibility | Hardened `lj_bcread.c` bounds/ULEB/counts/opcode operands; `dump_compat.lua` matrix; legacy `0x80` accepted/stripped; `BCDUMP_F_EXT` gating | `src/lj_bcread.c`, `test/v3/dump_compat.lua`, `docs/JIT_FALLBACK.md` | Extension dumps require v3-aware loader; old v3 loaders reject/NOJIT them; standard source/dump behavior preserved; malformed dumps rejected. |
@@ -99,8 +101,9 @@ V3_CHECK_LJ2=1 ./v3/scripts/gate.sh ./src/luajit
 ./src/luajit test/v3/ctfe_core.lua && ./src/luajit -joff test/v3/ctfe_memory.lua
 ./src/luajit v3/tests/jit_fallback_budget.lua
 LUAJIT=./src/luajit sh v3/selfhost/run_tests.sh
-SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh   # standalone seed M0a + kernel/GC checks
-bash v3/seed/verify/verify_seed.sh                # independent seed verifier (H-S1..H-S8)
+SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh  # standalone seed M0b + kernel/GC checks
+bash v3/seed/verify_m0b/verify_m0b.sh            # independent M0b verifier (H-T1..H-T8)
+# historical M0a verifier (base e6e9477 snapshot only): v3/seed/verify/verify_seed.sh
 
 # Isolated build variants / sanitizers / cross checks
 ./v3/scripts/asan.sh                 # ASan+UBSan static copy; leak check off by default
@@ -181,7 +184,8 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/XI_SSA_M0.md`](docs/XI_SSA_M0.md) / [`docs/XI_SSA_PROOF.md`](docs/XI_SSA_PROOF.md) | XI-SSA M0 executable unified IR slice: API, accepted subset, non-goals, independent proof/hypotheses |
 | [`docs/XI_SSA_M1.md`](docs/XI_SSA_M1.md) / [`docs/XI_SSA_M1_PROOF.md`](docs/XI_SSA_M1_PROOF.md) | XI-SSA M1 real values/strings/local tables/raw ops/guards/fallback contract, GC root/barrier argument, independent H11–H18 proof |
 | [`docs/XI_SSA_M2.md`](docs/XI_SSA_M2.md) / [`docs/XI_SSA_M2_PROOF.md`](docs/XI_SSA_M2_PROOF.md) | XI-SSA M2 read-only upvalues, strict nested calls/abort safety, fixed multiple returns, independent H19–H27 proof |
-| [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
+| [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a (historical/archived) kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
+| [`docs/SELFHOST_SEED_M0B.md`](docs/SELFHOST_SEED_M0B.md) / [`docs/SELFHOST_SEED_M0B_PROOF.md`](docs/SELFHOST_SEED_M0B_PROOF.md) | Standalone seed M0b (default): generic data-driven VM engine, guest IR schema, call frames/multi-return/closures/GC roots, caps and independent H-T1–H-T8 proof |
 | [`docs/V3_DESIGN.md`](docs/V3_DESIGN.md) | Design rationale, #1092 scope mapping, current feature/architecture status, honest boundaries |
 | [`docs/CI_GATE.md`](docs/CI_GATE.md) | Gate/CI/matrix/ASan/crossbuild/doc_check behavior, environment variables, timeouts/locks, limitations |
 | [`docs/JIT_FALLBACK.md`](docs/JIT_FALLBACK.md) | JIT telemetry/fallback governance, recording coverage, remaining NYI/fallback paths |
@@ -215,12 +219,13 @@ This tree is a runnable prototype collection, not the finished #1092 LuaJIT
   snapshots, no JIT/VM replacement; recursion >64 falls back; M0 perf probe is
   ~3.7x slower than `-joff` bytecode and ~28x slower than trace JIT. The
   selfhost SSA compiler/interpreter remains a pure-Lua prototype on top of host
-  LuaJIT; standalone **seed M0a** now provides a libc-only ELF executing a
-  build-time-generated guest CFG slice over an owned kernel/GC (H-S1–H-S8 PASS),
-  but it is not an official-bytecode VM/bootstrap fixed point, still needs host
-  LuaJIT as a build-time generator/oracle, and has no host-independent IR
-  bootstrapping; partial error/debug metadata; TCO/host-reentry budget now
-  implemented.
+  LuaJIT; standalone **seed M0a/M0b** provide libc-only ELFs over an owned
+  kernel/GC (M0a specialized CFG H-S1–H-S8; M0b generic data-driven VM with
+  calls/closures/upvalues/multi-return H-T1–H-T8), but neither is an
+  official-bytecode VM/bootstrap fixed point, build still needs host LuaJIT as
+  a generator/verifier/oracle, and there is no external IR loader or
+  host-independent bootstrap; partial error/debug metadata; TCO/host-reentry
+  budget now implemented.
 - **Cross-architecture runtime**: non-x64 code is implemented/static-generated;
   only x64 (default/GC64/no-FFI) and a reported x86-32 multilib run are runtime
   validated. ARM/ARM64/PPC/MIPS/MIPS64 full cross/QEMU runtime semantics,

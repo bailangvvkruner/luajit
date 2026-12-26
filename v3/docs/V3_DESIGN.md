@@ -2,7 +2,7 @@
 
 本文记录基于**官方 LuaJIT 2.1 HEAD**（`b82d612`，已包含 v3.0 语法 backport）
 落实 Mike Pall 对 LuaJIT 3.0 / #1092 构想的工程路线与**当前集成基线
-`v3-integ` @ `06c3c99`（之后为文档/收尾提交）** 的实际状态。实现遵循官方代码库（C99 + DynASM +
+`v3-integ` @ `ab73b35`（之后为文档/收尾提交）** 的实际状态。实现遵循官方代码库（C99 + DynASM +
 Lua，官方 Makefile/目录/风格），不使用 Rust。
 
 入口与完整清单：见 [`../README.md`](../README.md)（功能矩阵/构建/兼容性/文档
@@ -35,7 +35,7 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
    Global+ 默认关闭；普通字节码/dump 保持兼容，扩展 dump 由 `BCDUMP_F_EXT`
    标记并由 loader 严格校验。
 
-## 2. #1092 Scope 与当前落地映射（base `06c3c99`）
+## 2. #1092 Scope 与当前落地映射（base `ab73b35`）
 
 | #1092 分组 | 原始目标摘要 | 当前落地状态 | 文档 / 入口 |
 |---|---|---|---|
@@ -43,7 +43,7 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
 | Pattern Matching Rewrite | 仅 Lua patterns；解释/一次性/动态都快；避免分配；防 ReDoS；可选 JIT | **已完成重写 + 内存记账**：token 编译、快速递归+显式栈迭代、有界 dense memo/runlen/DSU、backref/gsub 累计预算、mandatory literal/快路径、TLS 直接映射缓存、堆回退；pattern workspace/memo/DSU/frame/堆缓冲经 GC allocator 记账（`collectgarbage`/limit/emergency GC 可见，无 raw malloc/free）；新增 `pattern_memory.lua`。未做可选 pattern JIT | `PATTERN_REWRITE.md` |
 | Garbage Collector | 公共分配器限额 API、分配器加固、辅助内存计入 pacing、内存 profiler | **已完成 API/计量/加固扩展**：`collectgarbage`/C API 限额与 `allocated`/`meminfo`/`memprofile`、JIT/FFI mcode 与 9 类对象/9 类 aux 计量、紧急 GC 保护、边界加固；finalizer/vmevent 捕获 OOM 后恢复 GC 临时 flags；新增 `gc_matrix.lua` 覆盖弱表/finalizer/限额/紧急 GC/meminfo/options。不是新 GC 算法 | `GC_API.md`、`test/v3/gc_*.lua`、`doc/extensions.html` |
 | Repurpose Global+ Scope | 可选加载期绑定模块方法；干掉 `local abs = math.abs`；暴露拼写错误；顶层 `require` 提升 | **已完成可选功能（默认关闭）**：`--global-plus`/`--global-plus-strict`/`LUAJIT_GLOBAL_PLUS`/`luaJIT_setglobalplus`、加载期快照绑定、安全 require 提升/回滚、linter；默认关闭字节码兼容。表/函数 GC 常量用动态 `BC_KCDATA` tag，不再强制 `PROTO_FFI`；只有真实 cdata 常量设置 `PROTO_FFI`。测试子进程传播 `-joff`/`V3_JIT_MODE` | `GLOBAL_PLUS.md`、`test/v3/global_plus_*.lua` |
-| Self-hosted VM | VM/builtins 用 Lua 写；淘汰手写 `*.dasc`；避免解释器/编译器语义不一致；bootstrap | **纯 Lua 原型（base 增强）**：编译器、SSA IR/verifier、确定性带行号 metadata dump、版本化确定性二进制 IR codec v1（`ir_codec.lua`）、可执行 SSA 解释器、builtins 子集、stage0→3 自举、全模块（opcodes/ir/lib/vm/compiler）C0/C1/C2 固定点、stage3 guest C2 编译 lib/vm/测试并构造嵌套 VM2、PHI 剪枝/转发、VM PHI plan 缓存、frame 常量共享、v3 语法切片（`//`/位运算/复合赋值/命名 vararg/短 lambda）。**19 个测试文件（16 guest 差分 + 3 host-only）**，含 `TAILCALL` 尾调用帧复用、全局 `host_depth`/`max_reentry=256` 重入预算与 `19_stack_tco.lua`；host default == `-joff` + stage0..3 双模式一致。限制：纯 Lua 原型仍依赖宿主 LuaJIT driver/loadfile/io/os/lib primitives/VM0，无独立 IR loader/自举固定点；**另有 seed M0a 独立垂直切片**（`v3/core-seed-m0`：`v3/kernel/` 自有堆/GC/roots/字符串/表，构建期 `ssa2c.lua` 由宿主 LuaJIT+selfhost 编译 guest CFG 生成 C，独立 ELF 仅链接 libc、不链接宿主 LuaJIT，独立 H-S1–H-S8 144 checks PASS；但只是单函数单参数生成式子集，非官方字节码 VM/固定点，构建期仍依赖宿主 generator/oracle，x86-64 only、无 write barrier/weak/finalizer，未淘汰 `dasc`）；builtins/GC/coroutine/io/os/debug/ffi/load 不完整；错误仅语句级行号/部分定位、缺完整 traceback/变量名；嵌套 VM2 性能仍受 VM0 限制；v3 语法仅切片 | `selfhost/README.md`、`selfhost-ssa-report.md`、`SELFHOST_SEED_M0.md`、`SELFHOST_SEED_M0_PROOF.md` |
+| Self-hosted VM | VM/builtins 用 Lua 写；淘汰手写 `*.dasc`；避免解释器/编译器语义不一致；bootstrap | **纯 Lua 原型（base 增强）**：编译器、SSA IR/verifier、确定性带行号 metadata dump、版本化确定性二进制 IR codec v1（`ir_codec.lua`）、可执行 SSA 解释器、builtins 子集、stage0→3 自举、全模块（opcodes/ir/lib/vm/compiler）C0/C1/C2 固定点、stage3 guest C2 编译 lib/vm/测试并构造嵌套 VM2、PHI 剪枝/转发、VM PHI plan 缓存、frame 常量共享、v3 语法切片（`//`/位运算/复合赋值/命名 vararg/短 lambda）。**19 个测试文件（16 guest 差分 + 3 host-only）**，含 `TAILCALL` 尾调用帧复用、全局 `host_depth`/`max_reentry=256` 重入预算与 `19_stack_tco.lua`；host default == `-joff` + stage0..3 双模式一致。限制：纯 Lua 原型仍依赖宿主 LuaJIT driver/loadfile/io/os/lib primitives/VM0，无独立 IR loader/自举固定点；**另有 seed M0a/M0b 独立垂直切片**：M0a（`v3/core-seed-m0`，历史/归档）为 `v3/kernel/` 自有堆/GC/roots + 构建期 `ssa2c.lua` 生成 guest-specialized CFG C，独立 ELF 仅链接 libc，H-S1–H-S8 144 checks PASS；M0b（`v3/core-seed-m0b`，当前默认）为通用数据驱动 C VM 引擎 + 确定性 guest IR 数据，支持多函数/调用帧/PHI/0/1/2+ 返回/闭包/可变 upvalue/递归 cap 256/表字符串，9 custom guests 共用同一 normalized 引擎代码，H-T1–H-T8 366 checks PASS，ELF 仅 libc；但两者均非官方字节码 VM/固定点，构建期仍依赖宿主 generator/verifier/oracle，IR 子集窄、无外部 loader、x86-64 only、STW GC 无 write barrier/weak/finalizer，未淘汰 `dasc`；builtins/GC/coroutine/io/os/debug/ffi/load 不完整；错误仅语句级行号/部分定位、缺完整 traceback/变量名；嵌套 VM2 性能仍受 VM0 限制；v3 语法仅切片 | `selfhost/README.md`、`selfhost-ssa-report.md`、`SELFHOST_SEED_M0.md`、`SELFHOST_SEED_M0_PROOF.md`、`SELFHOST_SEED_M0B.md`、`SELFHOST_SEED_M0B_PROOF.md` |
 | JIT-Compiler Enhancements | 减少 deopt/NYI 回退、allocation sinking 等 | **已增强官方 trace JIT**：每 `GG_State` 的 `jit.util.stats/statsreset`/`LUAJIT_JITSTATS`；录制 `math.fmod`、`string.format("%s")`、`table.insert(t,pos,v)`、无局部 upvalue 的 `FNEW`、`UCLO`、`//`、数值/位运算复合、`..=`、`table.remove`（1/2 参）、非十进制 `tonumber(s,base)`；`v3/tests/jit_fallback_budget.lua` 断言热循环零意外 fallback 与 NaN/non-string 边界计数。仍有本地 upvalue FNEW/UCLO、`math.frexp`、pattern 函数、`table.sort`、coroutine、`print`、`BC_VARGT`、cdata/128 位复合等治理回退 | `JIT_FALLBACK.md`、`v3/tests/jit_*.lua`（9 个） |
 | Unified IR (XI-SSA) | 所有层级统一、可执行 IR | **M0+M1+M2 核心切片**：`src/lj_xi*` 实现 opt-in per-function bytecode→CFG-SSA/PHI/verifier + 无字节码 C 解释器（M0 数值/布尔标量；M1 一般 `TValue`/字符串 proto KGc 索引/局部表 `TNEW`/`TDUP`/原始表读写/入口与运行时 guard/安全 mid-run 回退/`lj_gc_barriert` 写屏障；M2 `LXIR_VERSION=3` 只读 upvalue 活值、严格 XI-to-XI 嵌套固定参数调用/安全 abort 一次原调用者、固定多返回 RET0/RET1/RETN、递归 cap 64）；独立 13410 + 8442 + 5262 checks 差分 harness、H1–H18 与 H19–H27 验证。**未完成**完整 XI-SSA 统一/序列化/JIT 统一/VM 替换/globals/varargs/closures/upvalue 写/多结果 CALL/CALLM/尾调用/RETM/输入表写/metamethod 执行/deopt；`v3/selfhost` IR 仍是独立 Lua 原型 | `XI_SSA_M0.md`、`XI_SSA_PROOF.md`、`XI_SSA_M1.md`、`XI_SSA_M1_PROOF.md`、`XI_SSA_M2.md`、`XI_SSA_M2_PROOF.md`、`selfhost-ssa-report.md` |
 | FFI Completion | 64 位位段、128 位类型等 | **部分完成**：64 位位段（GCC x86-64 布局、packed overhang 安全 abort、JIT I64/U64 录制）+ 128 位受限运算：转换/比较/十进制表示/加减乘/一元负、位运算 `&`/`|`/二元与一元 `~`、移位 `<<`/`>>`/`~>>`、整数 `/`/`%`/`//`（除零/移位范围/符号与 min/-1 语义）；仍不支持 `^` 幂、`bit.*` 对 128 位、128 位位段、按值 128 位 C ABI/callback、专门 128 位 JIT IR；#27/#28/#29/#57 未做 | `FFI_V3.md`、`test/v3/ffi_*.lua`、`test_ffi128_ops.lua` |
@@ -75,8 +75,9 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
 - 官方 LuaJIT 3.0 尚无公开完整实现/版本号；本仓库是跟随官方代码与 Mike Pall
   设计的实验集合，不声称官方 3.0 发布或完整重写。
 - 自托管 VM 原型性能显著慢于 C VM，是设计验证与 bootstrap 演示，不是生产替换；
-  seed M0a 已提供不链接宿主 LuaJIT 的独立 ELF 与自有 kernel/GC/roots 垂直切片，
-  但尚非完整 guest 字节码 VM/自举固定点且未淘汰 `dasc`；仍缺完整 official-bytecode
+  seed M0a/M0b 已提供不链接宿主 LuaJIT 的独立 ELF 与自有 kernel/GC/roots 垂直切片，
+  M0b 进一步实现通用数据驱动 IR VM、调用帧/多返回/闭包/upvalue，但仍非完整 guest
+  官方字节码 VM/自举固定点且未淘汰 `dasc`；仍缺完整 official-bytecode loader、外部 IR
   loader、builtins/GC/coroutine/io/os/debug/ffi/load；guest TCO/host-reentry 预算已实现，
   仍缺完整 traceback/变量名、完整 v3 语法/错误元数据。
 - 完整 XI-SSA 统一 C 解释器+JIT、跨架构运行期支持（M0/M1/M2 仍为标量/真值/局部表/只读 upvalue/固定调用/多返回子集；仅报告 x86-32 + x64 运行，

@@ -4,7 +4,7 @@ This document describes the tooling scripts in `v3/scripts/`: gate
 (`gate.sh`), CI entrypoint (`ci.sh`), sanitizer runner (`asan.sh`),
 cross-architecture validation (`crossbuild.sh`), build-variant matrix
 (`matrix.sh`), documentation checker (`doc_check.sh`), standalone seed builders
-(`seed_build.sh`/`seed_check.sh` + independent `seed/verify/verify_seed.sh`),
+(`seed_build.sh`/`seed_check.sh` + independent `seed/verify_m0b/verify_m0b.sh`; historical `seed/verify/verify_seed.sh`),
 and the GitHub Actions template (`.github/workflows/v3.yml`).
 
 All scripts are portable shell entrypoints that use the repository plus an
@@ -12,8 +12,8 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current code base for this document is `v3-integ` at `06c3c99` (XI-SSA M2
-and selfhost standalone seed M0a merged; docs/cleanup afterward). Counts below
+Current code base for this document is `v3-integ` at `ab73b35` (XI-SSA M2
+and selfhost standalone seed M0a/M0b merged; docs/cleanup afterward). Counts below
 were measured directly from that tree; runtime pass results are marked as
 reported by implementation/independent verification runs or the lead remote
 validation.
@@ -38,11 +38,14 @@ leave the template in place and silently produce `ROLLING`.
   every isolated copy from (in order): numeric `SOURCE_DATE_EPOCH`, `git show
   -s --format=%ct` in the original checkout, or an already-numeric `.relver`
   (e.g. from `git archive`). If none is available they fail clearly.
-- Seed M0a verification scripts are separate from `gate.sh`/`asan.sh`:
-  `v3/scripts/seed_check.sh` (implementation checks incl. optional ASan/UBSan)
-  and `v3/seed/verify/verify_seed.sh` (independent 144-check H-S1–H-S8 run).
-  They require a built host `src/luajit` only as build-time generator/oracle;
-  the standalone ELF links libc only and is checked with `ldd`/`readelf`/`nm`.
+- Seed verification scripts are separate from `gate.sh`/`asan.sh`:
+  `v3/scripts/seed_check.sh` (current M0b implementation checks incl. optional
+  ASan/UBSan), `v3/seed/verify_m0b/verify_m0b.sh` (independent 366-check
+  H-T1–H-T8 M0b run), and historical `v3/seed/verify/verify_seed.sh`
+  (144-check H-S1–H-S8 M0a run, base `e6e9477` snapshot only).
+  They require a built host `src/luajit` only as build-time generator/verifier/
+  oracle; the standalone ELF links libc only and is checked with `ldd`/
+  `readelf`/`nm`.
 - Build logs are checked for the `ROLLING`/`$Format`/genversion warnings, and
   built binaries are checked for `2.1.<commit-epoch>` (not `ROLLING`).
 - `src/host/genversion.lua` now rejects a literal unexpanded `.relver`
@@ -292,7 +295,7 @@ notes are allowed). It also requires `v3/README.md` and
 It prints `PASS`/`FAIL` per category with `file:line:content` for matches and
 exits nonzero on any failure. It is wired into `gate.sh` with
 `V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). It requires the
-XI M0/M1/M2 and seed M0/M0-proof docs and reports 0 failures on the current tree;
+XI M0/M1/M2 and seed M0/M0B + proof docs and reports 0 failures on the current tree;
 the checker is not weakened to hide stale claims.
 
 ## 8. GitHub Actions workflow
@@ -323,10 +326,11 @@ so offline use requires a prebuilt image containing the same packages.
 - Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
   can only validate static preprocessing/DynASM/buildvm generation without the
   corresponding toolchains. PPC64 is unsupported by this source (PPC32 only).
-- Seed M0a is a narrow vertical slice, not an official-bytecode guest VM or
-  bootstrap fixed point; its build-time generator/oracle still requires host
-  LuaJIT, and `v3/seed/verify/verify_seed.sh` expects a clean snapshot with no
-  prebuilt `v3/seed/generated_seed.c`/`v3/seed/lj3_seed` artifacts.
+- Seed M0a/M0b are vertical slices, not official-bytecode guest VMs or
+  bootstrap fixed points; build-time generator/verifier/oracle still requires
+  host LuaJIT. Current default is M0b (`generated_guest.c`/`generated_guest_meta.c`);
+  M0a is archived under `v3/seed/m0a_legacy/`. Verifier scripts expect a clean
+  snapshot with no prebuilt `v3/seed/generated_*.c`/`v3/seed/lj3_seed` artifacts.
 - The native x64 build matrix covers GC64 variants (`default`/`noffi`/`gc64`)
   only; `LUAJIT_DISABLE_GC64` uses the legacy x86 VM backend (`vm_x86.dasc`)
   and is outside this tooling pass (bit-operator metamethod dispatch there is

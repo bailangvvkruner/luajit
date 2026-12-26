@@ -39,6 +39,8 @@ v3/docs/XI_SSA_M2.md
 v3/docs/XI_SSA_M2_PROOF.md
 v3/docs/SELFHOST_SEED_M0.md
 v3/docs/SELFHOST_SEED_M0_PROOF.md
+v3/docs/SELFHOST_SEED_M0B.md
+v3/docs/SELFHOST_SEED_M0B_PROOF.md
 v3/docs/PATTERN_REWRITE.md
 v3/docs/FFI_V3.md
 v3/docs/GLOBAL_PLUS.md

@@ -20,14 +20,17 @@ Files:
 - `asan.sh` — independent `BUILDMODE=static` ASan+UBSan build and expanded key
   tests (pattern/gc/ffi/global+/instr/serializer/ctfe/syntax/v3 jit tests),
   plus selfhost.
-- `doc_check.sh` — checks required V3 docs (including XI M0/M1/M2 and seed M0/M0-proof) and known stale documentation
+- `doc_check.sh` — checks required V3 docs (including XI M0/M1/M2 and seed M0/M0B/proofs) and known stale documentation
   claims; wired into `gate.sh` via `V3_CHECK_DOCS=1` and passing (0 failures).
-- `seed_build.sh` / `seed_check.sh` — standalone selfhost seed M0a build
-  (build-time host LuaJIT `ssa2c.lua` generator + system C compiler; standalone
-  binary links libc only) and implementation/GC/ASan checks.
-- `../seed/verify/verify_seed.sh` — independent H-S1–H-S8 seed verifier
-  (144 checks: reproducible/standalone ELF, linkage/symbol audit, differential
-  oracle, custom guests, GC stress, ASan/UBSan, negative cases).
+- `seed_build.sh` / `seed_check.sh` — standalone selfhost seed M0b build
+  (generic VM engine + build-time host LuaJIT `ssa2c.lua` data generator +
+  system C compiler; standalone binary links libc only) and implementation/
+  GC/ASan checks.
+- `../seed/verify_m0b/verify_m0b.sh` — independent H-T1–H-T8 M0b verifier
+  (366 checks: reproducible/standalone ELF, linkage/symbol audit, genericity
+  with 9 custom guests, differential oracle, call frames/multi-return/GC
+  stress, ASan/UBSan, negatives). Historical M0a verifier `../seed/verify/
+  verify_seed.sh` (144 checks) targets the base `e6e9477` archived snapshot only.
 - `../docs/CI_GATE.md` — detailed gate/CI behavior, matrix and limitations.
 - `../../.github/workflows/v3.yml` — GitHub Actions template.
 
@@ -37,8 +40,8 @@ Prerequisites: `bash`, GNU `make`, a C compiler (`gcc` or `clang`), and
 coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 (see below).
 
-Current code tree for this README is `v3-integ` at `06c3c99` (XI-SSA M2 +
-selfhost standalone seed M0a merged; docs/cleanup commits afterward): `test/v3/` has 52 scripts (50 correctness/wrapper scripts + 2
+Current code tree for this README is `v3-integ` at `ab73b35` (XI-SSA M2 +
+selfhost standalone seed M0b merged; docs/cleanup commits afterward): `test/v3/` has 52 scripts (50 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_diff`/
 `xi_ssa_m1_diff`/`xi_ssa_m2_diff`), `v3/tests/jit_*.lua` has 9 JIT tests, and
 `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
@@ -94,8 +97,9 @@ V3_CROSS_TARGETS=arm64 ./v3/scripts/crossbuild.sh
 ./v3/scripts/crossbuild.sh    # all targets; missing toolchains SKIP static checks
 
 # Documentation consistency check
-SEED_CHECK_ASAN=1 ./v3/scripts/seed_check.sh  # standalone seed M0a checks
-./v3/seed/verify/verify_seed.sh               # independent H-S1..H-S8 verifier
+SEED_CHECK_ASAN=1 ./v3/scripts/seed_check.sh  # standalone seed M0b checks
+./v3/seed/verify_m0b/verify_m0b.sh            # independent H-T1..H-T8 verifier
+# historical M0a (base e6e9477 snapshot only): ./v3/seed/verify/verify_seed.sh
 ./v3/scripts/doc_check.sh
 ```
 
@@ -305,7 +309,7 @@ captures recover-mode UBSan stderr would contaminate), instrumentation
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
 host-only tests). On the current tree this resolves to 53 files x 2 modes
-(106 PASS on M2/seed-merged ASan run; seed M0a has separate H-S1–H-S8 checks);
+(106 PASS on M2/seed-merged ASan run; seed M0b has separate H-T1–H-T8 checks);
 `ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`,
 `dump_compat.lua`, and `xi_ssa_m0/m1/m2/diff/m1_diff/m2_diff.lua` are covered
 by the normal/ASan selector. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
@@ -319,7 +323,7 @@ stale claims (obsolete base commit references, unpushed/no-push wording, old
 selfhost sizes/counts, unmerged wording, obsolete error-location prefix claims,
 nonexistent audit-report references, old prototype/JIT-fallback flag claims).
 It is wired into the `gate` with `V3_CHECK_DOCS=1`; failures list exact
-`file:line:content`. It requires XI M0/M1/M2 and seed M0/M0-proof docs and passes
+`file:line:content`. It requires XI M0/M1/M2 and seed M0/M0B/proof docs and passes
 with 0 failures on the current tree (checks are not weakened).
 
 ## GitHub Actions
