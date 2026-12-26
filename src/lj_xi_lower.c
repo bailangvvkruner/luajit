@@ -33,13 +33,6 @@ static void xierr(char *err, size_t errsz, const char *msg)
   }
 }
 
-static void xierr_fmt(char *err, size_t errsz, const char *pfx, uint32_t v)
-{
-  if (err && errsz) {
-    int n = snprintf(err, errsz, "%s%u", pfx, (unsigned)v);
-    if (n < 0) err[0] = '\0';
-  }
-}
 
 static size_t xi_align_pos(size_t pos)
 {
@@ -374,8 +367,9 @@ static int xi_validate_data(LowerCtx *c, uint32_t pc, BCIns ins)
   }
   switch (op) {
   case BC_MOV: case BC_NOT: case BC_UNM:
-  case BC_KSHORT:
     return xi_check_slot(c, a) && xi_check_slot(c, d);
+  case BC_KSHORT:
+    return xi_check_slot(c, a);
   case BC_KNUM:
     return xi_check_slot(c, a) &&
 	   xi_knum(c->pt, d, &num, c->err, c->errsz);
@@ -496,7 +490,6 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
   BCOp op = bc_op(ins);
   uint32_t a = bc_a(ins), bf = bc_b(ins), cf = bc_c(ins), df = bc_d(ins);
   uint32_t def = XI_NODEF, left = XI_NODEF, right = XI_NODEF;
-  uint32_t cidx;
   XIOp xop;
   lua_Number num;
   if (op == BC_LOOP) return 1;
@@ -534,7 +527,6 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
     if (!xi_knum(c->pt, cf, &num, c->err, c->errsz)) {
       c->failed = 1; return 0;
     }
-    cidx = XI_NODEF;
     {
       uint32_t cdef = xi_emit_const(c, b, XI_C_NUM, num, pc);
       if (cdef == XI_NODEF) return 0;
@@ -1256,6 +1248,8 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
       goto done;
     }
   }
+  c.blocks = fblocks;
+  c.nblocks = nfinal;
   /* Build predecessor arrays. */
   predcnt = lj_mem_newvec(L, nfinal, uint32_t);
   cursor = lj_mem_newvec(L, nfinal, uint32_t);
@@ -1509,12 +1503,6 @@ static int xi_vfail(VerifyCtx *v, const char *msg)
   return 0;
 }
 
-static int xi_vfail_fmt(VerifyCtx *v, const char *pfx, uint32_t n)
-{
-  xierr_fmt(v->err, v->errsz, pfx, n);
-  return 0;
-}
-
 #define XI_BITS_NUM	1u
 #define XI_BITS_BOOL	2u
 #define XI_BITS_NIL	4u
@@ -1680,7 +1668,7 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
   uint8_t *dop = NULL;
   uint32_t *da = NULL, *db = NULL, *dimm = NULL;
   uint32_t *idom = NULL;
-  uint32_t *param_seen = NULL;
+  uint8_t *param_seen = NULL;
   uint64_t *dom = NULL;
   uint8_t *dtype = NULL;
   uint32_t *dephead = NULL, *depuser = NULL, *depnext = NULL;
@@ -2074,4 +2062,141 @@ done:
   if (workq) lj_mem_freevec(G(L), workq, ndefs*4+8, uint32_t);
   if (inwork) lj_mem_freevec(G(L), inwork, ndefs ? ndefs : 1, uint8_t);
   return ok;
+}
+
+/* -- Verifier negative selftest ------------------------------------------ */
+
+typedef union XIBuf {
+  uint64_t align;
+  unsigned char b[2048];
+} XIBuf;
+
+/* Build a small known-good diamond CFG:
+** B0: param d0; const 0 d1; lt d2=d0<d1; brt d2 -> B1/B2
+** B1: const 1 d3; br -> B3
+** B2: const 2 d4; br -> B3
+** B3: phi d5(d3,d4); ret1 d5
+*/
+static size_t xi_selftest_base(unsigned char *buf)
+{
+  LXIR *xi = (LXIR *)buf;
+  size_t pos;
+  uint32_t off_blocks, off_insns, off_phis, off_phiargs, off_preds, off_consts;
+  XIBlock *bl;
+  XIInsn *in;
+  XIPhi *ph;
+  uint32_t *pa, *pr;
+  XIConst *co;
+  memset(buf, 0, 2048);
+  pos = sizeof(LXIR);
+  pos = xi_align_pos(pos);
+  off_blocks = (uint32_t)pos; pos += 4*sizeof(XIBlock);
+  pos = xi_align_pos(pos);
+  off_insns = (uint32_t)pos; pos += 9*sizeof(XIInsn);
+  pos = xi_align_pos(pos);
+  off_phis = (uint32_t)pos; pos += 1*sizeof(XIPhi);
+  pos = xi_align_pos(pos);
+  off_phiargs = (uint32_t)pos; pos += 2*sizeof(uint32_t);
+  pos = xi_align_pos(pos);
+  off_preds = (uint32_t)pos; pos += 4*sizeof(uint32_t);
+  pos = xi_align_pos(pos);
+  off_consts = (uint32_t)pos; pos += 3*sizeof(XIConst);
+  xi->magic = LXIR_MAGIC; xi->version = LXIR_VERSION; xi->flags = 0;
+  xi->size = (uint32_t)pos;
+  xi->numparams = 1; xi->framesize = 2; xi->proto_sizebc = 8;
+  xi->entry = 0; xi->nblocks = 4; xi->ninsns = 9; xi->nphis = 1;
+  xi->nphiargs = 2; xi->npreds = 4; xi->nconsts = 3; xi->ndefs = 6;
+  xi->off_blocks = off_blocks; xi->off_insns = off_insns;
+  xi->off_phis = off_phis; xi->off_phiargs = off_phiargs;
+  xi->off_preds = off_preds; xi->off_consts = off_consts;
+  bl = (XIBlock *)(buf + off_blocks);
+  in = (XIInsn *)(buf + off_insns);
+  ph = (XIPhi *)(buf + off_phis);
+  pa = (uint32_t *)(buf + off_phiargs);
+  pr = (uint32_t *)(buf + off_preds);
+  co = (XIConst *)(buf + off_consts);
+  bl[0].first_insn = 0; bl[0].ninsns = 4; bl[0].first_phi = 0; bl[0].nphis = 0;
+  bl[0].first_pred = 0; bl[0].npreds = 0; bl[0].nsucc = 2;
+  bl[0].succ[0] = 1; bl[0].succ[1] = 2; bl[0].succ_pred[0] = 0; bl[0].succ_pred[1] = 0;
+  bl[1].first_insn = 4; bl[1].ninsns = 2; bl[1].first_phi = 0; bl[1].nphis = 0;
+  bl[1].first_pred = 0; bl[1].npreds = 1; bl[1].nsucc = 1;
+  bl[1].succ[0] = 3; bl[1].succ_pred[0] = 0;
+  bl[2].first_insn = 6; bl[2].ninsns = 2; bl[2].first_phi = 0; bl[2].nphis = 0;
+  bl[2].first_pred = 1; bl[2].npreds = 1; bl[2].nsucc = 1;
+  bl[2].succ[0] = 3; bl[2].succ_pred[0] = 1;
+  bl[3].first_insn = 8; bl[3].ninsns = 1; bl[3].first_phi = 0; bl[3].nphis = 1;
+  bl[3].first_pred = 2; bl[3].npreds = 2; bl[3].nsucc = 0;
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, 0, XI_NODEF, 0, 1, 1 };
+  in[1] = (XIInsn){ XI_OP_CONST, 1, XI_NODEF, XI_NODEF, 0, 1, 1 };
+  in[2] = (XIInsn){ XI_OP_LT, 2, 0, 1, 0, 1, 1 };
+  in[3] = (XIInsn){ XI_OP_BRTRUE, XI_NODEF, 2, XI_NODEF, 0, 1, 1 };
+  in[4] = (XIInsn){ XI_OP_CONST, 3, XI_NODEF, XI_NODEF, 1, 2, 2 };
+  in[5] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 2, 2 };
+  in[6] = (XIInsn){ XI_OP_CONST, 4, XI_NODEF, XI_NODEF, 2, 3, 3 };
+  in[7] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 3, 3 };
+  in[8] = (XIInsn){ XI_OP_RET1, XI_NODEF, 5, XI_NODEF, 0, 4, 4 };
+  ph[0].def = 5; ph[0].arg_first = 0; ph[0].nargs = 2; ph[0].slot = 1;
+  pa[0] = 3; pa[1] = 4;
+  pr[0] = 0; pr[1] = 0; pr[2] = 1; pr[3] = 2;
+  co[0].tag = XI_C_NUM; co[0].num = 0;
+  co[1].tag = XI_C_NUM; co[1].num = 1;
+  co[2].tag = XI_C_NUM; co[2].num = 2;
+  return pos;
+}
+
+int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz)
+{
+  XIBuf base, mut;
+  LXIR *xi;
+  char verr[128];
+  int k;
+  if (err && errsz) err[0] = '\0';
+  xi_selftest_base(base.b);
+  if (!lj_xi_verify(L, (const LXIR *)base.b, verr, sizeof(verr))) {
+    if (err && errsz)
+      snprintf(err, errsz, "known-good template rejected: %s", verr);
+    return 0;
+  }
+#define XI_NEG(casename, code) do { \
+    memcpy(mut.b, base.b, sizeof(base.b)); \
+    xi = (LXIR *)mut.b; \
+    code; \
+    if (lj_xi_verify(L, xi, verr, sizeof(verr))) { \
+      if (err && errsz) \
+	snprintf(err, errsz, "negative case accepted: %s", casename); \
+      return 0; \
+    } \
+  } while (0)
+  for (k = 0; k < 4; k++) {
+    const char *names[4] = {
+      "malformed magic", "malformed layout", "limit nblocks", "limit ninsns"
+    };
+    XI_NEG(names[k], switch (k) {
+      case 0: xi->magic = 0; break;
+      case 1: xi->size += 8; break;
+      case 2: xi->nblocks = LXIR_MAX_BLOCKS + 1; break;
+      default: xi->ninsns = LXIR_MAX_INSNS + 1; break;
+    });
+  }
+  XI_NEG("CFG successor out of range", ((XIBlock *)(mut.b + xi->off_blocks))[0].succ[0] = 9);
+  XI_NEG("CFG edge/pred mismatch", ((uint32_t *)(mut.b + xi->off_preds))[2] = 0);
+  XI_NEG("unreachable block / CFG", {
+    XIBlock *b = (XIBlock *)(mut.b + xi->off_blocks);
+    b[0].nsucc = 1;
+  });
+  XI_NEG("no terminator at block end", ((XIBlock *)(mut.b + xi->off_blocks))[1].ninsns = 1);
+  XI_NEG("unknown opcode", ((XIInsn *)(mut.b + xi->off_insns))[0].op = XI_OP__MAX);
+  XI_NEG("undominated operand use", ((XIInsn *)(mut.b + xi->off_insns))[8].a = 3);
+  XI_NEG("duplicate SSA def", ((XIInsn *)(mut.b + xi->off_insns))[6].def = 3);
+  XI_NEG("PHI arity mismatch", ((XIPhi *)(mut.b + xi->off_phis))[0].nargs = 1);
+  XI_NEG("PHI arg target out of range", ((uint32_t *)(mut.b + xi->off_phiargs))[0] = 99);
+  XI_NEG("PHI arg does not dominate predecessor", ((uint32_t *)(mut.b + xi->off_phiargs))[0] = 4);
+  XI_NEG("bad arithmetic operand type", {
+    XIInsn *ins = (XIInsn *)(mut.b + xi->off_insns);
+    ins[4].op = XI_OP_ADD; ins[4].a = 2; ins[4].b = 1; ins[4].imm = 0;
+  });
+  XI_NEG("bad CONST tag", ((XIConst *)(mut.b + xi->off_consts))[0].tag = 9);
+  XI_NEG("bad block instruction range", ((XIBlock *)(mut.b + xi->off_blocks))[1].first_insn = 99);
+#undef XI_NEG
+  return 1;
 }

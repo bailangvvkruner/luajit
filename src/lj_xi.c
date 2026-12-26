@@ -165,8 +165,9 @@ static int xi_exec(lua_State *L, const LXIR *xi, int nargs)
 	switch (op) {
 	case XI_OP_LT: r = (x < y); break;
 	case XI_OP_LE: r = (x <= y); break;
-	case XI_OP_GT: r = (x > y); break;
-	default: r = (x >= y); break;
+	/* LuaJIT's paired-JMP branch semantics: GE/GT branch on unordered. */
+	case XI_OP_GT: r = !(x <= y); break;
+	default: r = !(x < y); break;
 	}
 	setboolV(&vals[def], r);
 	break;
@@ -233,10 +234,8 @@ static int xi_call(lua_State *L)
   const LXIR *xi = proto_xi(pt);
   int nargs = (int)(L->top - L->base);
   uint32_t i;
-  if (!xi) {
-    xi_stats.fallbacks++;
+  if (!xi)
     return xi_fallback(L, nargs);
-  }
   for (i = 0; i < xi->numparams; i++) {
     if ((int)i >= nargs || !tvisnumber(&L->base[i]))
       return xi_fallback(L, nargs);
@@ -354,7 +353,7 @@ void lj_xi_reg(lua_State *L)
     lua_pushvalue(L, -1);
     lua_setfield(L, -3, "xi");
     luaL_findtable(L, LUA_REGISTRYINDEX, "_LOADED", 4);
-    lua_pushvalue(L, -3);  /* module */
+    lua_pushvalue(L, -2);  /* module */
     lua_setfield(L, -2, LUA_JITLIBNAME ".xi");
     L->top--;  /* pop _LOADED */
   }
