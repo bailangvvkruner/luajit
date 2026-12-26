@@ -136,18 +136,57 @@ static void cconv_store_u128(uint8_t *p, uint64_t lo, uint64_t hi)
 #endif
 }
 
-/* Convert double to 128 bit integer (truncate toward zero, wrap modulo 2^128). */
+/* Shift a 64 bit significand left and keep the low 128 bits. */
+static void cconv_shl128(uint64_t sig, int shift, uint64_t *lop, uint64_t *hip)
+{
+  uint64_t lo, hi;
+  if (shift >= 128) {
+    lo = hi = 0;
+  } else if (shift >= 64) {
+    lo = 0;
+    hi = sig << (shift - 64);
+  } else if (shift > 0) {
+    lo = sig << shift;
+    hi = sig >> (64 - shift);
+  } else {
+    lo = sig;
+    hi = 0;
+  }
+  *lop = lo; *hip = hi;
+}
+
+/* Convert double to 128 bit integer (truncate toward zero, wrap modulo 2^128).
+** Decode the IEEE-754 bits directly and keep only the low 128 bits, instead
+** of using a double 2^128 bound (which loses the low bits for large values).
+** NaN and +-Inf map deterministically to zero (same as the old path and
+** like the architecture-dependent lj_num2u64 behavior, but without UB).
+*/
 static void cconv_num_to_u128(double n, uint64_t *lop, uint64_t *hip)
 {
-  const double ud = 18446744073709551616.0;  /* 2^64 */
-  const double u128 = ud * ud;  /* 2^128 */
-  uint64_t lo = 0, hi = 0;
-  int neg = n < 0;
-  if (neg) n = -n;
-  if (n < u128) {
-    double hd = n / ud;
-    hi = lj_num2u64(hd);
-    lo = lj_num2u64(n - (double)hi * ud);
+  uint64_t bits, sig, lo = 0, hi = 0;
+  int exp, e, shift, neg;
+  memcpy(&bits, &n, sizeof(bits));
+  neg = (int)(bits >> 63);
+  exp = (int)((bits >> 52) & 0x7ffu);
+  if (exp == 0x7ff) {  /* NaN or +-Inf. */
+    *lop = *hip = 0;
+    return;
+  }
+  if (exp == 0) {  /* Zero or subnormal: magnitude is below one. */
+    *lop = *hip = 0;
+    return;
+  }
+  e = exp - 1023;  /* Unbiased binary exponent. */
+  if (e < 0) {  /* |n| < 1: truncation toward zero is zero. */
+    *lop = *hip = 0;
+    return;
+  }
+  sig = (((uint64_t)1) << 52) | (bits & ((((uint64_t)1) << 52) - 1u));
+  if (e < 52) {  /* Normal fractional double: drop the fractional bits. */
+    lo = sig >> (52 - e);
+  } else {
+    shift = e - 52;
+    cconv_shl128(sig, shift, &lo, &hi);
   }
   if (neg) {
     uint64_t oldlo = lo;
@@ -485,7 +524,7 @@ int lj_cconv_tv_ct(CTState *cts, CType *s, CTypeID sid,
     sz = s->size;
     lj_assertCTS(sz != CTSIZE_INVALID, "value copy with invalid size");
     /* Attributes are stripped, qualifiers are kept (but mostly ignored). */
-    cd = lj_cdata_new(cts, ctype_typeid(cts, s), sz);
+    cd = lj_cdata_newx(cts, ctype_typeid(cts, s), sz, s->info);
     setcdataV(cts->L, o, cd);
     memcpy(cdataptr(cd), sp, sz);
     return 1;  /* Need GC step. */

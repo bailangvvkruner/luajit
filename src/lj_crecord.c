@@ -775,10 +775,19 @@ static void crec_index_bf(jit_State *J, RecordFFData *rd, TRef ptr, CTInfo info)
 {
   CTSize csz = ctype_bitcsz(info), pos = ctype_bitpos(info);
   CTSize bsz = ctype_bitbsz(info);
-  IRType t = IRT_I8 + 2*lj_fls(csz) + ((info & CTF_UNSIGNED)?1:0);
+  IRType t;
   TRef tr;
-  if ((info & CTBF_OVER))
-    lj_trace_err(J, LJ_TRERR_BADTYPE);  /* NYI: packed bitfield container. */
+  /* Reject packed containers that cross their storage unit or overhang
+  ** the struct end, and malformed bitfield metadata. Always abort the trace
+  ** before emitting any load/store so the interpreter handles it (and
+  ** raises its consistent NYI error for packed-crossing fields).
+  */
+  if ((info & CTBF_OVER) ||
+      (csz != 1 && csz != 2 && csz != 4 && csz != 8) ||
+      pos >= 8*csz || bsz == 0 || bsz > 8*csz || pos + bsz > 8*csz ||
+      (csz == 4 && bsz == 32))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  t = IRT_I8 + 2*lj_fls(csz) + ((info & CTF_UNSIGNED)?1:0);
   tr = emitir(IRT(IR_XLOAD, t), ptr, 0);
   if (csz == 8) {  /* 64 bit bitfield container. */
     lj_needsplit(J);

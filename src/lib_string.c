@@ -809,10 +809,15 @@ static void pat_free_buf(PatProgBuf *b)
 #define PAT_MEMO_TRIGGER	4096
 #define PAT_BT_TRIGGER	256
 #define PAT_WORK_LIMIT		(uint64_t)16777216
+#define PAT_FAST_WORK_LIMIT	((uint64_t)64<<20)
+#define PAT_CUMULATIVE_WORK_LIMIT ((uint64_t)32<<20)
 #define PAT_MEMO_WORK_LIMIT	(uint64_t)134217728
 #define PAT_MEMO_MAXBITS	((size_t)1<<27)
 #define PAT_AUX_MAX		((size_t)8<<20)
 #define PAT_BACKREF_WORK_LIMIT ((uint64_t)8000000)
+#define PAT_ABORT ((const char *)1)
+#define PAT_WORK_FLAG ((uint64_t)1 << 63)
+#define PAT_BT_INC ((uint64_t)1 << 32)
 
 enum {
   PF_READY = 0,
@@ -838,6 +843,9 @@ typedef struct PatOp {
   PatProgBuf *pbuf;
   PatFrame *frames;
   uint64_t work;
+  uint64_t brwork;  /* Actual backref bytes compared. */
+  uint64_t carried;  /* Work carried over per-candidate resets (gmatch). */
+  uint64_t cumwork;  /* Cumulative work across gsub attempts. */
   uint32_t frames_cap;
   uint8_t memo_active;
   uint8_t memo_disabled;
@@ -915,6 +923,9 @@ static LJ_AINLINE void pat_init_op(PatOp *op, lua_State *L, PatProg *prog,
   op->frames = NULL;
   op->frames_cap = 0;
   op->work = 0;
+  op->brwork = 0;
+  op->carried = 0;
+  op->cumwork = 0;
   op->memo_active = 0;
   op->memo_disabled = 0;
   op->backtrack_seen = 0;
@@ -933,19 +944,64 @@ static LJ_AINLINE void pat_init_op(PatOp *op, lua_State *L, PatProg *prog,
   op->ms.nundo = 0;
 }
 
+/* Total per-attempt work (unpack the fast matcher scan/backtrack counter)
+** plus actual backref comparison bytes. */
+static LJ_AINLINE uint64_t pat_raw_work(const PatOp *op)
+{
+  uint64_t w = op->work;
+  if (w & PAT_WORK_FLAG)
+    w = (uint64_t)(uint32_t)w + (uint64_t)((w >> 32) & 0x7fffffffu);
+  return w;
+}
+
+static LJ_AINLINE uint64_t pat_work_cost(const PatOp *op)
+{
+  return pat_raw_work(op) + op->brwork + op->carried;
+}
+
+static void pat_charge_gsub(PatOp *op)
+{
+  uint64_t add = pat_work_cost(op);
+  if (add > PAT_CUMULATIVE_WORK_LIMIT ||
+      op->cumwork > PAT_CUMULATIVE_WORK_LIMIT - add)
+    pat_raise(op, LJ_ERR_STRPATX);
+  op->cumwork += add;
+}
+
+static void pat_charge_gmatch(PatOp *op, TValue *tvpos)
+{
+  uint64_t cum = (uint64_t)tvpos->u32.hi;
+  uint64_t add = pat_work_cost(op);
+  if (add > PAT_CUMULATIVE_WORK_LIMIT ||
+      cum > PAT_CUMULATIVE_WORK_LIMIT - add) {
+    tvpos->u32.hi = 0xffffffffu;  /* Keep budget exhausted across pcall. */
+    pat_raise(op, LJ_ERR_STRPATX);
+  }
+  tvpos->u32.hi = (uint32_t)(cum + add);
+}
+
 static void pat_ensure_frames(PatOp *op)
 {
   uint32_t cap;
+  size_t nf, bytes;
   PatFrame *fp;
   lua_State *L = op->ms.L;
   if (!op->frames) {
     op->frames = op->frames_inline;
     op->frames_cap = PAT_FRAMES_INLINE;
   }
-  if (op->prog->ntokens + 1 <= op->frames_cap) return;
+  if (op->prog->ntokens < 0xffffffffu &&
+      (size_t)op->prog->ntokens + 1 <= op->frames_cap) return;
   pat_release_frames_heap(op);
-  cap = op->prog->ntokens + 1;
-  fp = (PatFrame *)malloc((size_t)cap * sizeof(PatFrame));
+  nf = (size_t)op->prog->ntokens + 1;
+  if (op->prog->ntokens >= 0xffffffffu || nf > (size_t)0xffffffffu ||
+      nf > (size_t)-1 / sizeof(PatFrame)) {
+    pat_release_all(op, 1);
+    lj_err_mem(L);
+  }
+  bytes = nf * sizeof(PatFrame);
+  cap = (uint32_t)nf;
+  fp = (PatFrame *)malloc(bytes);
   if (!fp) {
     pat_release_all(op, 1);
     lj_err_mem(L);
@@ -1028,6 +1084,9 @@ static int pat_enable_memo(PatOp *op)
     op->memo_disabled = 1;
     return 0;
   }
+  if ((size_t)n > (size_t)-1 / sizeof(uint32_t *) ||
+      (size_t)n > (size_t)-1 / sizeof(int32_t *))
+    goto fail;
   op->memobits = NULL;
   op->memobits_bytes = 0;
   op->memo_stride = 0;
@@ -1253,7 +1312,8 @@ execute_state:
 	if (!op->memo_disabled && prog->memo_ok &&
 	    op->work > PAT_MEMO_TRIGGER)
 	  return 2;  /* restart with memoization */
-	if (op->work > PAT_WORK_LIMIT)
+	if (op->work > (prog->has_backref ? PAT_FAST_WORK_LIMIT :
+			PAT_WORK_LIMIT))
 	  pat_raise(op, LJ_ERR_STRPATX);
       }
     }
@@ -1432,9 +1492,11 @@ execute_state:
       if ((size_t)(ms->src_end - s) < len || len > (size_t)(ms->src_end - s))
 	goto state_failed;
       if (len > 0) {
+	op->brwork += len;
+	if (op->brwork > PAT_BACKREF_WORK_LIMIT)
+	  pat_raise(op, LJ_ERR_STRPATX);
 	if (memcmp(ms->capture[l].init, s, len) != 0)
 	  goto state_failed;
-	op->work += len;
       }
       f->kind = PF_WAIT;
       sp++;
@@ -1561,23 +1623,27 @@ state_failed:
   }
 }
 
-#define PAT_ABORT ((const char *)1)
-#define PAT_WORK_FLAG ((uint64_t)1 << 63)
-#define PAT_BT_INC ((uint64_t)1 << 32)
-
 static const char *pat_fast_backtrack(PatOp *op)
 {
   PatProg *prog = op->prog;
   uint64_t work;
   uint32_t scan, bt;
+  if (prog->has_backref) {
+    /* Charge ordinary scan/backtracking work separately from the actual
+    ** backref byte comparisons (op->brwork). This avoids false "too complex"
+    ** errors for legal patterns that never reach %1 on long scans, while
+    ** still bounding exponential backtracking before a backref.
+    */
+    op->work++;
+    if (op->work > PAT_FAST_WORK_LIMIT)
+      pat_raise(op, LJ_ERR_STRPATX);
+    return NULL;
+  }
   op->work = (op->work + 1 + PAT_BT_INC) | PAT_WORK_FLAG;
   work = op->work;
   scan = (uint32_t)work;
   bt = (uint32_t)((work >> 32) & 0x7fffffffu);
-  if (prog->has_backref) {
-    if ((uint64_t)scan + (uint64_t)bt > PAT_BACKREF_WORK_LIMIT)
-      pat_raise(op, LJ_ERR_STRPATX);
-  } else if (prog->memo_ok) {
+  if (prog->memo_ok) {
     if (!op->memo_disabled &&
 	(scan > PAT_MEMO_TRIGGER || bt > PAT_BT_TRIGGER))
       return PAT_ABORT;
@@ -1738,9 +1804,11 @@ static const char *pat_fast_match(PatOp *op, const char *s,
       if ((size_t)(ms->src_end - s) < len)
 	return NULL;
       if (len > 0) {
+	op->brwork += len;
+	if (op->brwork > PAT_BACKREF_WORK_LIMIT)
+	  pat_raise(op, LJ_ERR_STRPATX);
 	if (memcmp(ms->capture[l].init, s, len) != 0)
 	  return NULL;
-	op->work += len;
       }
       s += len; pc++;
       if (prog->tok[pc].op == PAT_END) return s;
@@ -1798,7 +1866,7 @@ static int pat_match_run(PatOp *op, const char *start)
   for (;;) {
     if (!op->memo_active && !op->force_iter) {
       const char *res;
-      if (!op->prog->has_backref) op->work = 0;
+      op->work = 0;
       op->ms.level = 0;
       res = pat_fast_match(op, start, 0, 1);
       if (res == NULL) return 0;
@@ -1816,6 +1884,7 @@ static int pat_match_run(PatOp *op, const char *start)
       op->backtrack_seen = 0;
       r = pat_match_iter(op, start);
       if (r == 2) {
+	op->carried += pat_raw_work(op);
 	if (!pat_enable_memo(op)) op->force_iter = 1;
 	op->work = 0;
 	op->backtrack_seen = 0;
@@ -1837,8 +1906,12 @@ static int pat_search(PatOp *op, const char *sstr, int anchor,
       int restart = 0;
       op->ms.level = 0;
       do {
-	const char *res = pat_fast_match(op, cur, 0, 1);
+	const char *res;
+	op->work = 0;
+	res = pat_fast_match(op, cur, 0, 1);
 	if (res == PAT_ABORT) {
+	  op->carried += pat_raw_work(op);
+	  op->work = 0;
 	  restart = 1;
 	  break;
 	}
@@ -1847,7 +1920,8 @@ static int pat_search(PatOp *op, const char *sstr, int anchor,
 	  *mend = res;
 	  return 1;
 	}
-	if (!op->prog->has_backref) op->work = 0;
+	op->carried += pat_raw_work(op);
+	op->work = 0;
 	op->ms.level = 0;
       } while (cur++ < src_end && !anchor);
       if (!restart) return 0;
@@ -1857,11 +1931,13 @@ static int pat_search(PatOp *op, const char *sstr, int anchor,
     }
     {
       const char *cur = sstr;
-      op->work = 0;
-      op->backtrack_seen = 0;
       do {
-	int r = pat_match_iter(op, cur);
+	int r;
+	op->work = 0;
+	op->backtrack_seen = 0;
+	r = pat_match_iter(op, cur);
 	if (r == 2) {
+	  op->carried += pat_raw_work(op);
 	  if (!pat_enable_memo(op)) op->force_iter = 1;
 	  op->work = 0;
 	  op->backtrack_seen = 0;
@@ -1872,6 +1948,8 @@ static int pat_search(PatOp *op, const char *sstr, int anchor,
 	  *mend = op->match_end;
 	  return 1;
 	}
+	op->carried += pat_raw_work(op);
+	op->work = 0;
       } while (cur++ < src_end && !anchor);
       return 0;
     }
@@ -1994,7 +2072,7 @@ static int str_find_aux(lua_State *L, int find)
 	  mstart = cur; mend = res; found = 1;
 	  break;
 	}
-	if (!prog->has_backref) op.work = 0;
+	op.work = 0;
 	op.ms.level = 0;
       } while (cur++ < src_end && !anchor);
       if (restart) {
@@ -2089,12 +2167,18 @@ LJLIB_NOREG LJLIB_CF(string_gmatch_aux)
       op.ms.level = 0;
       do {
 	const char *res = pat_fast_match(&op, cur, 0, 1);
-	if (res == PAT_ABORT) { restart = 1; break; }
+	if (res == PAT_ABORT) {
+	  op.carried += pat_raw_work(&op);
+	  op.work = 0;
+	  restart = 1;
+	  break;
+	}
 	if (res != NULL) {
 	  mstart = cur; mend = res; found = 1;
 	  break;
 	}
-	if (!prog->has_backref) op.work = 0;
+	op.carried += pat_raw_work(&op);
+	op.work = 0;
 	op.ms.level = 0;
       } while (cur++ < src_end);
       if (restart) {
@@ -2109,6 +2193,7 @@ LJLIB_NOREG LJLIB_CF(string_gmatch_aux)
       found = pat_search(&op, src, 0, &mstart, &mend);
     }
   }
+  pat_charge_gmatch(&op, tvpos);
   if (found) {
     int32_t pos = (int32_t)(mend - s);
     if (mend == mstart) pos++;  /* Ensure progress for empty match. */
@@ -2233,9 +2318,12 @@ LJLIB_CF(string_gsub)
       op.prog = &pbuf.p;
     }
     if (no_future) break;
+    op.work = 0;
+    op.brwork = 0;
+    op.carried = 0;
+    op.backtrack_seen = 0;
     if (!op.memo_active && !op.force_iter) {
       const char *fr;
-      op.work = 0;
       op.ms.level = 0;
       fr = pat_fast_match(&op, src, 0, 1);
       if (fr == NULL) {
@@ -2248,6 +2336,7 @@ LJLIB_CF(string_gsub)
 	  r = 0;
 	  no_future = 1;
 	} else {
+	  op.carried += pat_raw_work(&op);
 	  if (!pat_enable_memo(&op)) op.force_iter = 1;
 	  r = pat_match_run(&op, src);
 	}
@@ -2257,6 +2346,7 @@ LJLIB_CF(string_gsub)
     }
     if (r == 1) e = op.match_end;
     if (op.frames) pat_release_frames_heap(&op);
+    pat_charge_gsub(&op);
     if (e) {
       n++;
       /* Drop all manual heap state before add_value/callbacks may raise or

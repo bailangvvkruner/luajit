@@ -94,14 +94,23 @@ and the backref budget below.
 ### Backreferences
 
 `%1`–`%9` disable the dense memo (`has_backref`) because failure can depend on
-capture contents. The fast matcher charges matched lengths/candidate scans to a
-packed cumulative work counter, retained across search starts; the iterative
-matcher charges backref bytes and state work. Past
-`PAT_BACKREF_WORK_LIMIT = 8,000,000` work units, `pattern too complex` is raised
-rather than risking exponential runtime. This is a deliberate safety/time
-tradeoff: ordinary backref patterns are unchanged and differential-checked, but
-adversarial capture-dependent patterns return a bounded error (e.g. the 5000-char
-`(%a+)b%1` adversarial case completes in ~51 ms with `pattern too complex`).
+capture contents. Budgets are split by cost class (updated in the
+`v3/fix-ffi-pattern` follow-up):
+
+- Ordinary candidate scan/backtrack work is charged to `op.work` and is reset
+  on every candidate start (and charged into `carried` for `gmatch` cumulative
+  accounting). This is bounded per attempt by `PAT_FAST_WORK_LIMIT = 64 MiB`
+  (`PAT_WORK_LIMIT` in the iterative matcher); legal long-text scans that never
+  reach `%1` no longer accumulate across candidates and raise a false
+  `pattern too complex`.
+- Actual backref byte comparisons are charged to `op.brwork` and retain the
+  global `PAT_BACKREF_WORK_LIMIT = 8,000,000` byte budget across candidates.
+  Adversarial patterns that really compare large captures repeatedly still fail
+  with `pattern too complex` (e.g. 5000-char `(%a+)b%1` cases).
+- `gsub` accumulates per-attempt work in `op.cumwork` and raises once it exceeds
+  `PAT_CUMULATIVE_WORK_LIMIT = 32 MiB`; `gmatch` stores its cumulative budget in
+  the iterator position upvalue (saturating to `0xffffffff` on error so exhaustion
+  persists across `pcall`).
 
 ### Mandatory-character prefilter
 
@@ -148,6 +157,16 @@ many bracket sets use stack/heap local compilation instead.
   program before `lj_err_caller`.
 
 ## Memory and error cleanup
+
+- Follow-up hardening (`v3/fix-ffi-pattern`): `pat_ensure_frames` checks
+  `ntokens + 1` conversion/`uint32_t`/`size_t * sizeof(PatFrame)` overflow before
+  allocation and raises `not enough memory` instead of allocating a short
+  buffer; `pat_enable_memo` checks pointer-array multiplication overflow before
+  allocation and cleans partial allocations through the existing `fail:` path.
+- New focused tests: `test/v3/fix_pattern_backref.lua` (F-07 legal long scans,
+  real backref budget, gsub/gmatch cumulative budget including post-`pcall`
+  exhaustion) and `test/v3/fix_pattern_bounds.lua` (heap frames >64, long patterns
+  >`PAT_TOKMAX`/`PAT_SETMAX`, repeated gmatch/gsub, callback error cleanup).
 
 - Common patterns keep program tokens/sets in stack buffers; heap fallback is
   used only when the effective pattern is >= `PAT_TOKMAX` bytes or needs more

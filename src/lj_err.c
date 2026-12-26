@@ -1088,6 +1088,7 @@ LJ_NOINLINE void lj_err_callerv(lua_State *L, ErrMsg em, ...)
 {
   const char *msg;
   va_list argp;
+  if (curr_funcisL(L)) L->top = curr_topL(L);
   va_start(argp, em);
   msg = lj_strfmt_pushvf(L, err2msg(em), argp);
   va_end(argp);

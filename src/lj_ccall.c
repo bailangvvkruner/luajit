@@ -966,6 +966,40 @@ CTypeID lj_ccall_ctid_vararg(CTState *cts, cTValue *o)
   }
 }
 
+/* Detect 128 bit scalar values, either directly or inside an aggregate.
+** These have a 16 byte ABI that is not implemented by the C call paths.
+** Reject them before any register/stack classification or memory access.
+*/
+static int ccall_ct_has_128(CTState *cts, CType *ct)
+{
+  for (;;) {
+    if (ctype_isattrib(ct->info) || ctype_istypedef(ct->info)) {
+      ct = ctype_get(cts, ctype_cid(ct->info));
+      continue;
+    }
+    if (ctype_isnum(ct->info))
+      return ct->size > 8;
+    if (ctype_isarray(ct->info)) {
+      ct = ctype_get(cts, ctype_cid(ct->info));
+      continue;
+    }
+    if (ctype_isstruct(ct->info)) {
+      CTypeID id = ct->sib;
+      while (id) {
+	CType *f = ctype_get(cts, id);
+	id = f->sib;
+	if (ctype_isfield(f->info) || ctype_isbitfield(f->info) ||
+	    ctype_isxattrib(f->info, CTA_SUBTYPE)) {
+	  CType *fc = ctype_raw(cts, ctype_cid(f->info));
+	  if (ccall_ct_has_128(cts, fc)) return 1;
+	}
+      }
+      return 0;
+    }
+    return 0;
+  }
+}
+
 /* Setup arguments for C call.
 ** Note: may reallocate cts->tab and invalidate CType pointers.
 */
@@ -1005,13 +1039,15 @@ static int ccall_set_args(lua_State *L, CTState *cts, CType *ct,
 
   /* Perform required setup for some result types. */
   ctr = ctype_rawchild(cts, ct);
+  if (ccall_ct_has_128(cts, ctr))
+    lj_err_caller(L, LJ_ERR_FFI_NYICALL);  /* NYI: 128 bit C call ABI. */
   if (ctype_isvector(ctr->info)) {
     if (!(CCALL_VECTOR_REG && (ctr->size == 8 || ctr->size == 16)))
       goto err_nyi;
   } else if (ctype_iscomplex(ctr->info) || ctype_isstruct(ctr->info)) {
     /* Preallocate cdata object and anchor it after arguments. */
     CTSize sz = ctr->size;
-    GCcdata *cd = lj_cdata_new(cts, ctype_cid(info), sz);
+    GCcdata *cd = lj_cdata_newx(cts, ctype_cid(info), sz, ctr->info);
     void *dp = cdataptr(cd);
     setcdataV(L, L->top++, cd);
     if (ctype_isstruct(ctr->info)) {
@@ -1067,8 +1103,9 @@ static int ccall_set_args(lua_State *L, CTState *cts, CType *ct,
     sz = d->size;
 
     /* Find out how (by value/ref) and where (GPR/FPR) to pass an argument. */
+    if (ccall_ct_has_128(cts, d))
+      goto err_nyi;  /* NYI: 128 bit scalar/aggregate ABI. */
     if (ctype_isnum(d->info)) {
-      if (sz > 8) goto err_nyi;
       if ((d->info & CTF_FP))
 	isfp = 1;
     } else if (ctype_isvector(d->info)) {

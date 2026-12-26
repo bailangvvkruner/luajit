@@ -182,7 +182,8 @@ parsing for `__int128`, `unsigned __int128`, `int128_t`, `uint128_t`. This branc
 - division/modulo/pow and all bitwise/shift operators on 128-bit values;
 - 128-bit bitfields (rejected by parser; `CTBSZ_MAX=64`);
 - 128-bit C call ABI: passing/returning `__int128` by value through `ffi.C`/callbacks is
-  not implemented or tested (only ordinary cdata values/fields/arrays are supported);
+  not implemented; C calls and callbacks reject these signatures explicitly (see the
+  `v3/fix-ffi-pattern` follow-up below), while pointers/fields/arrays are supported;
 - specialized JIT recording of 128-bit arithmetic/loads (traces abort and use interpreter);
 - full C standard conversion rules for every exotic mixed operand combination beyond the
   tested signed/unsigned 128 + integer/double subset.
@@ -256,6 +257,49 @@ regression attributable to the FFI changes was observed. `-joff` is slower than 
 expected and produced identical results.
 
 ## 6. Follow-ups / integration notes
+
+### `v3/fix-ffi-pattern` follow-up fixes and tests
+
+- **Double -> 128-bit conversion (F-04)**: `cconv_num_to_u128` now decodes IEEE-754
+  exponent/significand bits directly and keeps the low 128 bits modulo 2^128 instead
+  of comparing against a double `2^128` bound. Values >=2^128 with low payload bits
+  (e.g. `2^128 + 2^100`) wrap correctly; NaN/Inf/subnormals map deterministically to
+  zero; negative values truncate toward zero then wrap. `test/v3/fix_ffi_128.lua`
+  covers all boundaries via `ffi.new`, `ffi.cast`, assignment and fields.
+- **16-byte cdata alignment (F-06)**: `lj_cconv_tv_ct` `copyval:` and `ffi_cast` now
+  allocate via `lj_cdata_newx` (like `ffi.new`), so 128-bit field/pointer/cast copies
+  and arithmetic results are 16-byte aligned. Verified with `string.format("%p")`
+  in loops and under GC churn in `fix_ffi_128.lua` (default and `-joff`).
+- **128-bit C call/struct ABI (F-05)**: `ccall_set_args` uses a recursive
+  `ccall_ct_has_128` check for scalar/array/struct/union/bitfield fields and rejects
+  return types, arguments and preallocated aggregate returns with
+  `NYI: cannot call this C function (yet)` before any ABI classification or call.
+  Callback signatures already accept only <=8-byte scalar/pointer/enum types and reject
+  by-value 128-bit/aggregate forms; tests cover NULL function pointers, mixed args,
+  struct/union fields and normal <=64-bit calls/callbacks still working.
+- **128-bit operators and metamethods (P2-03)**: `lj_carith_canbit64` returns false for
+  >8-byte integer cdata so 128-bit operands take the FFI metamethod path instead of the
+  direct 64-bit VM fast path; `carith_int128` explicitly rejects bit operations with
+  `cannot convert '<int128_t>' to '64 bit integer'` and leaves `/`, `%`, `//`, `^`
+  as arithmetic errors. `lj_err_callerv` normalizes `L->top` for Lua frames, fixing a
+  stack-corruption/segfault in mixed/upvalue bitop error paths. Custom FFI
+  `__idiv`/`__band`/`__bnot` metamethods on aggregates containing `__int128` still
+  dispatch correctly. Covered in `fix_ffi_128.lua`.
+- **Packed bitfield JIT (F-03)**: `crec_index_bf` now rejects (trace aborts with
+  `bad argument type`) `CTBF_OVER`, invalid container sizes, `bitpos >= 8*csz`,
+  `bsz == 0`, `bsz > 8*csz`, `pos + bsz > 8*csz`, and full 32-bit unsigned bitfields
+  before emitting any load/store. `test/v3/fix_ffi_bitfield_jit.lua` covers packed
+  overhang, crossing 8/16/32 containers, shared containers, union/nested overhang,
+  signed overhang loops and array neighbor isolation; `fix_ffi_bitfield_jv.lua`
+  verifies an actual `[TRACE --- ... -- bad argument type]` abort and matching
+  interpreter `NYI: packed bit fields` errors under `-jv`/default/`-joff`.
+
+| Follow-up test | default JIT | `-joff` |
+|---|---|---|
+| `test/v3/fix_ffi_128.lua` | OK | OK |
+| `test/v3/fix_ffi_bitfield_jit.lua` | OK | OK |
+| `test/v3/fix_ffi_bitfield_jv.lua` | OK (also `-jv` trace abort checked) | OK |
+
 
 - Packed layouts whose bitfields cross a storage container remain `NYI: packed bit fields`
   (existing limitation exposed by wider packed bitfields); supporting them would require
