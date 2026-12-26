@@ -4209,7 +4209,8 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  dsubu TMP1, KBASE, RD
     |  ins_next1
     |  ld TMP0, -8(TMP1)		// KBASE-8-cdata_const*8
-    |   li TMP2, LJ_TCDATA
+    |   lbu TMP2, 9(TMP0)
+    |   nor TMP2, r0, TMP2
     |  daddu RA, BASE, RA
     |   settp TMP0, TMP2
     |  sd TMP0, 0(RA)

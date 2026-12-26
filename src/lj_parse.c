@@ -1956,7 +1956,7 @@ static int gp_is_std_global(GCstr *s)
     "_G", "_VERSION", "arg", "gcinfo", "assert", "collectgarbage",
     "dofile", "error", "getfenv", "getmetatable", "ipairs", "load",
     "loadfile", "loadstring", "module", "next", "newproxy", "pairs",
-    "pcall", "print", "rawequal", "rawget", "rawset", "require",
+    "pcall", "print", "rawequal", "rawget", "rawlen", "rawset", "require",
     "select", "setfenv", "setmetatable", "tonumber", "tostring", "type",
     "unpack", "xpcall", "coroutine", "debug", "io", "math", "os",
     "package", "string", "table", "bit", "jit", "ffi"
@@ -2567,6 +2567,7 @@ static int gp_skip_missing_path(GPState *gp, GPPath *p, uint8_t is_alias,
   UNUSED(gp); UNUSED(is_alias); UNUSED(alias_id);
   if (p->nkeys == 0) return 0;
   first = p->keys[0];
+  if (gp_str_eq(p->root_name, "_G", 2)) return 1;
   if (gp_str_eq(p->root_name, "package", 7)) {
     if (gp_str_eq(first, "loaded", 6) || gp_str_eq(first, "preload", 7) ||
         gp_str_eq(first, "loaders", 7) || gp_str_eq(first, "searchers", 9))

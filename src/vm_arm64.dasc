@@ -2958,7 +2958,8 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  // RA = dst, RC = cdata_const (~)
     |  mvn RC, RC
     |  ldr TMP0, [KBASE, RC, lsl #3]
-    |   movn TMP1, #~LJ_TCDATA
+    |   ldrb TMP1w, [TMP0, #9]
+    |   mvn TMP1w, TMP1w
     |  add TMP0, TMP0, TMP1, lsl #47
     |  str TMP0, [BASE, RA, lsl #3]
     |  ins_next
