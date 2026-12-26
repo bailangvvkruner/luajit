@@ -250,7 +250,8 @@ scripts above and their syntax/behavior self-tests.
 - Current `v3-integ` base (before merging `v3/fix-core-arch`) lacks new v3
   opcode cases in non-x64 `.dasc` backends and has a `vm_ppc.dasc` DynASM
   displacement error. `crossbuild.sh` reports these as real `FAIL`s for
-  non-x64 static validation; `V3_CROSS_TARGETS=x64` passes natively. Re-run
+  non-x64 full cross builds/static validation; `V3_CROSS_TARGETS=x64` passes
+  natively. Re-run
   after the core-arch fixes are merged; no source fix is hidden by this
   tooling branch.
 - `crossbuild.sh` full cross builds/QEMU runs and `zig cc` path are
