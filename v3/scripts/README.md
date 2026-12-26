@@ -33,11 +33,11 @@ coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 (see below).
 
 Current tree for this README is the final `v3-integ` head after docs sync and
-TCO merge: `test/v3/` has 46 scripts (44 correctness/wrapper scripts + 2
-internal benchmarks), `v3/tests/jit_*.lua` has 9 JIT tests, and
-`v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
-`19_stack_tco.lua`; full suite ~469s). Default gate runs all 46 scripts in both modes (92 invocations) plus
-9 JIT tests in both modes; quick mode skips the two benchmarks (44 x 2) and
+XI-SSA M0 merge: `test/v3/` has 48 scripts (46 correctness/wrapper scripts + 2
+internal benchmarks, including `xi_ssa_m0`/`xi_ssa_diff`), `v3/tests/jit_*.lua`
+has 9 JIT tests, and `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only,
+including `19_stack_tco.lua`; full suite ~469s). Default gate runs all 48 scripts in both modes (96 invocations) plus
+9 JIT tests in both modes; quick mode skips the two benchmarks (46 x 2) and
 selfhost by default. Arena `luajit3_test` is 11 tests and `luajit2_test` is
 reported as 508 passed when enabled.
 
@@ -162,9 +162,9 @@ executable binary the gate exits 2; test failures exit 1.
 `test/v3/*.lua` runs in default and `-joff` modes; deterministic tests require
 identical output across modes. Timing-based `pattern_redos.lua` and the two
 internal benchmarks are excluded from stdio equality (benchmarks are also
-skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 46-script breakdown at base is:
+skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 48-script breakdown is:
 syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
-ctfe 2). `v3/tests/jit_*.lua` (9 files) run default and `-joff` with rc
+ctfe 2, xi 2). `v3/tests/jit_*.lua` (9 files) run default and `-joff` with rc
 checking only because several print mode-specific summaries.
 Wrappers/children launched by `global_plus_*`, `fix_global_plus.lua`, and
 `instr_assertdump.lua` propagate `V3_JIT_MODE`/`-joff`, use
@@ -346,11 +346,11 @@ no secrets/caches are used. CI relies on apt/network access for toolchains.
   C harness against the copied build's `src/libluajit.a`, honoring
   `V3_TEST_CC`/`V3_TEST_CFLAGS` (set by `asan.sh`) and `TMPDIR`.
 - `gate.sh` runs `test/v3` and `v3/tests` whenever present; at final head
-  full gate keeps all 46 `test/v3` scripts including the 2 internal benchmarks
+  full gate keeps all 48 `test/v3` scripts including the 2 internal benchmarks
   and `run_gc_tests` wrapper, plus 9 `v3/tests/jit_*.lua` and 19 selfhost test
   files (16 guest + 3 host-only; full suite ~469s, gate defaults 300/900s). Quick mode
   (`ci.sh --quick`/`V3_QUICK=1` or `V3_CHECK_INTERNAL_BENCH=0`) skips the two
-  internal benchmarks with clear SKIP lines (44 scripts x 2 modes).
+  internal benchmarks with clear SKIP lines (46 scripts x 2 modes).
 - `doc_check.sh` passes on the final tree after `v3/docs-final-sync`; keep it enabled in
   the gate. Use `V3_CHECK_DOCS=0` only for focused local code runs.
 - `Makefile.dep` is manually maintained; `make depend` is not run by these

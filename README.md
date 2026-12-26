@@ -1,4 +1,4 @@
-# LuaJIT v3 Experimental（LuaJIT 3.0 / #1092 想法落地）
+# LuaJIT v3 Experimental（#1092 方向实验 + XI-SSA M0 核心切片）
 
 本仓库基于官方 **LuaJIT 2.1 HEAD（`b82d612`）** 的 C + DynASM + Lua 代码库，
 按 Mike Pall 的 LuaJIT 3.0（#1092）方向做了多分支实验、审查、修复与集成。
@@ -12,7 +12,7 @@
 ## 当前状态
 
 - 集成分支：`v3-integ`
-- 代码集成提交：`8b04d4e`（之后仅追加本根 README 收尾文档）
+- 代码集成提交：`9af9291`（含 XI-SSA M0 与 UBSan 修复；之后为文档/收尾提交）
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行
@@ -31,12 +31,29 @@
 - `v3/enhance-serializer-envelope` — serializer 版本化信封 v1、C decoder 加固、确定性 fuzz 矩阵
 - `v3/enhance-selfhost-tco` — selfhost `TAILCALL` 帧复用、全局 `host_depth`/`max_reentry=256`、内部路径过滤
 - `v3/docs-final-sync` — 新增/同步 v3 文档、过期声明修正、`doc_check.sh` 0 failures
+- `v3/core-xi-ssa` — **核心 XI-SSA M0**：字节码→CFG-SSA/PHI/verifier + 无字节码 C 解释器、`require("jit.xi").compile` 标量数值/布尔子集、独立 12207 检查差分 harness
 
 另有早期 19 个基础/修复/特性分支（`v3/selfhost`、`v3/jit`、`v3/ffi`、`v3/gc`、
 `v3/syntax`、`v3/pattern`、`v3/global`、`v3/instr`、`v3-base` 等）保留在同一
 组织仓库中；完整提交表见 [`v3/docs/V3_STATUS.md`](v3/docs/V3_STATUS.md) §1。
 
 ## 关键新增能力
+
+### 核心：XI-SSA M0 可执行统一 IR（`v3/core-xi-ssa`）
+- **自发起点**：在官方 C 代码库中加入 `src/lj_xi.h` / `lj_xi_lower.c` / `lj_xi.c`，
+  实现先做字节码白名单校验→CFG/支配树/dominance-frontier PHI 插入→不可变 packed SSA IR。
+- **可执行**：无字节码 C 解释器直接在 Lua 栈 `TValue` 槽上执行块/PHI 并行复制；
+  `require("jit.xi").compile(fn)` 返回 C wrapper，数值参数路径只执行 XI，非数值/缺失参数在
+  任何副作用前按原参数/原结果回退原函数；`xi.stats()`/`statsreset()` 可观测。
+- **验证**：verifier 校验布局/CFG/支配/SSA 唯一性/PHI 支配与参数/标量类型；`_verify_selftest`
+  覆盖畸形模板负例；独立差分 harness `test/v3/xi_ssa_diff.lua` **12207 checks** default/`-joff`
+  全通过；`test/v3/xi_ssa_m0.lua` 两模式通过；dump 前后字节不变。
+- **诚实范围**：仅 M0 标量子集（固定数值参数、number/boolean/nil 局部与常量、
+  ADD/SUB/MUL/DIV/MOD/UNM/NOT/比较/MOV/K*、`if`/`while`/`repeat`/`break`/`and`/`or`
+  及 PHI）；**不是完整 #1092 XI-SSA**：无 calls/tables/strings/globals/upvalues/varargs/
+  multiple return/metamethod/FFI/coroutine、无 deopt/XI 序列化/JIT 统一/VM 替换；
+  `GCproto` 增加一个不进入 dump 的 sidecar 指针。详见 `v3/docs/XI_SSA_M0.md` 与
+  `v3/docs/XI_SSA_PROOF.md`。
 
 ### Selfhost SSA / TCO 原型
 - 纯 Lua 编译器、SSA IR、verifier、确定性逐指令/终结符行号 dump；
@@ -83,7 +100,13 @@
 全部在 Docker 构建器 `owbuild-builder:bookworm` 中严格串行（全局 flock）执行；
 日志保存在开发环境 `/workspace/luajit3/{gate_final2,matrix_final2,crossbuild_final2,asan_final2}.log`。
 
-- **Clean build**：`make clean && make -j1` 成功；`LuaJIT 2.1.1798294709`（非 `ROLLING`）。
+- **Core XI-SSA M0 新增远程验证**（192.168.10.183 Docker，串行）：clean build
+  `LuaJIT 2.1.1798306810`（无 warning）；`test/v3/xi_ssa_m0.lua` 与独立
+  `test/v3/xi_ssa_diff.lua`（12207 checks）default/`-joff` 全通过；完整
+  `test/v3/run.sh` **48×2=96 次调用 RC=0**；`luajit2_test` **508 passed**；
+  `luajit3_test` **11 passed**；UBSan 独立审查发现的 `argcur==0` 时 NULL
+  `memset(...,0)` 已修复（`87ed571`）。
+- **历史基线 Clean build**：`make clean && make -j1` 成功；`LuaJIT 2.1.1798294709`（非 `ROLLING`）。
 - **Full gate**：`V3_CHECK_LJ2=1 V3_CHECK_SELFHOST=1 V3_CHECK_BENCH=1 V3_CHECK_DOCS=1 V3_STRICT_EXTERNAL=1`
   输出 **`ALL GATE CHECKS PASSED`**（RC=0）：
   - arena `luajit3_test`：**11 passed, 0 failed**
@@ -94,14 +117,16 @@
   - selfhost：**19 文件**（16 guest + 3 host-only），`ALL SELFHOST TESTS PASSED`
     （约 469s）；host 391 行 default==`-joff`；stage0..3 双模式一致；全模块固定点、
     stage3 `compiler=C2+nestedVM`、guest codec smoke、TCO/reentry 全部通过
-  - `test/v3/*.lua`：**46×2 = 92/92** 通过（默认 vs `-joff` 逐字节一致）
+  - `test/v3/*.lua`（当时 46×2=92/92；加入 XI 后当前为 **48×2=96/96**）通过（默认 vs `-joff` 逐字节一致）
   - `luajit2_test`：**508 passed**
   - `doc_check.sh`：**failures=0**
 - **Matrix**（default/noffi/gc64）：**pass=60 skip=3 fail=0**
 - **Crossbuild**：**pass=14 skip=5 fail=0**（x64/x86 全量+smoke；
   arm64/arm/ppc/mips/mips64 静态 dasc/buildvm/lj_vm.S 生成通过，缺交叉工具链项明确 SKIP）
-- **ASan/UBSan**（最终树，CI 口径跳过慢 selfhost）：**ASAN/UBSAN CHECKS PASSED**，
-  95 PASS，无 ASan/LSan 错误；1467 行既有 recover-mode UBSan 诊断按默认容忍
+- **ASan/UBSan（当前 XI 树 `9af9291`，CI 口径跳过慢 selfhost）**：**ASAN/UBSAN CHECKS PASSED**，
+  49 文件×2 模式共 99 PASS，无 ASan/LSan 错误；1624 行既有 core recover-mode UBSan
+  诊断按默认容忍（`lj_xi*` 0 条；已修复 NULL `memset` 的 UBSan 问题）。
+- **ASan/UBSan（历史 46 脚本树）**：95 PASS，1467 行既有 recover-mode UBSan（无 ASan/LSan）
 
 ## 构建与测试
 
@@ -137,6 +162,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 |---|---|
 | [`v3/README.md`](v3/README.md) | v3 实验树入口、文件/分支架构、特性矩阵、快速开始 |
 | [`v3/docs/V3_STATUS.md`](v3/docs/V3_STATUS.md) | 完整分支表、能力/验证结果、与 #1092 的差距与诚实边界 |
+| [`v3/docs/XI_SSA_M0.md`](v3/docs/XI_SSA_M0.md) / [`v3/docs/XI_SSA_PROOF.md`](v3/docs/XI_SSA_PROOF.md) | XI-SSA M0 可执行统一 IR API/子集/限制与独立可证伪验证协议 |
 | [`v3/docs/V3_DESIGN.md`](v3/docs/V3_DESIGN.md) | 设计约束与长期架构边界 |
 | [`v3/selfhost/README.md`](v3/selfhost/README.md) | Selfhost SSA VM/编译器/TCO 原型说明 |
 | [`v3/docs/selfhost-ssa-report.md`](v3/docs/selfhost-ssa-report.md) | Selfhost 设计、固定点、实测与限制报告 |
@@ -152,12 +178,15 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 
 ## 诚实边界 / 长期未做
 
-- **完整 XI-SSA 统一 C 引擎/官方 VM 替换、自托管淘汰手写 `*.dasc`**：未做。
-  selfhost 是纯 Lua 原型，依赖宿主 LuaJIT `loadfile`/io/os/arg、VM0 与 lib
-  primitives；无 standalone ELF/C seed/独立 IR loader；嵌套 VM2 受 VM0 性能限制
-  （stage3 约 105/178s）；builtins/GC/弱表/coroutine/io/os/debug/ffi/load/
-  `string.dump` 不完整；缺完整 traceback/变量名/`error(level>=2)` 语义；v3 语法仅切片；
-  codec verify smoke 绑定 host `ir0`；TCO 仅支持 `return f()` 形式。
+- **完整 XI-SSA 统一 C 引擎/官方 VM 替换、自托管淘汰手写 `*.dasc`**：仅完成
+  XI-SSA M0 垂直切片（可选字节码→CFG-SSA sidecar + 标量 C 解释器 + 精确回退）；
+  完整统一所有层级、XI 序列化、JIT/VM 替换、calls/tables/strings/GC 对象/FFI/
+  coroutine/deopt/真实 Lua frame 语义均未做。selfhost 仍是纯 Lua hosted 原型，依赖
+  宿主 LuaJIT `loadfile`/io/os/arg、VM0 与 lib primitives；无 standalone ELF/C seed/
+  独立 IR loader；嵌套 VM2 受 VM0 性能限制（stage3 约 105/178s）；builtins/GC/弱表/
+  coroutine/io/os/debug/ffi/load/`string.dump` 不完整；缺完整 traceback/变量名/
+  `error(level>=2)` 语义；v3 语法仅切片；codec verify smoke 绑定 host `ir0`；
+  TCO 仅支持 `return f()` 形式。
 - **跨架构运行期**：仅 x64（default/no-FFI/GC64）和 x86-32 multilib 运行验证；
   arm/arm64/ppc/mips/mips64 仅静态生成验证，缺完整 qemu 交叉运行；
   x64-v3/ARM64 Crypto/RV64 RVA23 新后端未做；legacy `vm_x86` 不在支持矩阵。

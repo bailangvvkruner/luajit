@@ -272,6 +272,7 @@ add_glob "$BUILD_DIR"/test/v3/fix_global_plus.lua
 add_glob "$BUILD_DIR"/test/v3/instr_*.lua
 add_glob "$BUILD_DIR"/test/v3/fix_instr_*.lua
 add_glob "$BUILD_DIR"/test/v3/serializer_*.lua
+add_glob "$BUILD_DIR"/test/v3/xi_ssa_*.lua
 for name in test_audit_subset.lua test_compound3.lua test_idiv_bitmm.lua \
             test_namedvararg.lua test_syntax_edges.lua ctfe_core.lua \
             run_gc_tests.lua; do
