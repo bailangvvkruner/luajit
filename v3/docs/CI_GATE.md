@@ -56,7 +56,7 @@ Resolution order for external data (no hardcoded path is required):
    path, a `NOTE` is printed and that external source is disabled.
 2. `LUAJIT_ARENA` root (`<arena>/bench`, `<arena>/bench/tests`).
 3. Auto-probe: `$ROOT/../luajit-arena`, `$ROOT/../../luajit-arena`,
-   `/workspace/luajit-arena`, `$HOME/luajit-arena`.
+   `$ROOT/../../../luajit-arena`, `$HOME/luajit-arena`.
 
 With `V3_STRICT_EXTERNAL=0` (default), unset/missing inline files produce
 `SKIP ...` lines and a summary note, and the gate can pass portably without
@@ -257,13 +257,18 @@ Current observed status on this worktree base (`626c3ea`, before
 
 - `V3_CROSS_TARGETS=x64 ./v3/scripts/crossbuild.sh`: native x64 full build
   and smoke pass.
-- Non-x64 static validation detects real source failures on this base:
-  - `arm64`/`mips64` (clang target, 64-bit host): dasc generation passes, then
-    `buildvm` fails `Error: undefined opcode BC_IDIV`.
-  - `x86`/`arm`/`mips` (clang target + `HOST_CC="gcc -m32"`): same
-    `undefined opcode BC_IDIV`.
-  - `ppc` (clang target + `HOST_CC="gcc -m32"`): DynASM fails at
-    `vm_ppc.dasc:4480: error: cannot use r0 in displacement: lbz TMP2, 9(TMP0)`.
+- Non-x64 validation detects real source failures on this base (full cross
+  toolchains are absent except x86 multilib):
+  - `arm64`/`mips64` (clang target, 64-bit host, full build SKIP): dasc
+    generation passes, then `buildvm` fails
+    `Error: undefined opcode BC_IDIV`.
+  - `arm`/`mips` (clang target + `HOST_CC="gcc -m32"`, full build SKIP):
+    dasc generation passes, then the same `undefined opcode BC_IDIV`.
+  - `x86`: `gcc -m32` multilib is detected as a full cross build (no static
+    fallback) and the build fails with `undefined opcode BC_IDIV`.
+  - `ppc` (clang target + `HOST_CC="gcc -m32"`, full build SKIP): DynASM
+    fails at `vm_ppc.dasc:4480: error: cannot use r0 in displacement:
+    lbz TMP2, 9(TMP0)`.
 - These are known unmerged core-arch issues recorded in
   `/workspace/luajit3/coord/audit_core.md`; after `v3/fix-core-arch` lands in
   `v3-integ`, rerun the same commands. No tooling script fakes a pass here.

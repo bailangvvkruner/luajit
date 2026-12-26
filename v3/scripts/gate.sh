@@ -92,7 +92,7 @@ else
   for cand in \
     "$ROOT/../luajit-arena" \
     "$ROOT/../../luajit-arena" \
-    "/workspace/luajit-arena" \
+    "$ROOT/../../../luajit-arena" \
     "${HOME:-/nonexistent}/luajit-arena"
   do
     if [ -d "$cand" ]; then

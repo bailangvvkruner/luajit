@@ -50,7 +50,9 @@ V3_CROSS_TARGETS=arm64 ./v3/scripts/crossbuild.sh
 Shell syntax self-check:
 
 ```sh
-bash -n v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh v3/scripts/crossbuild.sh
+for f in v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh v3/scripts/crossbuild.sh; do
+  bash -n "$f"
+done
 sh -n v3/selfhost/run_tests.sh
 sh -n test/v3/run.sh
 ```
@@ -86,7 +88,7 @@ Resolution order:
 2. `LUAJIT_ARENA` root; benches are `$LUAJIT_ARENA/bench`, suites are
    `$LUAJIT_ARENA/bench/tests`.
 3. Auto-probe: `$ROOT/../luajit-arena`, `$ROOT/../../luajit-arena`,
-   `/workspace/luajit-arena`, `$HOME/luajit-arena`.
+   `$ROOT/../../../luajit-arena`, `$HOME/luajit-arena`.
 
 `V3_TESTS_DIR` must be the directory containing `luajit3_test/`,
 `luajit2_test/`, and/or `lua5.1_test/` (not an individual suite directory).
@@ -250,7 +252,8 @@ scripts above and their syntax/behavior self-tests.
 - Current `v3-integ` base (before merging `v3/fix-core-arch`) lacks new v3
   opcode cases in non-x64 `.dasc` backends and has a `vm_ppc.dasc` DynASM
   displacement error. `crossbuild.sh` reports these as real `FAIL`s for
-  non-x64 static validation; `V3_CROSS_TARGETS=x64` passes natively. Re-run
+  non-x64 full cross builds/static validation; `V3_CROSS_TARGETS=x64` passes
+  natively. Re-run
   after the core-arch fixes are merged; no source fix is hidden by this
   tooling branch.
 - `crossbuild.sh` full cross builds/QEMU runs and `zig cc` path are
