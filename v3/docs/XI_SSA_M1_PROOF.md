@@ -29,9 +29,12 @@ with seven genuine M2 rejects (`upvalue_setupval`, `upvalue_setupval_compound`,
 with differential result, dump/reload and stats assertions were added. All
 M1 checks (general TValue, strings, TNEW/TDUP tables, raw table reads,
 non-local store rejection, entry/runtime guards, effect safety, GC/rooting,
-stats/reuse/selftest, dump/hook determinism) remain in place. Full M2 protocol,
-H19–H26 verdicts, candidate provenance, defect D1 (`CALL C>=3` accepted
-instead of rejected) and run logs are recorded in
+stats/reuse/selftest, dump/hook determinism) remain in place. Lead amendment:
+fixed CALL accepts arbitrary fixed `nargs >= 0` (`C=nargs+1 >= 1` within
+frame bounds) with 0/1 results (`B=1/2`), rejecting `B=0/B>=3`, `C=0`,
+`CALLM`/`CALLT`/varargs; the earlier D1 record was a prompt operand-label
+swap, not an implementation defect. Full M2 protocol, H19–H27 verdicts,
+candidate provenance and run logs are recorded in
 `v3/docs/XI_SSA_M2_PROOF.md`.
 
 Independent verifier worktree: `/workspace/luajit3/wt_xi_m1_verify` on branch

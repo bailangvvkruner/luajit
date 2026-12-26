@@ -49,8 +49,11 @@ that the independent harness must falsify or confirm at execution time.
   `fnew_child_explicit`), and positive M2 upvalue/nested-call/ret2/ret4 probes
   with differential result, dump/reload and exact stats checks were added.
   Rejected count is computed dynamically and verified in both default JIT and
-  `-joff`. Full protocol, hypothesis verdicts, candidate provenance, defect D1
-  (`CALL C>=3` accepted instead of rejected) and run logs are in
+  `-joff`. Lead amendment: fixed CALL accepts arbitrary fixed `nargs >= 0`
+  (`C=nargs+1 >= 1` within frame bounds) with 0/1 results (`B=1/2`), while
+  `B=0/B>=3`, `C=0`, `CALLM`/`CALLT`/varargs remain rejected; the earlier D1
+  record was a prompt operand-label swap, not an implementation defect. Full
+  protocol, H19–H27 verdicts, candidate provenance and run logs are in
   `v3/docs/XI_SSA_M2_PROOF.md`.
 * `test/v3/xi_ssa_m1_diff.lua` received the same transparent M2 amendments and
   additions; all M1 table/guard/GC/dump/stats checks remain in place.

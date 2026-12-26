@@ -2,7 +2,11 @@
 -- stats and rejection harness for LuaJIT v3 XI-SSA M2.
 --
 -- Pure Lua 5.1/LuaJIT syntax. Deterministic output, no timings.
--- Protocol/provenance: v3/docs/XI_SSA_M2_PROOF.md (H19-H26).
+-- Protocol/provenance: v3/docs/XI_SSA_M2_PROOF.md (H19-H27).
+-- Amended M2 CALL contract: fixed BC_CALL accepts arbitrary fixed nargs >= 0
+-- (C = nargs+1 >= 1 within register/frame bounds) and fixed results only 0 or
+-- 1 (B == 1 or B == 2); B == 0/B >= 3, C == 0 and CALLM/CALLT/TAILCALL/varargs
+-- are rejected. Multi-arg fixed calls are positive shapes (H27).
 --
 -- The semantic oracle is always the original unmodified bytecode function
 -- executed in this same interpreter (default JIT and -joff), compared as an
@@ -2141,8 +2145,11 @@ do
   end
 end
 
--- Rejection corpus for CALLM/CALLT/TAILCALL/multi-result CALL/B=0/RETM/varargs
--- and CALL C>=3 (more than one fixed argument).
+-- Rejection corpus for CALL shapes outside the amended M2 subset:
+-- B==0/B>=3 multi-result CALL, C==0/multret-argument CALLM, CALLT/TAILCALL,
+-- RETM/varargs. Fixed CALL with C>=2 (2/3/4 fixed args) is accepted and is
+-- covered positively in H27, including fixed+multret argument combinations
+-- whose actual parser bytecode is BC_CALLM (f(...), f(a,g()), f(a,b,g())).
 local h22_reject_base = neg_expected_rejected
 stats_reset("H22 rejects start")
 do
@@ -2161,6 +2168,16 @@ do
   req_negative("ret_callm_vararg",
     "return function(c, ...) local r = c(...) return r end",
     A(function(a) return a end, 5))
+  req_negative("ret_callm_fixed_plus_nested",
+    "return function(c, a, g, x) local r = c(a, g(x)) return r end",
+    A(function(a, b) return a + b end, 3, function(x) return x + 1 end, 4))
+  req_negative("ret_callm_two_fixed_plus_nested",
+    "return function(c, a, b, g, x) local r = c(a, b, g(x)) return r end",
+    A(function(a, b, d) return a + b + d end, 3, 4,
+      function(x) return x + 1 end, 5))
+  req_negative("ret_callm_fixed_plus_vararg",
+    "return function(c, a, ...) local r = c(a, ...) return r end",
+    A(function(a, b) return a + b end, 3, 4))
   req_negative("ret_callt_return",
     "return function(c, x) return c(x) end",
     A(function(x) return x * 2 end, 5))
@@ -2179,15 +2196,12 @@ do
   req_negative("ret_call_b0_table",
     "return function(c, x) local t = {c(x)} return t[1] end",
     A(function(x) return x + 1 end, 5))
-  req_negative("ret_call_c3_two_args_result",
-    "return function(c, a, b) local r = c(a, b) return r end",
+  req_negative("ret_call_multiarg_b0_table",
+    "return function(c, a, b) local t = {c(a, b)} return t[1] end",
     A(function(a, b) return a + b end, 3, 4))
-  req_negative("ret_call_c3_two_args_stmt",
-    "return function(c, a, b) c(a, b) return 1 end",
-    A(function(a, b) return a + b end, 3, 4))
-  req_negative("ret_call_c4_three_args",
-    "return function(c, a, b, d) local r = c(a, b, d) return r end",
-    A(function(a, b, d) return a + b + d end, 1, 2, 3))
+  req_negative("ret_call_multiarg_result2",
+    "return function(c, a, b) local x, y = c(a, b) return x end",
+    A(function(a, b) return a + b, a * b end, 3, 4))
   local st = stats_get("H22 rejects end")
   expect_stat(st, "rejected", neg_expected_rejected - h22_reject_base,
               "H22 rejects total")
@@ -3116,6 +3130,772 @@ if INSNS_DYNAMIC and M2.w_call1 and M2.w_add1 then
   check(d1 > 0 and d1 == d2,
         "H26 nested dynamic xi_insns deterministic (" .. fmt(d1) .. " vs " ..
         fmt(d2) .. ")")
+end
+
+-- ---------------------------------------------------------------------------
+-- H27: fixed multi-argument CALL (2/3/4 args) under amended M2 contract.
+-- Positive differential, strict abort, GC/rooting, stats, dump/reload,
+-- repeated calls, hook honesty and frame-bound large-arity coverage.
+-- ---------------------------------------------------------------------------
+stats_reset("H27 multiarg start")
+do
+  local F = {}
+  local function mk(name, src)
+    local fn, w = need_expr("h27_" .. name, src)
+    return fn, w
+  end
+
+  F.c2, F.wc2 = mk("c2", "function(a, b) return a * 10 + b end")
+  F.c3, F.wc3 = mk("c3", "function(a, b, c) return a * 100 + b * 10 + c end")
+  F.c4, F.wc4 = mk("c4",
+    "function(a, b, c, d) return a * 1000 + b * 100 + c * 10 + d end")
+  F.add2, F.wadd2 = mk("add2", "function(a, b) return a + b end")
+  F.add3, F.wadd3 = mk("add3", "function(a, b, c) return a + b + c end")
+  F.add4, F.wadd4 = mk("add4",
+    "function(a, b, c, d) return a + b + c + d end")
+  F.c2m4, F.wc2m4 = mk("c2m4",
+    "function(a, b) return a, b, a + b, nil end")
+  F.c3m4, F.wc3m4 = mk("c3m4",
+    "function(a, b, c) return a, b, c, nil end")
+  F.c4m4, F.wc4m4 = mk("c4m4",
+    "function(a, b, c, d) return a, b, c, d end")
+  F.c2z, F.wc2z = mk("c2z", "function(a, b) return end")
+  F.c3z, F.wc3z = mk("c3z", "function(a, b, c) return end")
+  F.c4z, F.wc4z = mk("c4z", "function(a, b, c, d) return end")
+
+  F.call2r, F.wcall2r = mk("call2r",
+    "function(callee, a, b) local r = callee(a, b) return r end")
+  F.call2s, F.wcall2s = mk("call2s",
+    "function(callee, a, b) callee(a, b) return 12 end")
+  F.call3r, F.wcall3r = mk("call3r",
+    "function(callee, a, b, c) local r = callee(a, b, c) return r end")
+  F.call3s, F.wcall3s = mk("call3s",
+    "function(callee, a, b, c) callee(a, b, c) return 13 end")
+  F.call4r, F.wcall4r = mk("call4r",
+    "function(callee, a, b, c, d) local r = callee(a, b, c, d) return r end")
+  F.call4s, F.wcall4s = mk("call4s",
+    "function(callee, a, b, c, d) callee(a, b, c, d) return 14 end")
+
+  F.chain_multi, F.wchain_multi = mk("chain_multi",
+    "function(c2, c3, c4, x) local a = c2(x, 2) local b = c3(a, 3, 4) " ..
+    "local d = c4(b, 5, 6, 7) return d end")
+  F.mid2, F.wmid2 = mk("mid2",
+    "function(f, a, b) local r = f(a, b) return r + 1 end")
+  F.outer2, F.wouter2 = mk("outer2",
+    "function(mid, f, a, b) local r = mid(f, a, b) return r * 2 end")
+
+  F.tread4, F.wtread4 = mk("tread4",
+    "function(a, b, t, d) return a + t[1] + b + d end")
+  F.rootcal, F.wrootcal = mk("rootcal",
+    "function(t1, n, s, t2) local r = {} r.t1 = t1 r.n = n + 1 " ..
+    "r.s = s r.t2 = t2 local extra = {} extra[1] = r extra[2] = s " ..
+    "return extra end")
+  F.rootcaller, F.wrootcaller = mk("rootcaller",
+    "function(callee, t1, n, s, t2) local a = {} a[1] = t1 " ..
+    "local b = {} b[1] = s local res = callee(t1, n, s, t2) " ..
+    "local out = {} out[1] = res out[2] = a out[3] = b out[4] = t2 " ..
+    "return out end")
+  F.abort_caller4, F.wabort_caller4 = mk("abort_caller4",
+    "function(callee, input, a, b, d) local loc = {} loc.a = input.a " ..
+    "loc[1] = a loc.k = \"pre\" local r = callee(a, b, d, a + b) " ..
+    "loc.k = r return loc, input.a, input.b end")
+  F.abort_err_multi, F.wabort_err_multi = mk("abort_err_multi",
+    "function(callee, input1, input2, a, b) local loc = {} " ..
+    "loc.a = input1.a local r = callee(input1, input2, a, b) " ..
+    "loc.r = r return loc, input1.a end")
+
+  local pchunk = load_chunk("h27_plain_factory", [[
+    return function()
+      local hits = 0
+      local function p2(a, b) hits = hits + 1; return a + b end
+      local function p3(a, b, c) hits = hits + 1; return a + b + c end
+      local function p4(a, b, c, d)
+        hits = hits + 1; return a + b + c + d
+      end
+      return { p2 = p2, p3 = p3, p4 = p4,
+               get = function() return hits end,
+               reset = function() hits = 0 end }
+    end
+  ]])
+  local pfac = pchunk
+  local P = type(pfac) == "function" and pfac() or nil
+
+  local CASE = {
+    { n = 2, r = F.call2r, wr = F.wcall2r, s = F.call2s, ws = F.wcall2s,
+      cal = F.c2, wcal = F.wc2, m4 = F.c2m4, wm4 = F.wc2m4,
+      z = F.c2z, wz = F.wc2z, guard = F.add2, wguard = F.wadd2,
+      plain = P and P.p2 or nil, stmt = 12 },
+    { n = 3, r = F.call3r, wr = F.wcall3r, s = F.call3s, ws = F.wcall3s,
+      cal = F.c3, wcal = F.wc3, m4 = F.c3m4, wm4 = F.wc3m4,
+      z = F.c3z, wz = F.wc3z, guard = F.add3, wguard = F.wadd3,
+      plain = P and P.p3 or nil, stmt = 13 },
+    { n = 4, r = F.call4r, wr = F.wcall4r, s = F.call4s, ws = F.wcall4s,
+      cal = F.c4, wcal = F.wc4, m4 = F.c4m4, wm4 = F.wc4m4,
+      z = F.c4z, wz = F.wc4z, guard = F.add4, wguard = F.wadd4,
+      plain = P and P.p4 or nil, stmt = 14 },
+  }
+
+  local function case_args(n, base)
+    base = base or 3
+    if n == 2 then return base, base + 1 end
+    if n == 3 then return base, base + 1, base + 2 end
+    return base, base + 1, base + 2, base + 3
+  end
+  local function cval(n, base)
+    base = base or 3
+    if n == 2 then return base * 10 + (base + 1)
+    elseif n == 3 then
+      return base * 100 + (base + 1) * 10 + (base + 2)
+    else
+      return base * 1000 + (base + 1) * 100 + (base + 2) * 10 + (base + 3)
+    end
+  end
+
+  local prereq = F.wcall2r and F.wcall3r and F.wcall4r and
+    F.wcall2s and F.wcall3s and F.wcall4s and
+    F.wc2 and F.wc3 and F.wc4 and F.wadd2 and F.wadd3 and F.wadd4 and
+    F.wc2m4 and F.wc3m4 and F.wc4m4 and F.wc2z and F.wc3z and F.wc4z and
+    F.wchain_multi and F.wmid2 and F.wouter2 and F.wtread4 and
+    F.wrootcal and F.wrootcaller and F.wabort_caller4 and F.wabort_err_multi
+  if check(prereq and type(P) == "table",
+           "H27 prerequisite wrappers compile (2/3/4 args, chains, root, abort)")
+  then
+    -- Positive 0/1-result calls for all arities: wrapper callee result,
+    -- statement discard, multi-result truncation/discard, zero-return callee.
+    for _, e in ipairs(CASE) do
+      local ro, rw = nested_check("H27 " .. e.n .. "arg wrapper result",
+        e.wr, e.r, A(e.wcal, case_args(e.n, 3)), "xi")
+      check(rw.ok and rw.res.n == 1 and rw.res[1] == cval(e.n, 3),
+            "H27 " .. e.n .. "arg wrapper result explicit " .. fmt(cval(e.n, 3)))
+
+      ro, rw = nested_check("H27 " .. e.n .. "arg wrapper stmt",
+        e.ws, e.s, A(e.wcal, case_args(e.n, 3)), "xi")
+      check(rw.ok and rw.res.n == 1 and rw.res[1] == e.stmt,
+            "H27 " .. e.n .. "arg wrapper stmt explicit " .. fmt(e.stmt))
+
+      ro, rw = nested_check("H27 " .. e.n .. "arg result trunc m4",
+        e.wr, e.r, A(e.wm4, case_args(e.n, 3)), "xi")
+      check(rw.ok and rw.res.n == 1 and rw.res[1] == 3,
+            "H27 " .. e.n .. "arg result trunc first=3")
+
+      ro, rw = nested_check("H27 " .. e.n .. "arg stmt discard m4",
+        e.ws, e.s, A(e.wm4, case_args(e.n, 3)), "xi")
+      check(rw.ok and rw.res.n == 1 and rw.res[1] == e.stmt,
+            "H27 " .. e.n .. "arg stmt discard m4 keeps stmt value")
+
+      ro, rw = nested_check("H27 " .. e.n .. "arg result zero",
+        e.wr, e.r, A(e.wz, case_args(e.n, 3)), "xi")
+      check(rw.ok and rw.res.n == 1 and rw.res[1] == nil,
+            "H27 " .. e.n .. "arg result zero -> nil")
+
+      ro, rw = nested_check("H27 " .. e.n .. "arg stmt zero",
+        e.ws, e.s, A(e.wz, case_args(e.n, 3)), "xi")
+      check(rw.ok and rw.res.n == 1 and rw.res[1] == e.stmt,
+            "H27 " .. e.n .. "arg stmt zero keeps stmt value")
+    end
+
+    -- Nested multi-argument chains: sequential 2/3/4 nested calls in one
+    -- caller, and a 3-level wrapper->wrapper->wrapper chain.
+    local ro, rw = nested_check("H27 nested chain 2/3/4", F.wchain_multi,
+      F.chain_multi, A(F.wadd2, F.wadd3, F.wadd4, 1), "xi")
+    check(rw.ok and rw.res.n == 1 and rw.res[1] == 28,
+          "H27 nested chain 2/3/4 explicit result 28")
+
+    ro, rw = nested_check("H27 nested 3-level multiarg", F.wouter2,
+      F.outer2, A(F.wmid2, F.wadd2, 3, 4), "xi")
+    check(rw.ok and rw.res.n == 1 and rw.res[1] == 16,
+          "H27 nested 3-level multiarg explicit result 16")
+
+    -- Wrapper vs non-wrapper targets per arity: plain Lua (hit count),
+    -- C/fast function, callable table with __call, nil and table.
+    P.reset()
+    local chits = 0
+    local callable = setmetatable({}, {
+      __call = function(self, a, b, c, d)
+        chits = chits + 1
+        return (a or 0) + (b or 0) + (c or 0) + (d or 0)
+      end
+    })
+    for _, e in ipairs(CASE) do
+      P.reset()
+      local rpo, rpw = nested_check("H27 " .. e.n .. "arg plain target",
+        e.wr, e.r, A(e.plain, case_args(e.n, 2)), "runtime")
+      local want_plain = e.n == 2 and (2 + 3) or
+        (e.n == 3 and (2 + 3 + 4) or (2 + 3 + 4 + 5))
+      check(rpw.ok and rpw.res.n == 1 and rpw.res[1] == want_plain,
+            "H27 " .. e.n .. "arg plain target explicit result")
+      check(P.get() == 2,
+            "H27 " .. e.n .. "arg plain target called once per invocation (" ..
+            fmt(P.get()) .. ")")
+
+      local c_targets = {
+        [2] = A(math.max, 3, 9),
+        [3] = A(math.max, 2, 8, 5),
+        [4] = A(math.max, 1, 7, 3, 9)
+      }
+      local want_c = { [2] = 9, [3] = 8, [4] = 9 }
+      local rco, rcw = nested_check("H27 " .. e.n .. "arg C target",
+        e.wr, e.r, c_targets[e.n], "runtime")
+      check(rcw.ok and rcw.res.n == 1 and rcw.res[1] == want_c[e.n],
+            "H27 " .. e.n .. "arg C target explicit result")
+
+      chits = 0
+      local co = run(e.r, A(callable, case_args(e.n, 1)))
+      local ho = chits
+      chits = 0
+      local cb = stats_get("H27 " .. e.n .. "arg callable before")
+      local ca = run(e.wr, A(callable, case_args(e.n, 1)))
+      local hw = chits
+      local cae = stats_get("H27 " .. e.n .. "arg callable after")
+      check_results("H27 " .. e.n .. "arg callable differential", co, ca)
+      local want_call = e.n == 2 and 3 or (e.n == 3 and 6 or 10)
+      check(ca.ok and ca.res.n == 1 and ca.res[1] == want_call,
+            "H27 " .. e.n .. "arg callable explicit result")
+      check(ho == 1 and hw == 1,
+            "H27 " .. e.n .. "arg callable __call hits 1/1 (" .. fmt(ho) ..
+            "/" .. fmt(hw) .. ")")
+      counter_runtime_fallback(cb, cae, "H27 " .. e.n .. "arg callable fallback")
+
+      local rno, rnw = nested_check("H27 " .. e.n .. "arg nil target",
+        e.wr, e.r, A(nil, case_args(e.n, 2)), "runtime")
+      check(not rno.ok and not rnw.ok,
+            "H27 " .. e.n .. "arg nil target errors exact")
+      local rto, rtw = nested_check("H27 " .. e.n .. "arg table target",
+        e.wr, e.r, A({}, case_args(e.n, 2)), "runtime")
+      check(not rto.ok and not rtw.ok,
+            "H27 " .. e.n .. "arg noncallable table errors exact")
+    end
+
+    -- Strict callee entry guard abort with multiargs (numeric guard fails on
+    -- a table argument; metamethod side effect exactly once; stats exact).
+    for _, e in ipairs(CASE) do
+      local hits = 0
+      local mt = setmetatable({}, {
+        __add = function(a, b)
+          hits = hits + 1
+          return 55
+        end
+      })
+      local function mtargs()
+        if e.n == 2 then return 1, mt
+        elseif e.n == 3 then return 1, mt, 3
+        else return 1, 2, mt, 4 end
+      end
+      hits = 0
+      local roo = run(e.r, A(e.wguard, mtargs()))
+      local hoo = hits
+      hits = 0
+      local eb = stats_get("H27 " .. e.n .. "arg entry abort before")
+      local rww = run(e.wr, A(e.wguard, mtargs()))
+      local hww = hits
+      local ea = stats_get("H27 " .. e.n .. "arg entry abort after")
+      check_results("H27 " .. e.n .. "arg entry abort differential", roo, rww)
+      local want_ab = e.n == 2 and 55 or (e.n == 3 and 58 or 59)
+      check(rww.ok and rww.res.n == 1 and rww.res[1] == want_ab,
+            "H27 " .. e.n .. "arg entry abort explicit " .. fmt(want_ab))
+      check(hoo == 1 and hww == 1,
+            "H27 " .. e.n .. "arg entry abort __add hits 1/1 (" .. fmt(hoo) ..
+            "/" .. fmt(hww) .. ")")
+      expect_stat(ea, "fallbacks", eb.fallbacks + 2,
+                  "H27 " .. e.n .. "arg entry abort fallbacks")
+      expect_stat(ea, "executed", eb.executed,
+                  "H27 " .. e.n .. "arg entry abort executed")
+      for _, k in ipairs(EXTRA_STAT_FIELDS) do
+        if eb[k] ~= nil and ea[k] ~= nil then
+          expect_stat(ea, k, eb[k] + 1, "H27 " .. e.n .. "arg entry abort " .. k)
+        end
+      end
+      if INSNS_DYNAMIC then
+        check(ea.xi_insns > eb.xi_insns,
+              "H27 " .. e.n .. "arg entry abort dynamic xi_insns increases")
+      end
+    end
+
+    -- Multiarg callee with table parameter guard at a middle position: raw
+    -- table without metatable is accepted strictly; metatable entry guard
+    -- falls back and invokes __index exactly once.
+    local plain_tab = { 10 }
+    local rop, rwp = nested_check("H27 4arg table param accepted",
+      F.wcall4r, F.call4r, A(F.wtread4, 1, 2, plain_tab, 4), "xi")
+    check(rwp.ok and rwp.res.n == 1 and rwp.res[1] == 17,
+          "H27 4arg table param accepted result 17")
+
+    local tihits = 0
+    local mtab = setmetatable({}, {
+      __index = function(t, k)
+        tihits = tihits + 1
+        return 10
+      end
+    })
+    tihits = 0
+    local rto8 = run(F.call4r, A(F.wtread4, 1, 2, mtab, 4))
+    local tio = tihits
+    tihits = 0
+    local tb8 = stats_get("H27 4arg table guard abort before")
+    local rtw8 = run(F.wcall4r, A(F.wtread4, 1, 2, mtab, 4))
+    local tiw = tihits
+    local ta8 = stats_get("H27 4arg table guard abort after")
+    check_results("H27 4arg table guard abort differential", rto8, rtw8)
+    check(rtw8.ok and rtw8.res.n == 1 and rtw8.res[1] == 17 and
+          tio == 1 and tiw == 1,
+          "H27 4arg table guard abort result 17 / __index hits 1/1 (" ..
+          fmt(tio) .. "/" .. fmt(tiw) .. ")")
+    expect_stat(ta8, "fallbacks", tb8.fallbacks + 2,
+                "H27 4arg table guard abort fallbacks")
+    expect_stat(ta8, "executed", tb8.executed,
+                "H27 4arg table guard abort executed")
+    for _, k in ipairs(EXTRA_STAT_FIELDS) do
+      if tb8[k] ~= nil and ta8[k] ~= nil then
+        expect_stat(ta8, k, tb8[k] + 1, "H27 4arg table guard abort " .. k)
+      end
+    end
+
+    -- Strict callee mid-run guard abort with multiargs via upvalue metatable;
+    -- entry numeric guards pass, arithmetic guard fails mid-run, fallback
+    -- executes the side effect exactly once with exact stats.
+    local mhits = 0
+    local mmt = setmetatable({}, {
+      __add = function(a, b)
+        mhits = mhits + 1
+        return 55
+      end
+    })
+    local afchunk = load_chunk("h27_abort_uv_factory", [[
+      return function(xi, mt)
+        local up = mt
+        local function c2(a, b) return a + b + up end
+        local function c3(a, b, d) return a + b + d + up end
+        local function c4(a, b, d, e) return a + b + d + e + up end
+        local w2, e2 = xi.compile(c2)
+        if not w2 then return nil, e2 end
+        local w3, e3 = xi.compile(c3)
+        if not w3 then return nil, e3 end
+        local w4, e4 = xi.compile(c4)
+        if not w4 then return nil, e4 end
+        return { c2 = c2, w2 = w2, c3 = c3, w3 = w3, c4 = c4, w4 = w4 }
+      end
+    ]])
+    local afac = afchunk
+    local ares = type(afac) == "function" and afac(xi, mmt) or nil
+    if check(type(ares) == "table", "H27 midrun abort factory compiles") then
+      local AB = {
+        { n = 2, r = F.call2r, wr = F.wcall2r, cal = ares.c2, wcal = ares.w2,
+          args = { 1, 2 } },
+        { n = 3, r = F.call3r, wr = F.wcall3r, cal = ares.c3, wcal = ares.w3,
+          args = { 1, 2, 3 } },
+        { n = 4, r = F.call4r, wr = F.wcall4r, cal = ares.c4, wcal = ares.w4,
+          args = { 1, 2, 3, 4 } },
+      }
+      for _, e in ipairs(AB) do
+        local aargs = A()
+        for i = 1, e.n do aargs[i] = e.args[i] end
+        aargs.n = e.n
+        local aa = A(e.wcal, unpack_fn(aargs, 1, e.n))
+        mhits = 0
+        local aro = run(e.r, aa)
+        local aho = mhits
+        mhits = 0
+        local mb = stats_get("H27 " .. e.n .. "arg midrun abort before")
+        local arw = run(e.wr, aa)
+        local ahw = mhits
+        local ma = stats_get("H27 " .. e.n .. "arg midrun abort after")
+        check_results("H27 " .. e.n .. "arg midrun abort differential",
+          aro, arw)
+        check(arw.ok and arw.res.n == 1 and arw.res[1] == 55,
+              "H27 " .. e.n .. "arg midrun abort result 55")
+        check(aho == 1 and ahw == 1,
+              "H27 " .. e.n .. "arg midrun abort __add hits 1/1 (" ..
+              fmt(aho) .. "/" .. fmt(ahw) .. ")")
+        expect_stat(ma, "fallbacks", mb.fallbacks + 2,
+                    "H27 " .. e.n .. "arg midrun abort fallbacks")
+        expect_stat(ma, "executed", mb.executed,
+                    "H27 " .. e.n .. "arg midrun abort executed")
+        for _, k in ipairs(EXTRA_STAT_FIELDS) do
+          if mb[k] ~= nil and ma[k] ~= nil then
+            expect_stat(ma, k, mb[k] + 2,
+                        "H27 " .. e.n .. "arg midrun abort " .. k)
+          end
+        end
+        if INSNS_DYNAMIC then
+          check(ma.xi_insns > mb.xi_insns,
+                "H27 " .. e.n .. "arg midrun abort dynamic xi_insns")
+        else
+          expect_stat(ma, "xi_insns", mb.xi_insns,
+                      "H27 " .. e.n .. "arg midrun abort static xi_insns")
+        end
+      end
+    end
+
+    -- Caller table/argument rooting across multiarg nested calls and GC.
+    do
+      local t1 = { id = "t1", keep = 1 }
+      local t2 = { id = "t2", keep = 2 }
+      local snap1 = snapshot_table(t1)
+      local snap2 = snapshot_table(t2)
+      local ro9, rw9 = nested_check("H27 caller table/arg rooting",
+        F.wrootcaller, F.rootcaller,
+        A(F.wrootcal, t1, 5, "h27-root-str", t2), "xi")
+      if check(rw9.ok and rw9.res.n == 1 and type(rw9.res[1]) == "table",
+               "H27 caller table/arg rooting result shape") then
+        local out = rw9.res[1]
+        local r = out[1][1]
+        check(type(r) == "table" and raw_ident(r.t1, t1) and
+              raw_ident(r.t2, t2) and r.n == 6 and r.s == "h27-root-str" and
+              out[1][2] == "h27-root-str",
+              "H27 caller table/arg rooting callee result fields")
+        check(raw_ident(out[2][1], t1) and out[3][1] == "h27-root-str" and
+              raw_ident(out[4], t2),
+              "H27 caller table/arg rooting caller container identity")
+      end
+      check(table_unchanged(t1, snap1) and table_unchanged(t2, snap2),
+            "H27 caller table/arg rooting input tables unchanged")
+
+      collectgarbage("collect")
+      local kept = {}
+      local bad = 0
+      local N = 120
+      local rb0 = stats_get("H27 rooting GC loop before")
+      for i = 1, N do
+        local ia = { id = i, tag = "in1" }
+        local ib = { id = i, tag = "in2" }
+        local is = "h27-gc-" .. i
+        local isa = snapshot_table(ia)
+        local isb = snapshot_table(ib)
+        local rr = run(F.wrootcaller, A(F.wrootcal, ia, i, is, ib))
+        if not (rr.ok and rr.res.n == 1 and type(rr.res[1]) == "table") then
+          bad = bad + 1
+        else
+          local o = rr.res[1]
+          local rv = o[1][1]
+          if not (type(rv) == "table" and raw_ident(rv.t1, ia) and
+                  raw_ident(rv.t2, ib) and rv.n == i + 1 and rv.s == is and
+                  o[1][2] == is and raw_ident(o[2][1], ia) and
+                  o[3][1] == is and raw_ident(o[4], ib)) then
+            bad = bad + 1
+          end
+        end
+        if not table_unchanged(ia, isa) or not table_unchanged(ib, isb) then
+          bad = bad + 1
+        end
+        if i % 37 == 0 then
+          kept[#kept + 1] = { out = rr.res[1], a = ia, b = ib, s = is, i = i,
+                              sa = isa, sb = isb }
+        end
+        if i % 11 == 0 then collectgarbage("step") end
+        if i % 45 == 0 then collectgarbage("collect") end
+      end
+      collectgarbage("collect")
+      check(bad == 0, "H27 caller table/arg rooting GC stress bad=" .. fmt(bad))
+      for _, k in ipairs(kept) do
+        local o = k.out
+        local rv = o[1][1]
+        check(type(rv) == "table" and raw_ident(rv.t1, k.a) and
+              raw_ident(rv.t2, k.b) and rv.n == k.i + 1 and rv.s == k.s and
+              raw_ident(o[2][1], k.a) and o[3][1] == k.s and
+              raw_ident(o[4], k.b) and table_unchanged(k.a, k.sa) and
+              table_unchanged(k.b, k.sb),
+              "H27 caller table/arg rooting kept result #" .. k.i ..
+              " intact after GC")
+      end
+      local rb1 = stats_get("H27 rooting GC loop after")
+      expect_stat(rb1, "fallbacks", rb0.fallbacks,
+                  "H27 rooting GC loop fallbacks")
+      expect_stat(rb1, "executed", rb0.executed + N * NESTED_EXEC_DELTA,
+                  "H27 rooting GC loop executed")
+      expect_stat(rb1, "compiled", rb0.compiled,
+                  "H27 rooting GC loop compiled")
+      expect_stat(rb1, "rejected", rb0.rejected,
+                  "H27 rooting GC loop rejected")
+      for _, k in ipairs(EXTRA_STAT_FIELDS) do
+        if rb0[k] ~= nil and rb1[k] ~= nil then
+          expect_stat(rb1, k, rb0[k], "H27 rooting GC loop " .. k)
+        end
+      end
+      if INSNS_DYNAMIC then
+        check(rb1.xi_insns > rb0.xi_insns,
+              "H27 rooting GC loop dynamic xi_insns increases")
+      else
+        expect_stat(rb1, "xi_insns", rb0.xi_insns,
+                    "H27 rooting GC loop static xi_insns")
+      end
+    end
+
+    -- Multiarg abort caller local table mutations discarded and input/args
+    -- rooted while aborting; side effect once and stats exact.
+    do
+      local inp = { a = 9, b = "keep" }
+      local snap = snapshot_table(inp)
+      local abmf = load_chunk("h27_abort4_factory", [[
+        return function(xi)
+          local hits = 0
+          local mt = setmetatable({}, {
+            __add = function(a, b) hits = hits + 1; return 55 end
+          })
+          local up = mt
+          local function c4(a, b, d, e) return a + b + d + e + up end
+          local w, err = xi.compile(c4)
+          if not w then return nil, err end
+          return { c = c4, w = w, get = function() return hits end,
+                   reset = function() hits = 0 end, mt = mt }
+        end
+      ]])
+      local abfac = abmf
+      local abres = type(abfac) == "function" and abfac(xi) or nil
+      if check(type(abres) == "table" and F.wabort_caller4,
+               "H27 multiarg abort caller fixture compiles") then
+        abres.reset()
+        local aro = run(F.abort_caller4, A(abres.w, inp, 4, 5, 6))
+        local aho = abres.get()
+        local asp = snapshot_table(inp)
+        abres.reset()
+        local ab = stats_get("H27 multiarg abort caller before")
+        local arw = run(F.wabort_caller4, A(abres.w, inp, 4, 5, 6))
+        local ahw = abres.get()
+        local aa = stats_get("H27 multiarg abort caller after")
+        check_results("H27 multiarg abort caller differential", aro, arw)
+        check(table_unchanged(inp, asp) and
+              arw.ok and arw.res.n == 3 and type(arw.res[1]) == "table" and
+              arw.res[1].a == 9 and arw.res[1][1] == 4 and
+              arw.res[1].k == 55 and arw.res[2] == 9 and
+              arw.res[3] == "keep",
+              "H27 multiarg abort caller fields/input unchanged")
+        check(aho == 1 and ahw == 1,
+              "H27 multiarg abort caller __add hits 1/1 (" .. fmt(aho) ..
+              "/" .. fmt(ahw) .. ")")
+        expect_stat(aa, "fallbacks", ab.fallbacks + 2,
+                    "H27 multiarg abort caller fallbacks")
+        expect_stat(aa, "executed", ab.executed,
+                    "H27 multiarg abort caller executed")
+        for _, k in ipairs(EXTRA_STAT_FIELDS) do
+          if ab[k] ~= nil and aa[k] ~= nil then
+            expect_stat(aa, k, ab[k] + 2, "H27 multiarg abort caller " .. k)
+          end
+        end
+        if INSNS_DYNAMIC then
+          check(aa.xi_insns > ab.xi_insns,
+                "H27 multiarg abort caller dynamic xi_insns")
+        else
+          expect_stat(aa, "xi_insns", ab.xi_insns,
+                      "H27 multiarg abort caller static xi_insns")
+        end
+      end
+
+      local in1 = { a = 7 }
+      local in2 = { b = 8 }
+      local sn1 = snapshot_table(in1)
+      local sn2 = snapshot_table(in2)
+      local eo = run(F.abort_err_multi, A(F.wadd4, in1, in2, 2, 3))
+      local es1 = snapshot_table(in1)
+      local es2 = snapshot_table(in2)
+      local eb = stats_get("H27 multiarg abort error before")
+      local ew = run(F.wabort_err_multi, A(F.wadd4, in1, in2, 2, 3))
+      local ea = stats_get("H27 multiarg abort error after")
+      check_results("H27 multiarg abort error differential", eo, ew)
+      check(not eo.ok and not ew.ok,
+            "H27 multiarg abort error both error")
+      check(table_unchanged(in1, es1) and table_unchanged(in2, es2),
+            "H27 multiarg abort error input tables unchanged")
+      expect_stat(ea, "fallbacks", eb.fallbacks + 2,
+                  "H27 multiarg abort error fallbacks")
+      expect_stat(ea, "executed", eb.executed,
+                  "H27 multiarg abort error executed")
+      for _, k in ipairs(EXTRA_STAT_FIELDS) do
+        if eb[k] ~= nil and ea[k] ~= nil then
+          expect_stat(ea, k, eb[k] + 1, "H27 multiarg abort error " .. k)
+        end
+      end
+    end
+
+    -- Large fixed argument count within LuaJIT frame limit (N=120).
+    do
+      local N = 120
+      local names = {}
+      for i = 1, N do names[i] = "a" .. i end
+      local arglist = table.concat(names, ",")
+      local cal_src = "function(" .. arglist .. ") return a1 * 100 + a" ..
+        (N / 2) .. " * 10 + a" .. N .. " end"
+      local caller_src = "function(callee, " .. arglist ..
+        ") local r = callee(" .. arglist .. ") return r end"
+      local lcfn, lcw = mk("large_cal", cal_src)
+      local lkfn, lkw = mk("large_caller", caller_src)
+      if check(lcfn and lcw and lkfn and lkw,
+               "H27 large 120-arg wrappers compile") then
+        local lvals = { n = N }
+        for i = 1, N do lvals[i] = i end
+        local want_large = 1 * 100 + (N / 2) * 10 + N
+        local lro, lrw = nested_check("H27 large 120-arg nested call",
+          lkw, lkfn, A(lcw, unpack_fn(lvals, 1, N)), "xi")
+        check(lrw.ok and lrw.res.n == 1 and lrw.res[1] == want_large,
+              "H27 large 120-arg nested result " .. fmt(want_large))
+        local ldro, ldrw = call_counter("H27 large 120-arg direct callee",
+          lcw, lcfn, lvals, "xi")
+        check(ldrw.ok and ldrw.res.n == 1 and ldrw.res[1] == want_large,
+              "H27 large 120-arg direct callee result " .. fmt(want_large))
+
+        -- Dump/reload/compile invariance for large arity caller.
+        local d0 = safe_dump(lkfn, "H27 large caller dump")
+        local d1 = safe_dump(lkfn, "H27 large caller dump after compile")
+        check(d0 and d1 and d0 == d1,
+              "H27 large caller dump unchanged after compile")
+        if d0 then
+          local ok_ld, loaded = pcall(loadstring_fn, d0)
+          if check(ok_ld and type(loaded) == "function",
+                   "H27 large caller reload") then
+            check(safe_dump(loaded, "H27 large caller reloaded dump") == d0,
+                  "H27 large caller reloaded dump identical")
+            local lkwl = compile_accept(loaded, "H27 large caller reload cc")
+            if lkwl then
+              check(safe_dump(loaded, "H27 large caller recompile dump") == d0,
+                    "H27 large caller reloaded dump unchanged compile")
+              local rro = run(loaded, A(lcw, unpack_fn(lvals, 1, N)))
+              local rrw = run(lkwl, A(lcw, unpack_fn(lvals, 1, N)))
+              check_results("H27 large caller reloaded differential",
+                            rro, rrw)
+              check(rrw.ok and rrw.res.n == 1 and rrw.res[1] == want_large,
+                    "H27 large caller reloaded result " .. fmt(want_large))
+            end
+          end
+        end
+      end
+    end
+
+    -- Dump/reload/compile invariance and repeated-call stats/GC stability for
+    -- all 2/3/4-arg wrappers (caller and callee).
+    for _, e in ipairs(CASE) do
+      local d0 = safe_dump(e.r, "H27 " .. e.n .. "arg caller dump")
+      local d1 = safe_dump(e.r, "H27 " .. e.n .. "arg caller dump aft")
+      check(d0 and d1 and d0 == d1,
+            "H27 " .. e.n .. "arg caller dump unchanged after compile")
+      if d0 then
+        local ok_ld, loaded = pcall(loadstring_fn, d0)
+        if check(ok_ld and type(loaded) == "function",
+                 "H27 " .. e.n .. "arg caller reload") then
+          check(safe_dump(loaded, "H27 " .. e.n .. "arg caller loaded dump")
+                == d0,
+                "H27 " .. e.n .. "arg caller reloaded dump identical")
+          local wl = compile_accept(loaded, "H27 " .. e.n .. "arg caller recc")
+          if wl then
+            check(safe_dump(loaded, "H27 " .. e.n .. "arg caller recc dump")
+                  == d0,
+                  "H27 " .. e.n .. "arg caller reloaded dump unchanged compile")
+            local rro = run(loaded, A(e.wcal, case_args(e.n, 4)))
+            local rrw = run(wl, A(e.wcal, case_args(e.n, 4)))
+            check_results("H27 " .. e.n .. "arg caller reloaded differential",
+                          rro, rrw)
+            check(rrw.ok and rrw.res.n == 1 and
+                  rrw.res[1] == cval(e.n, 4),
+                  "H27 " .. e.n .. "arg caller reloaded result")
+          end
+        end
+      end
+
+      local dc0 = safe_dump(e.cal, "H27 " .. e.n .. "arg callee dump")
+      local dc1 = safe_dump(e.cal, "H27 " .. e.n .. "arg callee dump aft")
+      check(dc0 and dc1 and dc0 == dc1,
+            "H27 " .. e.n .. "arg callee dump unchanged after compile")
+      if dc0 then
+        local ok_ld, loaded = pcall(loadstring_fn, dc0)
+        if check(ok_ld and type(loaded) == "function",
+                 "H27 " .. e.n .. "arg callee reload") then
+          check(safe_dump(loaded, "H27 " .. e.n .. "arg callee loaded dump")
+                == dc0,
+                "H27 " .. e.n .. "arg callee reloaded dump identical")
+          local wlc = compile_accept(loaded, "H27 " .. e.n .. "arg callee recc")
+          if wlc then
+            check(safe_dump(loaded, "H27 " .. e.n .. "arg callee recc dump")
+                  == dc0,
+                  "H27 " .. e.n .. "arg callee reloaded dump unchanged compile")
+            local cro = run(loaded, A(case_args(e.n, 4)))
+            local crw = run(wlc, A(case_args(e.n, 4)))
+            check_results("H27 " .. e.n .. "arg callee reloaded differential",
+                          cro, crw)
+            check(crw.ok and crw.res.n == 1 and
+                  crw.res[1] == cval(e.n, 4),
+                  "H27 " .. e.n .. "arg callee reloaded result")
+          end
+        end
+      end
+
+      -- Repeated calls with GC: exact result/count/stats and value anchors.
+      local before = stats_get("H27 repeated " .. e.n .. "arg before")
+      local repeats = 120
+      local bad = 0
+      local sum = 0
+      local want_sum = 0
+      for i = 1, repeats do
+        local base = i
+        local args = A(e.wcal, case_args(e.n, base))
+        local want = cval(e.n, base)
+        local r = run(e.wr, args)
+        if not (r.ok and r.res.n == 1 and r.res[1] == want) then
+          bad = bad + 1
+        end
+        sum = sum + (r.ok and r.res.n == 1 and type(r.res[1]) == "number" and
+                     r.res[1] or 0)
+        want_sum = want_sum + want
+        if i % 13 == 0 then collectgarbage("step") end
+        if i % 60 == 0 then collectgarbage("collect") end
+      end
+      collectgarbage("collect")
+      local after = stats_get("H27 repeated " .. e.n .. "arg after")
+      check(bad == 0, "H27 " .. e.n .. "arg repeated bad=" .. fmt(bad))
+      check(sum == want_sum,
+            "H27 " .. e.n .. "arg repeated sum anchor " .. fmt(want_sum) ..
+            " got " .. fmt(sum))
+      expect_stat(after, "fallbacks", before.fallbacks,
+                  "H27 " .. e.n .. "arg repeated fallbacks")
+      expect_stat(after, "executed", before.executed +
+                  repeats * NESTED_EXEC_DELTA,
+                  "H27 " .. e.n .. "arg repeated executed")
+      expect_stat(after, "compiled", before.compiled,
+                  "H27 " .. e.n .. "arg repeated compiled")
+      expect_stat(after, "rejected", before.rejected,
+                  "H27 " .. e.n .. "arg repeated rejected")
+      check_extra_same(before, after, "H27 " .. e.n .. "arg repeated extra")
+      if INSNS_DYNAMIC then
+        check(after.xi_insns > before.xi_insns,
+              "H27 " .. e.n .. "arg repeated dynamic xi_insns increases")
+      else
+        expect_stat(after, "xi_insns", before.xi_insns,
+                    "H27 " .. e.n .. "arg repeated static xi_insns")
+      end
+    end
+
+    -- Hook honesty: accepted 3-arg nested call emits zero original caller/
+    -- callee line events; direct original emits lines; plain fallback line
+    -- sequence equals direct original.
+    do
+      local csrc = source_of(F.call3r)
+      local ksrc = source_of(F.c3)
+      if csrc ~= "?" and ksrc ~= "?" then
+        local smap = { [csrc] = "caller", [ksrc] = "callee" }
+        local seq, r = line_trace(smap, F.wcall3r, A(F.wc3, 1, 2, 3))
+        check(#seq == 0,
+              "H27 accepted 3arg: zero original line events (" .. #seq .. ")")
+        check(r.ok and r.res.n == 1 and r.res[1] == 123,
+              "H27 accepted 3arg hook result 123")
+        local seqa, ro = line_trace(smap, F.call3r, A(F.c3, 1, 2, 3))
+        check(#seqa > 0 and seq_has_prefix(seqa, "caller") and
+              seq_has_prefix(seqa, "callee"),
+              "H27 direct original 3arg emits caller+callee line events")
+        check_results("H27 3arg hook oracle equality", ro, r)
+
+        local phook = load_expr("h27_hook_plain3",
+          "function(a, b, c) return a + b + c end")
+        if phook then
+          smap[source_of(phook)] = "plain"
+          local seqw, rw = line_trace(smap, F.wcall3r, A(phook, 1, 2, 3))
+          local seqo, ro2 = line_trace(smap, F.call3r, A(phook, 1, 2, 3))
+          check_results("H27 plain target hook result", ro2, rw)
+          check(#seqo > 0 and seq_equal(seqo, seqw),
+                "H27 plain target fallback line seq equals original (" ..
+                #seqo .. "/" .. #seqw .. ")")
+        end
+      end
+    end
+  end
+  local hend = stats_get("H27 end")
+  stats_shape(hend, "H27 end")
 end
 
 -- ---------------------------------------------------------------------------
