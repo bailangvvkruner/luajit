@@ -236,24 +236,43 @@ assert(type(envcfg) == "boolean" or type(envcfg) == "table")
 debug.setassertdump(false)
 
 -- Structured text format via child interpreter (env and table stdout).
-local exe = "luajit"
-if arg then
-  local i = -1
-  while arg[i] ~= nil do
-    exe = arg[i]
-    i = i - 1
-  end
+local function jit_is_on() return jit.status() and true or false end
+local function expect_jit_mode()
+  local m = os.getenv("V3_JIT_MODE")
+  if m == "off" then assert(not jit_is_on(), "V3_JIT_MODE=off but JIT is on")
+  elseif m == "on" then assert(jit_is_on(), "V3_JIT_MODE=on but JIT is off") end
 end
-if not exe or exe == "" or exe:sub(1, 1) == "-" then exe = "luajit" end
+expect_jit_mode()
+local function find_exe()
+  local env = os.getenv("V3_LUAJIT_BIN")
+  if env and env ~= "" then return env end
+  if arg then
+    for i = -1, -12, -1 do
+      local a = arg[i]
+      if not a then break end
+      if not a:match("^%-") then return a end
+    end
+  end
+  return "luajit"
+end
+local exe = find_exe()
 local function shq(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 local tmp = os.tmpname()
 local function run_child(envprefix, script_text)
+  local jit_on = jit_is_on()
+  local mode = jit_on and "on" or "off"
+  local guard = jit_on and
+    "assert(jit.status() == true, 'child JIT expected on')\n" or
+    "assert(jit.status() == false, 'child JIT expected off')\n"
+  script_text = guard .. script_text
   local wf = assert(io.open(tmp, "w"))
   wf:write(script_text)
   wf:close()
-  local cmd = (envprefix or "") .. shq(exe) .. " " .. shq(tmp) .. " 2>&1"
+  local cmd = "V3_JIT_MODE=" .. mode .. " " .. (envprefix or "") ..
+              shq(exe) .. (jit_on and "" or " -joff") .. " " ..
+              shq(tmp) .. " 2>&1"
   local p = assert(io.popen(cmd, "r"))
   local out = p:read("*a")
   p:close()

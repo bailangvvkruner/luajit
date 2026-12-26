@@ -39,33 +39,44 @@ eq(~0, -1); eq(1 << 4, 16); eq(0x80000000 >> 31, 1); eq(~0 ~>> 31, -1)
 -- bit.* still works.
 local bit = require "bit"
 eq(bit.bnot(0), -1); eq(bit.band("3", 1), 1); eq(bit.bor(1, 2), 3)
--- FFI cdata floor division and bitops.
-local ffi = require "ffi"
-eq(tostring(ffi.new("int64_t", -7) // 2LL), tostring(-4LL))
-eq(tostring(ffi.new("int64_t", 7) // -2LL), tostring(-4LL))
-eq(tostring(ffi.new("int64_t", -7) // -2LL), tostring(3LL))
-eq(tostring(ffi.new("int64_t", -7) // 2), tostring(-4LL))
-eq(tostring((-7) // ffi.new("int64_t", 2)), tostring(-4LL))
-eq(tostring(ffi.new("uint64_t", 7) // 2ULL), tostring(3ULL))
-eq(tostring(ffi.new("int64_t", 7) // 0LL), tostring(ffi.new("int64_t", -9223372036854775808LL)))
-eq(tostring(ffi.new("uint64_t", 7) // 0ULL), tostring(9223372036854775808ULL))
-eq(tostring(ffi.new("int64_t", -9223372036854775808LL) // -1LL),
-   tostring(ffi.new("int64_t", -9223372036854775808LL)))
-local a = ffi.new("int64_t", 7); a //= 2LL; eq(tostring(a), tostring(3LL))
-eq(tostring(ffi.new("int64_t", 5) & 3LL), tostring(1LL))
-eq(tostring(ffi.new("uint64_t", 0xf) | 1ULL), tostring(15ULL))
-eq(tostring(~ffi.new("int64_t", 0)), tostring(-1LL))
--- FFI metatype custom metamethods.
-ffi.cdef("struct V3S { int x; };")
-local S = ffi.metatype("struct V3S", {
-  __idiv = function() return "Sdiv" end,
-  __bnot = function() return "Sbnot" end,
-  __band = function() return "Sband" end,
-  __shl = function() return "Sshl" end,
-})
-local s = S(1)
-eq(s // 1, "Sdiv"); eq(1 // s, "Sdiv"); eq(~s, "Sbnot")
-eq(s & 1, "Sband"); eq(1 & s, "Sband"); eq(s << 1, "Sshl")
+-- FFI cdata floor division and bitops (skip cleanly in no-FFI builds;
+-- the source is loaded through loadstring so 2LL/3LL tokens are never lexed
+-- by a no-FFI parser).
+local ffi_ok, ffi = pcall(require, "ffi")
+if not ffi_ok then
+  print("SKIP test_idiv_bitmm: FFI cdata cases (FFI disabled)")
+else
+  local run_ffi = assert(loadstring([[
+    return function(ffi, eq)
+      eq(tostring(ffi.new("int64_t", -7) // 2LL), tostring(-4LL))
+      eq(tostring(ffi.new("int64_t", 7) // -2LL), tostring(-4LL))
+      eq(tostring(ffi.new("int64_t", -7) // -2LL), tostring(3LL))
+      eq(tostring(ffi.new("int64_t", -7) // 2), tostring(-4LL))
+      eq(tostring((-7) // ffi.new("int64_t", 2)), tostring(-4LL))
+      eq(tostring(ffi.new("uint64_t", 7) // 2ULL), tostring(3ULL))
+      eq(tostring(ffi.new("int64_t", 7) // 0LL), tostring(ffi.new("int64_t", -9223372036854775808LL)))
+      eq(tostring(ffi.new("uint64_t", 7) // 0ULL), tostring(9223372036854775808ULL))
+      eq(tostring(ffi.new("int64_t", -9223372036854775808LL) // -1LL),
+         tostring(ffi.new("int64_t", -9223372036854775808LL)))
+      local a = ffi.new("int64_t", 7); a //= 2LL; eq(tostring(a), tostring(3LL))
+      eq(tostring(ffi.new("int64_t", 5) & 3LL), tostring(1LL))
+      eq(tostring(ffi.new("uint64_t", 0xf) | 1ULL), tostring(15ULL))
+      eq(tostring(~ffi.new("int64_t", 0)), tostring(-1LL))
+      -- FFI metatype custom metamethods.
+      ffi.cdef("struct V3S { int x; };")
+      local S = ffi.metatype("struct V3S", {
+        __idiv = function() return "Sdiv" end,
+        __bnot = function() return "Sbnot" end,
+        __band = function() return "Sband" end,
+        __shl = function() return "Sshl" end,
+      })
+      local s = S(1)
+      eq(s // 1, "Sdiv"); eq(1 // s, "Sdiv"); eq(~s, "Sbnot")
+      eq(s & 1, "Sband"); eq(1 & s, "Sband"); eq(s << 1, "Sshl")
+    end
+  ]], "=test_idiv_bitmm_ffi"))()
+  run_ffi(ffi, eq)
+end
 -- Bytecode dump/load roundtrip for appended opcode.
 local fn = loadstring("return 103 // 10, 5 & 3")
 local fn2 = assert(loadstring(string.dump(fn)))
