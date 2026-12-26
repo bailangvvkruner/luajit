@@ -65,7 +65,7 @@ KVal k_mod(KState *ks, KVal a, KVal b)
 {
   double da = num_arg(ks, a);
   double db = num_arg(ks, b);
-  long long ia, ib, r;
+  long long ia = 0, ib = 0, r = 0;
   if (!to_int64_exact(da, &ia) || !to_int64_exact(db, &ib))
     k_panic(ks, "modulo requires finite integer operands");
   if (ib == 0)
