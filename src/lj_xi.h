@@ -16,7 +16,7 @@
 #define LXIR_MAGIC		0x58495231u	/* "XIR1" */
 #define LXIR_VERSION		2u
 
-/* Conservative M0 limits. */
+/* Conservative M0/M1 limits. */
 #define LXIR_MAX_BLOCKS		2048u
 #define LXIR_MAX_INSNS		32768u
 #define LXIR_MAX_DEFS		65536u

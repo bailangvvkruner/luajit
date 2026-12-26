@@ -258,6 +258,7 @@ static uint32_t xi_emit_const(LowerCtx *c, uint32_t b, uint8_t tag,
   if (!k) { c->failed = 1; return XI_NODEF; }
   idx = c->consts.n - 1;
   k->tag = tag;
+  k->pad[0] = k->pad[1] = k->pad[2] = 0;
   k->idx = 0;
   k->num = num;
   def = xi_new_def(c);
@@ -278,6 +279,7 @@ static uint32_t xi_emit_const_str(LowerCtx *c, uint32_t b, uint32_t kgc,
   if (!k) { c->failed = 1; return XI_NODEF; }
   idx = c->consts.n - 1;
   k->tag = XI_C_STR;
+  k->pad[0] = k->pad[1] = k->pad[2] = 0;
   k->idx = kgc;
   k->num = (lua_Number)0;
   def = xi_new_def(c);
