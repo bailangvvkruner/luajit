@@ -184,6 +184,12 @@ eqcall("pattern NUL truncates", pack(true, 1, 3),
 eqcall("empty pattern NUL prefix", pack(true, 1, 0),
        string.find, "abc", z .. "xyz.", 1, false)
 eq("gmatch empty NUL prefix", #gmatch_pack("ab", z), 3)
+eqcall("match literal NUL truncates", pack(true, "a"),
+       string.match, "a" .. z .. "b", "a" .. z .. "b")
+eqcall("match trailing magic after NUL", pack(true, ""),
+       string.match, "abc", z .. ".")
+eqcall("find literal NUL not truncated", pack(true, 1, 3),
+       string.find, "a" .. z .. "b", "a" .. z .. "b", 1, false)
 
 -- ----------------------------------------------------------------------
 -- string.find / string.match options
@@ -229,6 +235,8 @@ eq("gmatch caret literal", #gmatch_pack("a^b^c", "^"), 2)
 eq("gmatch dollar end anchor", #gmatch_pack("a$b$", "$"), 1)
 eq("gmatch anchored pattern", #gmatch_pack("abc", "^a"), 0)
 eq("gmatch binary non-nul", #gmatch_pack(bin, "[^%z]+"), 2)
+eq("gmatch empty backref progress", #gmatch_pack("b", "(a*)%1"), 2)
+eq("gmatch empty backref empty source", #gmatch_pack("", "(a*)%1"), 1)
 
 -- ----------------------------------------------------------------------
 -- string.gsub replacement semantics
@@ -254,12 +262,22 @@ eqcall("gsub function nil keeps", pack(true, "a1b2", 2),
        string.gsub, "a1b2", "%d", function() return nil end)
 eqcall("gsub function false keeps", pack(true, "a1b2", 2),
        string.gsub, "a1b2", "%d", function() return false end)
+eqcall("gsub callback reentrant pattern", pack(true, "Ab", 2),
+       string.gsub, "ab", "%a", function(x)
+         local out = string.gsub(x, "a", "A")
+         local _ = string.match("zzz", "a?a?a?a?b")
+         return out
+       end)
 eqcall("gsub number replacement", pack(true, "a9b9", 2),
        string.gsub, "a1b2", "%d", 9)
 eqcall("gsub empty matches", pack(true, "-a-b-", 3),
        string.gsub, "ab", "", "-")
 eqcall("gsub empty max", pack(true, "-a-b", 2),
        string.gsub, "ab", "", "-", 2)
+eqcall("gsub max zero", pack(true, "abc", 0),
+       string.gsub, "abc", "a", "X", 0)
+eqcall("gsub max negative", pack(true, "abc", 0),
+       string.gsub, "abc", "a", "X", -1)
 eqcall("gsub anchored", pack(true, "Xaa", 1),
        string.gsub, "aaa", "^a", "X")
 eqcall("gsub anchored miss", pack(true, "baa", 0),

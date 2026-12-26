@@ -155,12 +155,13 @@ LJLIB_CF(string_dump)
 /* ------------------------------------------------------------------------ */
 /* Lua pattern compiler and matcher.
 **
-** The matcher uses an explicit DFS stack and memoizes failed states. This
-** keeps the exact greedy/lazy backtracking order and capture results of the
-** classic recursive implementation, but turns the worst case from
-** exponential into polynomial for patterns without back-references.
-** Back-references use a capture-state keyed memo table plus a bounded work
-** budget. No C recursion or heap allocation is needed for common patterns.
+** Patterns compile to compact tokens with delayed error tokens. A fast
+** recursive matcher mirrors the classic engine for the common case; an
+** explicit-stack matcher with bounded failed-state memoization and
+** runlen/DSU candidate skipping takes over when backtracking grows. This
+** turns worst cases from exponential into polynomial for patterns without
+** back-references. Back-references are bounded by a cumulative work budget.
+** Common patterns use stack buffers; large/exotic patterns fall back to heap.
 */
 
 #define L_ESC		'%'
@@ -618,15 +619,23 @@ typedef struct PatCacheEntry {
 
 #if defined(_MSC_VER)
 #define PAT_THREAD_LOCAL __declspec(thread)
+#define PAT_TLS_SUPPORTED 1
 #elif defined(__GNUC__) || defined(__clang__)
 #define PAT_THREAD_LOCAL __thread
+#define PAT_TLS_SUPPORTED 1
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define PAT_THREAD_LOCAL _Thread_local
+#define PAT_TLS_SUPPORTED 1
 #else
 #define PAT_THREAD_LOCAL
+#define PAT_TLS_SUPPORTED 0
 #endif
 
+#if PAT_TLS_SUPPORTED
 static PAT_THREAD_LOCAL PatCacheEntry pat_cache[PAT_CACHE_ENTRIES];
+#else
+/* Without TLS the bounded cache is disabled rather than shared unsafely. */
+#endif
 
 static size_t pat_efflen(const char *p, size_t maxlen)
 {
@@ -655,6 +664,7 @@ static LJ_AINLINE int pat_must_absent(const PatProg *prog, const char *s,
 {
   int mc = prog->mustchar;
   if (mc < 0) return 0;
+  if (e <= s) return 1;  /* no mandatory char in empty/invalid range */
   return memchr(s, mc, (size_t)(e - s)) == NULL;
 }
 
@@ -687,6 +697,10 @@ static LJ_AINLINE uint32_t pat_cache_index(uint32_t h)
 static LJ_AINLINE PatCacheEntry *pat_cache_find(const char *pstr,
 					       size_t plen, uint32_t h)
 {
+#if !PAT_TLS_SUPPORTED
+  (void)pstr; (void)plen; (void)h;
+  return NULL;
+#else
   PatCacheEntry *e;
   if (plen >= PAT_KEYMAX) return NULL;
   e = &pat_cache[pat_cache_index(h)];
@@ -694,10 +708,15 @@ static LJ_AINLINE PatCacheEntry *pat_cache_find(const char *pstr,
       pat_keyeq((const char *)e->key, pstr, plen))
     return e;
   return NULL;
+#endif
 }
 
 static PatProg *pat_cache_compile(const char *pstr, size_t plen, uint32_t h)
 {
+#if !PAT_TLS_SUPPORTED
+  (void)pstr; (void)plen; (void)h;
+  return NULL;
+#else
   PatCacheEntry *e;
   int nbracket = 0;
   size_t j;
@@ -715,6 +734,7 @@ static PatProg *pat_cache_compile(const char *pstr, size_t plen, uint32_t h)
   pat_fill_prog(&e->prog, e->tok, e->sets, &co);
   e->valid = 1;
   return &e->prog;
+#endif
 }
 
 static void pat_build_local(lua_State *L, const char *pstr, size_t plen,
@@ -738,6 +758,12 @@ static void pat_build_local(lua_State *L, const char *pstr, size_t plen,
     setcap = PAT_SETMAX;
   } else {
     size_t nt = plen + 2;
+    if (plen > (size_t)-1 - 2 ||
+	nt > (size_t)0xffffffffu ||
+	nt > (size_t)-1 / sizeof(PatToken) ||
+	nbracket > (size_t)0xffffffffu ||
+	nbracket > (size_t)-1 / 32)
+      lj_err_mem(L);
     tok = (PatToken *)malloc(nt * sizeof(PatToken));
     if (!tok) lj_err_mem(L);
     b->htoks = tok;
@@ -883,10 +909,24 @@ static LJ_AINLINE void pat_init_op(PatOp *op, lua_State *L, PatProg *prog,
   op->prog = prog;
   op->pbuf = pbuf;
   op->frames = NULL;
+  op->frames_cap = 0;
+  op->work = 0;
   op->memo_active = 0;
   op->memo_disabled = 0;
+  op->backtrack_seen = 0;
   op->force_iter = 0;
-  op->work = 0;
+  op->match_end = NULL;
+  op->memobits = NULL;
+  op->memo_stride = 0;
+  op->aux_bytes = 0;
+  op->memobits_bytes = 0;
+  op->runlen = NULL;
+  op->dsu = NULL;
+  op->runbuilt = NULL;
+  op->dsubuilt = NULL;
+  op->ms.level = 0;
+  op->ms.depth = 0;
+  op->ms.nundo = 0;
 }
 
 static void pat_ensure_frames(PatOp *op)
@@ -997,14 +1037,16 @@ static int pat_enable_memo(PatOp *op)
   if (!op->runlen || !op->runbuilt) goto fail;
   memset(op->runlen, 0, (size_t)n * sizeof(uint32_t *));
   memset(op->runbuilt, 0, (size_t)n);
-  size_t states = (size_t)n * (len + 1);
-  size_t bytes;
+  size_t states, bytes;
+  if (len > PAT_MEMO_MAXBITS || n == 0 ||
+      len + 1 > PAT_MEMO_MAXBITS / (size_t)n)
+    goto fail;
+  states = (size_t)n * (len + 1);
   op->dsu = (int32_t **)malloc((size_t)n * sizeof(int32_t *));
   op->dsubuilt = (uint8_t *)malloc((size_t)n);
   if (!op->dsu || !op->dsubuilt) goto fail;
   memset(op->dsu, 0, (size_t)n * sizeof(int32_t *));
   memset(op->dsubuilt, 0, (size_t)n);
-  if (states > PAT_MEMO_MAXBITS) goto fail;
   bytes = (states + 7) >> 3;
   op->memobits = (uint8_t *)malloc(bytes);
   if (!op->memobits) goto fail;
@@ -1330,8 +1372,8 @@ execute_state:
 	pat_raise(op, LJ_ERR_STRPATX);
       slot = ms->level;
       u = &ms->undo[ms->nundo++];
-      u->init = ms->capture[slot].init;
-      u->len = ms->capture[slot].len;
+      u->init = NULL;
+      u->len = CAP_UNFINISHED;  /* slot is inactive; never read below level */
       u->slot = (uint16_t)slot;
       u->oldlevel = (uint16_t)slot;
       ms->capture[slot].init = s;
@@ -1886,6 +1928,19 @@ static int str_find_aux(lua_State *L, int find)
       setintV(L->top-1, (int32_t)(q-strdata(s)) + (int32_t)p->len);
       return 2;
     }
+  } else if (!find && !lj_str_haspattern(p) &&
+	     memchr(strdata(p), ')', p->len) == NULL) {
+    /* Literal pattern for string.match(): same result as a fixed-string
+    ** search of the effective (NUL-terminated) pattern prefix. */
+    const char *pstr = strdata(p);
+    size_t elen = pat_efflen(pstr, p->len);
+    const char *q = lj_str_find(strdata(s)+st, pstr, s->len-st, elen);
+    if (q) {
+      lua_pushlstring(L, q, elen);
+      return 1;
+    }
+    setnilV(L->top-1);
+    return 1;
   } else {  /* Search for pattern. */
     PatOp op;
     PatProgBuf pbuf;
@@ -2126,24 +2181,6 @@ static void add_value(MatchState *ms, luaL_Buffer *b,
   luaL_addvalue(b);  /* add result to accumulator */
 }
 
-/* Does add_value risk raising a Lua error (and jumping out)? */
-static int add_value_risky(lua_State *L, int tr)
-{
-  if (tr == LUA_TFUNCTION || tr == LUA_TTABLE) return 1;
-  if (tr == LUA_TNUMBER) return 0;
-  if (tr == LUA_TSTRING) {
-    size_t l, i;
-    const char *news = lua_tolstring(L, 3, &l);
-    for (i = 0; i + 1 < l; i++) {
-      if (news[i] == L_ESC) {
-	i++;
-	if (news[i] >= '1' && news[i] <= '9') return 1;
-      }
-    }
-  }
-  return 0;
-}
-
 LJLIB_CF(string_gsub)
 {
   size_t srcl, plenraw;
@@ -2159,13 +2196,12 @@ LJLIB_CF(string_gsub)
   size_t plen;
   int inline_prog = 0;
   int prog_started = 0;
-  int risk;
   int no_future = 0;
   if (!(tr == LUA_TNUMBER || tr == LUA_TSTRING ||
 	tr == LUA_TFUNCTION || tr == LUA_TTABLE))
     lj_err_arg(L, 3, LJ_ERR_NOSFT);
+  memset(&op, 0, sizeof(op));
   luaL_buffinit(L, &b);
-  risk = add_value_risky(L, tr);
   plen = pat_efflen(p, plenraw);
   {
     size_t nb = 0, j;
@@ -2219,13 +2255,12 @@ LJLIB_CF(string_gsub)
     if (op.frames) pat_release_frames_heap(&op);
     if (e) {
       n++;
+      /* Drop all manual heap state before add_value/callbacks may raise or
+      ** reenter the pattern engine. Memoization can be re-enabled if a later
+      ** attempt needs it; do not permanently disable it here. */
+      if (op.memo_active) pat_release_memo(&op);
       if (!inline_prog) {
-	/* Drop the heap program before add_value/callbacks may raise. */
 	pat_free_buf(&pbuf);
-      }
-      if (risk && op.memo_active) {
-	pat_release_memo(&op);
-	op.memo_disabled = 1;
       }
       add_value(&op.ms, &b, src, e);
     } else {

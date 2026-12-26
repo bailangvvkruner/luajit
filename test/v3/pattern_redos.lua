@@ -146,6 +146,14 @@ end, function(r)
   return r[1] and r[2] == string.rep("a", 20000) and r[3] == 0 and
          r[4] == 20000
 end)
+timed("gsub callback repeated memo", 1.0, function()
+  local seg = string.rep("a", 50) .. "b"
+  local src = string.rep(seg, 20)
+  local out, n = string.gsub(src, "a?a?a?a?a?a?a?a?a?a?a?a?b", "X")
+  return out, n
+end, function(r)
+  return r[1] and r[3] == 20 and r[2] == string.rep(string.rep("a", 38) .. "X", 20)
+end)
 timed("gmatch chain missing b (50k)", 1.0, function()
   local f = string.gmatch(s50k, "a*a*a*a*a*a*a*b")
   local x = f()
