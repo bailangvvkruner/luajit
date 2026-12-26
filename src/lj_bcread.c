@@ -321,7 +321,6 @@ static void bcread_bytecode(LexState *ls, GCproto *pt, MSize sizebc)
 	      !(subop >= BC_ADDVV && subop <= BC_MODVV) &&
 	      !(subop >= BC_BAND && subop <= BC_BSAR))
 	    bcread_error(ls, LJ_ERR_BCBAD);
-	  if (subop == BC_CAT) pt->flags |= PROTO_NOJIT;  /* ..= fallback. */
 	} else if (bop == BC_VARGT) {
 	  if (!(pt->flags & PROTO_VARARG))
 	    bcread_error(ls, LJ_ERR_BCBAD);
