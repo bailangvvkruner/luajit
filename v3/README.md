@@ -1,0 +1,217 @@
+# LuaJIT v3 experimental tree (`v3/`)
+
+This directory contains the experimental LuaJIT v3 work built on top of the
+official LuaJIT 2.1 HEAD (`b82d612`). It follows Mike Pall's LuaJIT 3.0 / #1092
+directions using the official C + DynASM + Lua code base and style. It does
+**not** claim an official "LuaJIT 3.0" release or a finished #1092 rewrite:
+this is a runnable vertical slice of syntax, GC, pattern, JIT, FFI, debug,
+self-hosted SSA, CTFE, serializer, and tooling work with explicit limits.
+
+Current integration base for this README: `v3-integ` at `97bd03b` (2026-12-26
+integration wave). The documentation sync branch is `v3/docs-final-sync`
+(local docs commits on top of `97bd03b`; no remote operations were performed
+in this pass). A separate selfhost TCO/host-reentry enhancement is in progress
+on its own branch and is not part of the base counts here; selfhost numbers
+below are the base `97bd03b` figures (15 guest + 3 host-only tests).
+
+## 1. Branch / commit architecture
+
+| Ref / commit | Role |
+|---|---|
+| `b82d612` (`v3-base`) | Official LuaJIT 2.1 HEAD baseline |
+| `37b5d96`, `8838644`, `ec60bea`, `1184e50`, `403d56a`, ... | Original feature merges (syntax, GC, Global+, pattern, selfhost, FFI, JIT, instrumentation, serializer, CTFE, tooling) |
+| `ea8decd` | First integration/audit wave (fixes, cross-arch statics, no-FFI, docs/CI hardening) |
+| `1622532` | Merge selfhost v3 syntax (`v3/enhance-selfhost-syntax`, `b1bdc5d`) |
+| `d3e4b8e` | Merge FFI 128-bit bitwise/shift/div/mod (`v3/enhance-ffi128-ops`, `8717338`) |
+| `75276e2` | Merge non-x64 bitop metamethod fix + dump loader hardening (`v3/fix-critical2`, `148567c`, `a87d5c9`) |
+| `3e1503c` | Merge selfbuild fixed point / IR codec / C2 stage3 (`v3/enhance-selfbuild-fixedpoint`, `22f85d6`) |
+| `81f42a1` | Merge build/gate/matrix/ASan/crossbuild/doc_check hardening (`v3/enhance-tooling-repro`, `cccecc1`) |
+| `b8408fc` | Merge JIT frontier recording + fallback budget (`v3/enhance-jit-frontier`, `1b732ae`) |
+| `00e32a3` | Merge selfhost pruned PHI / VM plans / shared constants (`v3/enhance-selfhost-phi`, `0f6f848`) |
+| `0b85961` | Merge pattern/CTFE memory accounting (`v3/enhance-pattern-ctfe-accounting`, `0891dc4`) |
+| `d8afea0` | Merge GC caught-OOM flag restoration + matrix test (`v3/enhance-gc-matrix`, `533593e`) |
+| `97bd03b` | Current `v3-integ`: merge serializer envelope v1, C decoder hardening, fuzz (`v3/enhance-serializer-envelope`, `207a6cc`) |
+| `v3/docs-final-sync` | Documentation-only sync branch on `97bd03b` (this pass) |
+
+See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
+reported validation provenance, and detailed remaining gaps.
+
+## 2. Feature matrix (base `97bd03b`)
+
+| Area | Status at base | Entry point / docs | Key limits / notes |
+|---|---|---|---|
+| v3 syntax extensions (C) | Implemented: `//`/`//=`/`__idiv`, bitops and metamethods, compound assignments, named vararg `...name`, cdata/constants/errors | `src/lj_parse.c`, `test/v3/test_*.lua`, `doc/extensions.html` | Extended opcodes gated by `BCDUMP_F_EXT`. x64 JIT records `//`, numeric/bitwise compounds, and `..=`; `BC_VARGT` keeps `PROTO_NOJIT`; cdata/128-bit compounds fall back safely. `PROTO_BITOP` removed (legacy dump bit accepted/stripped); `PROTO_NOJIT` not serialized. |
+| Pattern rewrite + memory accounting | Implemented: token compiler, fast/iterative matcher, bounded memo/backref/gsub budgets, TLS cache, heap fallback; pattern buffers now GC-accounted | `src/lib_string.c`, `docs/PATTERN_REWRITE.md` | No optional pattern JIT; extreme patterns may return `pattern too complex` earlier than classic Lua; memo/aux caps 16 MiB/8 MiB; selfhost pattern library is separate. |
+| GC limits / profiling / hardening | Implemented additive GC API, allocator limits/emergency GC, meminfo/memprofile; caught-OOM flag restoration in finalizers/vmevents; GC matrix test | `docs/GC_API.md`, `test/v3/gc_*.lua`, `doc/extensions.html` | Extension, not a new GC algorithm; emergency GC skips finalizer/shrink; some baseline `lua5.1_test` `gc.lua` failure remains; `gc_matrix` covers weak/finalizers/limits. |
+| Global+ scope | Implemented optional default-off load-time binding, require hoisting, linter | `--global-plus*`, `LUAJIT_GLOBAL_PLUS`, `luaJIT_setglobalplus`, `docs/GLOBAL_PLUS.md` | Default-off bytecode/dump compatibility preserved; non-serializable bound table/function constants make `string.dump`/`-b` reject gracefully; `PROTO_FFI` only for real cdata constants; same-chunk snapshots. |
+| JIT telemetry / fallback frontier | Enhanced: per-state `jit.util.stats/statsreset`, `LUAJIT_JITSTATS`, `math.fmod`, `string.format("%s")`, `table.insert`, FNEW/UCLO, `//`, `..=`, `table.remove`, non-decimal `tonumber`; fallback budget test | `docs/JIT_FALLBACK.md`, `v3/tests/jit_*.lua` (9 tests) | Still trace JIT; governed fallbacks remain for local-upvalue FNEW/UCLO, `math.frexp`, pattern string functions, `table.sort`, coroutine wrap/yield, `print`, `BC_VARGT`, cdata/128-bit compounds, and trace limits. |
+| FFI completion | 64-bit bitfields (GCC x86-64 layout, packed overhang, JIT loads/stores) + 128-bit conversions/compare/add/sub/mul/neg/bitwise/shifts/`/`/`%`/`//` | `docs/FFI_V3.md`, `test/v3/ffi_*.lua`, `test/v3/test_ffi128_ops.lua` | `^` power, `bit.*` on 128-bit, 128-bit bitfields, by-value 128-bit C ABI/callbacks, and specialized 128-bit JIT IR are unsupported (clean errors/fallback); #27/#28/#29/#57 not done. |
+| Instrumentation / debugging | Limited subset: `debug.vmstate/vmstats`, `jit.util.vmstats`, extended `funcinfo`, assert dump, source-line breakpoints | `docs/VM_INTROSPECTION.md`, `test/v3/instr_*.lua` | Breakpoints are interpreter line checks with `PROTO_NOJIT` (not mcode patching); assert dump default off; new introspection schema is experimental. |
+| Self-hosted SSA VM prototype | Pure Lua compiler, SSA IR/verifier, deterministic line/metadata dump, versioned binary IR codec v1, interpreter/builtins subset, stage0-3 bootstrap, all-module C0/C1/C2 fixed point, stage3 guest C2/nested VM2, pruned/forwarded PHIs, cached VM PHI plans, shared frame constants, v3 syntax slice | `selfhost/README.md`, `docs/selfhost-ssa-report.md` | Runs on host LuaJIT (`loadfile`/io/os/arg, VM0, lib primitives); no standalone ELF/C seed/IR loader; incomplete builtins/GC/coroutines/io/os/debug/ffi/load; no guest TCO at base; partial error metadata; v3 syntax only a slice; codec verify smoke binds host `ir0`. |
+| CTFE prototype | Pure Lua sandbox evaluator with step/time/depth/memory/string/output limits, deterministic Lua-literal/JSON output, deterministic serialization budgets | `ctfe/README.md`, `docs/CTFE_PROTOTYPE.md`, `test/v3/ctfe_*.lua` | Cooperative in-process sandbox, not OS isolation; not wired into the C compiler/IR/JIT; independent encoder kept alongside serializer; no macro syntax or dependency graph. |
+| Serializer prototype | Deterministic pure-Lua JSON, versioned/checksummed envelope v1 (`LJ3S`), C `lj_serialize.c` decoder bounds/count hardening, deterministic fuzz/mutation matrix | `serializer/README.md`, `docs/SERIALIZER_ENVELOPE.md`, `test/v3/serializer_*.lua` | Envelope is Lua-only (not integrated into C compiler/IR/selfhost/cache); C binary wire format unchanged/unversioned; single-frame/streaming/schema gaps; ADLER-32 not cryptographic. |
+| Dump loader / compatibility | Hardened `lj_bcread.c` bounds/ULEB/counts/opcode operands; `dump_compat.lua` matrix; legacy `0x80` accepted/stripped; `BCDUMP_F_EXT` gating | `src/lj_bcread.c`, `test/v3/dump_compat.lua`, `docs/JIT_FALLBACK.md` | Extension dumps require v3-aware loader; old v3 loaders reject/NOJIT them; standard source/dump behavior preserved; malformed dumps rejected. |
+| Tooling / reproducibility / CI | `gate.sh`, `ci.sh`, `asan.sh`, `matrix.sh`, `crossbuild.sh`, `doc_check.sh`, workflow template; isolated `.relver` materialization; Makefile deps/ARM asserts; matrix default/noffi/gc64 | `scripts/README.md`, `docs/CI_GATE.md`, `.github/workflows/v3.yml` | Reported validation (not rerun in docs pass): crossbuild all-target `pass=14 skip=5 fail=0`, static clang/forced-fallback `pass=14 skip=0 fail=0`; matrix `pass=60 skip=3 fail=0`. ASan leak off by default; cross-arch runtime remains environment-dependent. |
+
+## 3. Build and self-test quickstart
+
+Prerequisites: Linux, `bash`, GNU `make`, a C compiler (`gcc` or `clang`),
+coreutils `timeout`, and `git` for version derivation (or a pre-materialized
+numeric `.relver`). No network access is needed except to install toolchains.
+When sharing a builder host, wrap invocations in an external lock/timeout
+(for example `flock /path/to/run.lock ...`); scripts are serial internally and
+only `make` uses `-j$V3_JOBS`.
+
+```sh
+# Build from the repository checkout root
+make clean && make -j"${V3_JOBS:-2}"
+./src/luajit -v                      # expects LuaJIT 2.1.<commit-epoch>, not ROLLING
+
+# Minimal correctness gate (missing external arena/benches are SKIP)
+V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
+  ./v3/scripts/gate.sh ./src/luajit
+
+# Quick CI smoke: incremental build, test/v3 44 scripts x2 modes, 9 JIT tests
+./v3/scripts/ci.sh --quick
+
+# Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
+V3_CHECK_LJ2=1 ./v3/scripts/gate.sh ./src/luajit
+./v3/scripts/ci.sh
+
+# Individual component tests
+./src/luajit test/v3/test_compound3.lua
+./src/luajit -joff test/v3/test_compound3.lua
+./src/luajit test/v3/serializer_fuzz.lua && ./src/luajit -joff test/v3/serializer_fuzz.lua
+./src/luajit test/v3/ctfe_core.lua && ./src/luajit -joff test/v3/ctfe_memory.lua
+./src/luajit v3/tests/jit_fallback_budget.lua
+LUAJIT=./src/luajit sh v3/selfhost/run_tests.sh
+
+# Isolated build variants / sanitizers / cross checks
+./v3/scripts/asan.sh                 # ASan+UBSan static copy; leak check off by default
+ASAN_DETECT_LEAKS=1 ./v3/scripts/asan.sh
+./v3/scripts/matrix.sh               # default / no-FFI / GC64 isolated copies
+./v3/scripts/crossbuild.sh           # all targets; missing toolchains SKIP full run
+
+# Documentation consistency (must pass 0 failures)
+bash v3/scripts/doc_check.sh
+for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
+sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
+```
+
+Test counts at base `97bd03b` (measured from the tree; runtime pass results in
+branch reports, not re-run by the docs pass):
+
+- `test/v3/*.lua`: **46 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2. Two are internal benchmarks
+  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all
+  46 x default/`-joff` (92 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0`
+  runs 44 x2 (88) and skips the benchmarks. Deterministic stdout must match
+  across modes except `pattern_redos.lua` and the two timing benchmarks.
+- `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
+  mode-specific summaries).
+- `v3/selfhost/tests/`: **18 files** = 15 guest differential tests + 3
+  host-only harness tests (`14_verifier_bad_ir.lua`, `15_compiler_negative.lua`,
+  `17_ir_codec.lua`); stage0..3 run in default/`-joff`.
+- External arena: `luajit3_test` **11 passed**; `luajit2_test` reported
+  **508 passed**; `lua5.1_test` has a pre-existing baseline `gc.lua` failure
+  in this environment.
+
+See [`scripts/README.md`](scripts/README.md) and [`docs/CI_GATE.md`](docs/CI_GATE.md)
+for every environment variable, timeout, ASan matrix exclusion, and CI job.
+
+## 4. v3 vs LuaJIT 2.1 compatibility
+
+- **Default behavior**: standard Lua 5.1 and LuaJIT 2.1 semantics are
+  preserved by default. Global+ is opt-in (`--global-plus*`,
+  `LUAJIT_GLOBAL_PLUS`, C API); default-off bytecode was checked byte-for-byte
+  against the baseline (reported 35/35 dumps identical, and baseline loading a
+  Global+ numeric dump).
+- **Versioning**: no official 3.0 version is claimed; builds report
+  `2.1.<commit-epoch>` (scripts refuse `ROLLING`/unexpanded `.relver` in
+  isolated copies).
+- **Syntax/bytecode**: v3-only syntax extensions are additive; ordinary source
+  dumps remain `BCDUMP_VERSION` 2 and append-only. Dumps using extended
+  opcodes set `BCDUMP_F_EXT` and require a v3-aware loader; old v3 loaders
+  reject those extended dumps, while the legacy `0x80` proto flag is accepted
+  and stripped. `PROTO_BITOP` was removed from proto flags; `PROTO_NOJIT` is
+  not serialized (loader reconstructs unsupported named-vararg fallback).
+- **GC**: new `collectgarbage` options/C APIs are additive; existing options
+  and KiB `count` semantics are unchanged. `string.rep` rejects invalid
+  non-finite/out-`int32` repeat counts as intentional hardening.
+- **FFI**: 128-bit support is explicitly partial: portable bitwise/shifts/
+  `/`/`%`/`//` work, while `^`, 128-bit bitfields, by-value 128-bit C
+  ABI/callbacks, and specialized 128-bit JIT recording remain unsupported.
+- **Serializer / CTFE**: the C `string.buffer` wire format is unchanged and
+  unversioned; the versioned envelope and JSON modules are pure-Lua opt-in
+  prototypes; CTFE is a separate pure-Lua module/CLI.
+- **Build variants**: default x64 is GC64; `LUAJIT_DISABLE_FFI` (no-FFI) is
+  supported and exercised by `matrix.sh`; `LUAJIT_DISABLE_GC64` falls back to
+  the legacy `vm_x86.dasc` backend, where bit-operator metamethod dispatch has
+  a pre-existing gap outside this tree's supported matrix.
+- **Non-x64**: appended opcodes are implemented in the DynASM backends
+  (x86-32 was runtime-checked in the enhancement report for bitop/dump tests);
+  arm/arm64/ppc/mips/mips64 validation is static dasc/buildvm generation, not
+  full runtime semantics.
+
+## 5. Documentation index
+
+| Document | Contents |
+|---|---|
+| [`docs/V3_STATUS.md`](docs/V3_STATUS.md) | Full status report, branch/commit table, feature counts, validation provenance, #1092 gaps |
+| [`docs/V3_DESIGN.md`](docs/V3_DESIGN.md) | Design rationale, #1092 scope mapping, current feature/architecture status, honest boundaries |
+| [`docs/CI_GATE.md`](docs/CI_GATE.md) | Gate/CI/matrix/ASan/crossbuild/doc_check behavior, environment variables, timeouts/locks, limitations |
+| [`docs/JIT_FALLBACK.md`](docs/JIT_FALLBACK.md) | JIT telemetry/fallback governance, recording coverage, remaining NYI/fallback paths |
+| [`docs/PATTERN_REWRITE.md`](docs/PATTERN_REWRITE.md) | Bounded pattern engine, ReDoS budgets, cache, memory accounting, benchmarks |
+| [`docs/GC_API.md`](docs/GC_API.md) | `collectgarbage`/C GC limit, meminfo/memprofile, hardening, GC test matrix |
+| [`docs/GLOBAL_PLUS.md`](docs/GLOBAL_PLUS.md) | Global+ binding rules, require hoisting, linter, dump/JIT policy, tests |
+| [`docs/FFI_V3.md`](docs/FFI_V3.md) | 64-bit bitfields, 128-bit conversion/arithmetic/bitwise/shift/div/mod, unsupported areas |
+| [`docs/VM_INTROSPECTION.md`](docs/VM_INTROSPECTION.md) | `debug.vmstate/vmstats`, assert dump, source-line breakpoints, C ABI |
+| [`docs/CTFE_PROTOTYPE.md`](docs/CTFE_PROTOTYPE.md) | CTFE sandbox design, limits, serialization relationship, tests, limits |
+| [`docs/SERIALIZER_ENVELOPE.md`](docs/SERIALIZER_ENVELOPE.md) | Envelope v1 format/API/errors, C decoder hardening, fuzz matrix, gaps |
+| [`docs/selfhost-ssa-report.md`](docs/selfhost-ssa-report.md) | Selfhost SSA compiler/VM/IR codec/fixed-point/stage3 technical report |
+| [`selfhost/README.md`](selfhost/README.md) | Selfhost quickstart, architecture, tests, timings, limits |
+| [`ctfe/README.md`](ctfe/README.md) | CTFE CLI/API quickstart and limits |
+| [`serializer/README.md`](serializer/README.md) | Serializer JSON/envelope API, C hardening, tests, remaining gaps |
+| [`scripts/README.md`](scripts/README.md) | Script usage, environment variables, Docker/builder notes, limitations |
+| [`../doc/extensions.html`](../doc/extensions.html) | User-facing LuaJIT extension docs including v3 syntax and GC API notes |
+
+## 6. Honest #1092 gaps / long-term status
+
+This tree is a runnable prototype collection, not the finished #1092 LuaJIT
+3.0 architecture:
+
+- **Full XI-SSA unified C engine / VM replacement**: not done. The selfhost
+  SSA compiler/interpreter is a pure-Lua prototype on top of host LuaJIT; there
+  is no unified C SSA interpreter/JIT replacing the official trace JIT, and no
+  standalone selfhost loader/ELF/C seed or host-independent IR bootstrapping.
+  Fixed-point and IR codec v1 prove deterministic IR equality/verification on
+  the same source, not standalone bootstrapping. Selfhost still lacks full
+  builtins/GC/weak tables/coroutines/io/os/debug/ffi/bit/jit/load, has partial
+  error/debug metadata, only a v3-syntax slice, and at this base no guest TCO
+  or complete host re-entry stack budget (separate branch in progress).
+- **Cross-architecture runtime**: non-x64 code is implemented/static-generated;
+  only x64 (default/GC64/no-FFI) and a reported x86-32 multilib run are runtime
+  validated. ARM/ARM64/PPC/MIPS/MIPS64 full cross/QEMU runtime semantics,
+  x64-v3, ARM64 Crypto, RV64 RVA23, and PPC64 support are not done.
+- **FFI**: 128-bit `^` exponentiation, 128-bit bitfields, by-value 128-bit C
+  ABI/callback support, specialized 128-bit JIT IR, packed overhang full
+  support, and FFI issues #27/#28/#29/#57 remain open.
+- **Pattern / GC / instrumentation**: no optional pattern JIT; pattern budget
+  thresholds can reject extreme patterns earlier than classic Lua; GC work is
+  API/accounting/hardening/flag-restoration rather than a new GC algorithm or
+  finalizer/shrink redesign; breakpoints are interpreter line checks, not
+  machine-code patching.
+- **CTFE / serializer**: CTFE is a cooperative in-process sandbox and not
+  integrated into the C compiler/IR/JIT (no macro system, dependency graph,
+  or persistent cache); serializer envelope v1 is pure-Lua and not integrated
+  into C/IR/selfhost/`string.buffer`; no cross-language schema registry,
+  streaming/compression, or cryptographic authentication (ADLER-32 only).
+- **Build/CI coverage**: `Makefile.dep` is manually maintained; no full
+  cross-QEMU runtime gate, no `LUAJIT_DISABLE_GC64` supported matrix variant,
+  LeakSanitizer is off by default, and full ASan/cross/matrix runs are
+  environment-dependent. Reported validation numbers in these docs are
+  provenance-marked snapshots from the enhancement branches; this docs pass
+  only ran `doc_check.sh` and shell syntax checks, not builds/tests.
+
+For exact provenance and reproduction commands, see
+[`docs/V3_STATUS.md`](docs/V3_STATUS.md).

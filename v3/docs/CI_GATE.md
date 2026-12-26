@@ -11,6 +11,20 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
+Current integration base for this document is `v3-integ` at `97bd03b` (docs
+pass `v3/docs-final-sync`). Counts below were measured directly from that
+tree; runtime pass results are marked as reported by the enhancement/audit
+runs or prior gate, because the final docs pass did not run builds/tests.
+
+Concurrency/lock/timeout expectations: the scripts are strictly serial
+internally and do not acquire a lock themselves. On a shared builder or CI
+host, wrap each invocation in your own external lock (for example
+`flock /path/to/run.lock ...`) and an outer timeout; per-process/wall timeouts
+are built in and configurable (`V3_CHECK_*`, `V3_SELFHOST_TIMEOUT`,
+`V3_SELFHOST_WRAP_TIMEOUT`, `V3_ASAN_TIME*`, `V3_CROSS_*_TIME`,
+`V3_MATRIX_*_TIME`, `V3_BUILD_TIMEOUT`). Only `make` uses `-j$V3_JOBS`; test
+runs stay single-process.
+
 ## 1. Build/version reproducibility
 
 `.relver` in a plain checkout is the git-archive template `$Format:%ct$`;
@@ -52,7 +66,7 @@ leave the template in place and silently produce `ROLLING`.
 | 6 | selfhost SSA/VM tests | `V3_CHECK_SELFHOST=1` | rc 0 and `ALL SELFHOST TESTS PASSED` | internal (repo) |
 | 7 | lua5.1 official suite | `V3_CHECK_51=0` | rc 0 and `final OK !!!`, timeout 180s | `SKIP` |
 | 8 | luajit2 suite | `V3_CHECK_LJ2=0` | rc 0, timeout 180s | `SKIP` |
-| 9 | `test/v3/*.lua` | always if present | rc 0 in default and `-joff`; deterministic stdout must match byte-for-byte; timeout 120s | internal (repo) |
+| 9 | `test/v3/*.lua` | always if present | rc 0 in default and `-joff`; deterministic stdout must match byte-for-byte except timing-based `pattern_redos.lua` and the two internal benchmarks; timeout 120s | internal (repo) |
 | 10 | perf rough timings | `V3_CHECK_PERF=0` | prints serial ms per bench/mode | `SKIP` |
 | 11 | docs consistency | `V3_CHECK_DOCS=1` | `v3/scripts/doc_check.sh` exits 0 | internal (repo) |
 
@@ -79,9 +93,21 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). Full gate defaults keep all 39 `test/v3/*.lua` scripts
-running for now. All deterministic `test/v3/*.lua` tests must produce identical
-stdout/stderr in default and `-joff` modes; mismatches fail the gate.
+`pattern_redos.lua`). At base `97bd03b`, `test/v3/` has **46 scripts**:
+syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
+`test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
+pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
++ `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
+`global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`).
+The two internal benchmarks are `pattern_bench.lua` and
+`global_plus_microbench.lua`; default gate runs all 46 in both modes
+(92 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 44 in both
+modes (88 invocations) and prints `SKIP` lines for the two benchmarks.
+All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
+default and `-joff` modes; mismatches fail the gate. `v3/tests/jit_*.lua` has
+**9 tests** at base (see section 2 order 5): they run in default and `-joff`
+for rc only, because several intentionally print mode-specific summaries.
 
 Every repo test is launched with `LUA_PATH=`, `LUA_INIT=`,
 `V3_LUAJIT_BIN=<tested binary>`, and `V3_JIT_MODE=on|off`. Tests that re-exec
@@ -129,8 +155,9 @@ Modes:
 - Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
   `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
   `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
-  `v3/tests/jit_*.lua`, arena luajit3 (if available), and all deterministic
-  `test/v3/*.lua` in default + `-joff`.
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 44 non-benchmark
+  `test/v3/*.lua` scripts in default + `-joff` (internal benchmarks print
+  `SKIP`).
 
 ## 4. `asan.sh`
 
@@ -154,15 +181,22 @@ Notes:
   tests; isolated copies report numeric `2.1.<commit-epoch>`.
 - Selected coverage runs from the copied build root and includes:
   `pattern_*.lua` / `fix_pattern_*.lua` (excluding `pattern_bench.lua`),
-  `gc_*.lua` / `fix_gc_*.lua`, `ffi_*.lua` / `fix_ffi_*.lua`,
+  `gc_*.lua` / `fix_gc_*.lua` (including `gc_matrix.lua` and `pattern_memory`
+  via the pattern glob), `ffi_*.lua` / `fix_ffi_*.lua`,
   `global_plus_*.lua` / `fix_global_plus.lua` (excluding
   `global_plus_microbench.lua`, and excluding `global_plus_cli.lua` /
   `global_plus_linter.lua` whose exact captured child stdio would be
   contaminated by recover-mode UBSan stderr), `instr_*.lua` /
   `fix_instr_*.lua`,
-  `serializer_*.lua`, `test_*` syntax files, `ctfe_core.lua`,
-  `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, each in default JIT and
-  `-joff`; then `v3/selfhost/run_tests.sh` (including host-only tests).
+  `serializer_*.lua`, explicit syntax list (`test_audit_subset.lua`,
+  `test_compound3.lua`, `test_idiv_bitmm.lua`, `test_namedvararg.lua`,
+  `test_syntax_edges.lua`), `ctfe_core.lua`, `run_gc_tests.lua`, and
+  `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
+  `v3/selfhost/run_tests.sh` (including host-only tests). At base `97bd03b`
+  this resolves to 47 files x 2 modes; `ctfe_memory.lua`,
+  `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and `dump_compat.lua`
+  are covered by the normal gate but are not in the current ASan selector
+  (`asan.sh` is unchanged by this docs pass).
 - Any nonzero test rc or `AddressSanitizer`/`LeakSanitizer` diagnostic fails
   the script. Runtime `ASAN_OPTIONS` defaults to `detect_leaks=0`;
   `ASAN_DETECT_LEAKS=1` enables LeakSanitizer (default `0` because existing
@@ -191,7 +225,9 @@ log/binary version, runs a runtime build-flags + FFI smoke, runs focused
 `test_compound3.lua`, `test_syntax_edges.lua`, pattern/gc/global+/instr/
 serializer/ctfe) in default and `-joff`, and runs the arena luajit3 suite when
 available (otherwise reports `SKIP`). `V3_MATRIX_KEEP_BUILD=1` keeps copies;
-`V3_MATRIX_BUILD_TIME`/`V3_MATRIX_TEST_TIME` bound commands.
+`V3_MATRIX_BUILD_TIME`/`V3_MATRIX_TEST_TIME` bound commands. The enhancement
+report recorded `matrix: pass=60 skip=3 fail=0` for default/no-FFI/GC64
+(arena smoke SKIP); this docs pass did not re-run it.
 
 no-FFI-safe tests: `test_idiv_bitmm.lua`, `test_compound3.lua`, and
 `test_syntax_edges.lua` load their FFI `LL`/`ULL` cases via `loadstring` only
@@ -226,6 +262,11 @@ Key facts:
   buildvm + `lj_vm.S` + `lj_*def.h`/`jit/vmdef.lua` with a pointer-size-
   compatible host compiler; real dasc/buildvm errors are `FAIL`, missing
   toolchain/host compiler/QEMU are `SKIP`.
+- Reported validation from the enhancement-tooling run (not re-run in this
+  docs pass): all-target `crossbuild.sh` gave `pass=14 skip=5 fail=0` (x64/x86
+  full native/multilib + smoke, arm64/arm/ppc/mips/mips64 static
+  dasc/buildvm/`lj_vm.S` generation) and static mode with clang or the
+  validated host-gcc fallback gave `pass=14 skip=0 fail=0`.
 - Full cross/QEMU execution remains environment-dependent; build success and
   tiny smoke are not a replacement for the architecture runtime test matrix.
 
@@ -236,12 +277,13 @@ for known stale claims: obsolete base commit references, unpushed/no-push
 wording, obsolete selfhost size/test/line counts, unmerged/before-merge
 wording, obsolete error-location prefix claims, nonexistent audit-report
 references, and obsolete prototype/JIT-fallback flag claims (removal/historical
-notes are allowed).
+notes are allowed). It also requires `v3/README.md` and
+`v3/docs/SERIALIZER_ENVELOPE.md`.
 It prints `PASS`/`FAIL` per category with `file:line:content` for matches and
 exits nonzero on any failure. It is wired into `gate.sh` with
-`V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). It may fail on
-documents owned by a later docs pass; those failures are reported explicitly,
-not hidden.
+`V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). At base
+`97bd03b` after the `v3/docs-final-sync` edits it reports 0 failures; the
+checker is not weakened to hide stale claims.
 
 ## 8. GitHub Actions workflow
 
@@ -263,7 +305,10 @@ so offline use requires a prebuilt image containing the same packages.
 ## 9. Known limitations
 
 - External arena is not vendored; clean CI runners `SKIP` external suites and
-  benches unless configured.
+  benches unless configured. At base `97bd03b` the arena `luajit3_test` suite
+  count is 11 tests and `luajit2_test` report is 508 passed when enabled; the
+  selfhost runner has 18 files at base (15 guest + 3 host-only; a separate
+  TCO branch will add its own test and docs).
 - Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
   can only validate static preprocessing/DynASM/buildvm generation without the
   corresponding toolchains. PPC64 is unsupported by this source (PPC32 only).
@@ -279,5 +324,5 @@ so offline use requires a prebuilt image containing the same packages.
   JIT-generated machine code is not instrumented by ASan.
 - lua5.1 `all.lua` has an existing baseline `gc.lua` failure in this
   environment; `V3_CHECK_51=1` reports it honestly.
-- The documentation checker intentionally fails while stale claims remain in
-  non-tooling docs; see `doc_check.sh` output for the exact files/lines.
+- `Makefile.dep` remains manually maintained (the missing direct includes
+  were patched explicitly; `make depend` is not run by these scripts).

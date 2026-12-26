@@ -207,12 +207,16 @@ and `BC_FUNCF` boundaries are unchanged.
   runtime. x64 and the other VM backends extract `gct`, invert it to the
   `LJ_T*` tag, and tag the loaded pointer; the JIT recorder maps the constant
   object using `o->gch.gct` (`lj_ir_kgc(J, o, (IRType)o->gch.gct)`) rather
-  than assuming cdata.
-- Prototypes using these constants set `PROTO_FFI` (reused flag) so bytecode
-  decoding and JIT handling treat them consistently; `PROTO_FFI` is preserved
+  than assuming cdata. Global+ table/function constants no longer force
+  `PROTO_FFI`; `PROTO_FFI` is set only when a prototype genuinely contains
+  cdata constants (`BC_KCDATA` for FFI datatypes), and that flag is preserved
   by bytecode dump/undump.
 - JIT and `-joff` execute the same binding semantics; tests compare identical
-  results and checksums in both modes.
+  results and checksums in both modes. Test wrappers that re-exec or spawn a
+  child (`global_plus_*`, `fix_global_plus.lua`, `global_plus_cli`) propagate
+  `-joff`/`V3_JIT_MODE` and `V3_LUAJIT_BIN` (or `arg[-1]`) so the child really
+  runs in the requested JIT mode and uses the tested binary rather than
+  matching an executable named `luajit`.
 
 ### Dump/undump safety
 
@@ -378,6 +382,8 @@ Interpretation:
 - **Mode scope**: Global+ state lives in `global_State` (per VM) rather than
   per source/LexState; changing mode while nested loads/chunks are active is
   not intended. `luaJIT_setglobalplus` is the supported embedded switch.
-- **`PROTO_FFI` reuse**: Global+ GC constants reuse the `PROTO_FFI` proto flag
-  to preserve dump/JIT metadata without adding a flag; no opcode or dispatch
-  layout changes were made.
+- **`PROTO_FFI` scope (historical note)**: early prototype revisions set
+  `PROTO_FFI` for all Global+ GC constants; current code sets `PROTO_FFI` only
+  for real cdata constants. Table/function GC constants use the dynamic
+  `BC_KCDATA` GC tag without that flag, so no-FFI builds and ordinary dumps
+  behave normally; no opcode or dispatch layout changes were made.

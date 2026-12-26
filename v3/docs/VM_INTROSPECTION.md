@@ -32,7 +32,8 @@ extension functions.
 `jit.util.funcinfo(func [, pc])` also gained three fields:
 
 * `nojit` (boolean): `PROTO_NOJIT` is set for this prototype (explicit
-  `jit.off` or a breakpoint installed on the function).
+  `jit.off`, a breakpoint installed on the function, or unsupported
+  named-vararg `BC_VARGT` fallback).
 * `hasbreakpoints` (boolean): at least one source breakpoint is installed on
   this function.
 * `trace` (number): current trace number for the prototype, or `0`.
