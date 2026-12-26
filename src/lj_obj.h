@@ -668,6 +668,7 @@ typedef struct global_State {
   uint32_t bpcount;	/* Number of installed breakpoints. */
   uint8_t global_plus;	/* Global+ load-time binding enabled. */
   uint8_t global_strict;	/* Global+ strict linter mode. */
+  uint8_t assertdump_active;	/* Per-VM recursion guard for assert dump. */
   void *gp_reqguard;	/* Global+ active eager require stack. */
   StrInternState str;	/* String interning. */
   volatile int32_t vmstate;  /* VM state or current JIT code trace number. */

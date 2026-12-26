@@ -285,7 +285,7 @@ static void collect_summary(lua_State *L, lua_State *L1, int count_objects,
       s->current_isvararg = ar.isvararg;
       {
 	uint32_t offset = (uint32_t)ar.i_ci & 0xffff;
-	if (offset) {
+	if (offset > LJ_FR2 && offset < L1->stacksize) {
 	  cTValue *fr = tvref(L1->stack) + offset;
 	  if (frame_gc(fr)->gch.gct == ~LJ_TFUNC)
 	    s->current_fn = frame_func(fr);
@@ -648,7 +648,6 @@ LUA_API int luaJIT_getvmstats(lua_State *L, luaJIT_vmstats *out)
 #define KEY_ASSERTDUMP	(U64x(81000000,00000000)|'A')
 #define KEY_BREAKPOINTS	(U64x(81000000,00000000)|'B')
 
-static int assertdump_active = 0;
 
 static cTValue *reg_get_key(lua_State *L, uint64_t key)
 {
@@ -1349,7 +1348,8 @@ void lj_assert_dump(lua_State *L, const char *msg, const char *objtype)
   AssertDumpCtx ctx;
   cTValue *tv;
   int enabled;
-  if (assertdump_active) return;
+  global_State *g = G(L);
+  if (g->assertdump_active) return;
   tv = reg_get_key(L, KEY_ASSERTDUMP);
   if (tv && !tvisnil(tv)) {
     if (tvisbool(tv) && !boolV(tv)) return;
@@ -1361,7 +1361,7 @@ void lj_assert_dump(lua_State *L, const char *msg, const char *objtype)
   if (!enabled) return;
   ctx.msg = msg;
   ctx.objtype = objtype;
-  assertdump_active = 1;
+  g->assertdump_active = 1;
   {
     ptrdiff_t baseofs = savestack(L, L->base);
     ptrdiff_t topofs = savestack(L, L->top);
@@ -1372,7 +1372,7 @@ void lj_assert_dump(lua_State *L, const char *msg, const char *objtype)
     L->base = restorestack(L, baseofs);
     L->top = restorestack(L, topofs);
   }
-  assertdump_active = 0;
+  g->assertdump_active = 0;
 }
 
 /* Assert dump config API. */
