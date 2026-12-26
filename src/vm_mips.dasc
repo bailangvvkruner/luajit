@@ -3983,8 +3983,9 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  ins_next1
     |  lw TMP0, -4(TMP1)		// KBASE-4-cdata_const*4
     |  addu RA, BASE, RA
-    |   li TMP2, LJ_TCDATA
+    |   lbu TMP2, 9(TMP0)
     |  sw TMP0, LO(RA)
+    |   nor TMP2, r0, TMP2
     |   sw TMP2, HI(RA)
     |  ins_next2
     |.endif

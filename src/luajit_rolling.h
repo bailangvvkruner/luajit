@@ -36,6 +36,11 @@
 #define LUAJIT_COPYRIGHT	"Copyright (C) 2005-2026 Mike Pall"
 #define LUAJIT_URL		"https://luajit.org/"
 
+/* Global+ modes for luaJIT_setglobalplus. */
+#define LUAJIT_GLOBAL_PLUS_OFF		0
+#define LUAJIT_GLOBAL_PLUS_ON		1
+#define LUAJIT_GLOBAL_PLUS_STRICT	2
+
 /* Modes for luaJIT_setmode. */
 #define LUAJIT_MODE_MASK	0x00ff
 
@@ -63,6 +68,9 @@ enum {
 
 /* Control the JIT engine. */
 LUA_API int luaJIT_setmode(lua_State *L, int idx, int mode);
+
+/* Enable/disable Global+ load-time binding for subsequently loaded sources. */
+LUA_API void luaJIT_setglobalplus(lua_State *L, int mode);
 
 /* Low-overhead profiling API. */
 typedef void (*luaJIT_profile_callback)(void *data, lua_State *L,

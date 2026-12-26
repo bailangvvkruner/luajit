@@ -6,9 +6,10 @@ local names = {
   "gc_large",
   "gc_options",
 }
+local dir = (arg and arg[0] and arg[0]:match("^(.*[/\\])")) or "./"
 local passed, failed = 0, 0
 for _, name in ipairs(names) do
-  local ok, err = pcall(dofile, name .. ".lua")
+  local ok, err = pcall(dofile, dir .. name .. ".lua")
   if ok then
     passed = passed + 1
   else

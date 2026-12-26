@@ -3469,7 +3469,8 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  mvn RC, RC
     |   ins_next1
     |  ldr CARG1, [KBASE, RC, lsl #2]
-    |  mvn CARG2, #~LJ_TCDATA
+    |  ldrb CARG2, [CARG1, #9]
+    |  mvn CARG2, CARG2
     |   ins_next2
     |  strd CARG12, [BASE, RA]
     |   ins_next3

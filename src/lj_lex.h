@@ -55,6 +55,7 @@ typedef struct VarInfo {
   uint8_t slot;		/* Variable slot. */
   uint8_t info;		/* Variable/goto/label info. */
   VarIndex prev;	/* Previous entry in variable hash chain. */
+  uint16_t gpalias;	/* Global+ require alias index + 1 (0 = none). */
 } VarInfo;
 
 /* Lua lexer state. */
@@ -85,7 +86,10 @@ typedef struct LexState {
   uint32_t level;	/* Syntactical nesting level. */
   int endmark;		/* Trust bytecode end marker, even if not at EOF. */
   int fr2;		/* Generate bytecode for LJ_FR2 mode. */
+  uint8_t global_plus;	/* Global+ load-time binding enabled. */
+  uint8_t global_strict;	/* Global+ strict linter mode. */
   VarIndex vhash[LJ_VINDEX_HSIZE];	/* Variable hash chain anchors. */
+  void *gps;		/* Global+ parser state (lj_parse.c). */
 } LexState;
 
 LJ_FUNC int lj_lex_setup(lua_State *L, LexState *ls);

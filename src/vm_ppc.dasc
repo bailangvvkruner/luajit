@@ -4477,7 +4477,8 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  subfic TMP1, TMP1, -4
     |  ins_next1
     |  lwzx TMP0, KBASE, TMP1		// KBASE-4-cdata_const*4
-    |  li TMP2, LJ_TCDATA
+    |  lbz TMP2, 9(TMP0)
+    |  not TMP2, TMP2
     |  stwux TMP2, RA, BASE
     |  stw TMP0, 4(RA)
     |  ins_next2

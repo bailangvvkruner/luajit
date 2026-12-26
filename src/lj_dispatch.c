@@ -333,6 +333,13 @@ int luaJIT_setmode(lua_State *L, int idx, int mode)
   return 1;  /* OK. */
 }
 
+LUA_API void luaJIT_setglobalplus(lua_State *L, int mode)
+{
+  global_State *g = G(L);
+  g->global_strict = (mode == LUAJIT_GLOBAL_PLUS_STRICT);
+  g->global_plus = (mode != LUAJIT_GLOBAL_PLUS_OFF);
+}
+
 /* Enforce (dynamic) linker error for version mismatches. See luajit.c. */
 LUA_API void LUAJIT_VERSION_SYM(void)
 {

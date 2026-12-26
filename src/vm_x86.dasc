@@ -4281,8 +4281,10 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |.if FFI
     |  ins_AND	// RA = dst, RD = cdata const (~)
     |  mov RD, [KBASE+RD*4]
-    |  mov dword [BASE+RA*8+4], LJ_TCDATA
     |  mov [BASE+RA*8], RD
+    |  movzx RD, byte [RD+9]
+    |  not RD
+    |  mov dword [BASE+RA*8+4], RD
     |  ins_next
     |.endif
     break;

@@ -11,6 +11,7 @@
 
 LJ_FUNC GCproto *lj_parse(LexState *ls);
 LJ_FUNC GCstr *lj_parse_keepstr(LexState *ls, const char *str, size_t l);
+LJ_FUNC void lj_parse_freegps(lua_State *L, void *gps);
 #if LJ_HASFFI
 LJ_FUNC void lj_parse_keepcdata(LexState *ls, TValue *tv, GCcdata *cd);
 #endif
