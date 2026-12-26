@@ -1,5 +1,5 @@
 /*
-** LuaJIT v3 selfhost seed M0a -- kernel state, allocator, GC and roots.
+** LuaJIT v3 selfhost seed M0a/M0b -- kernel state, allocator, GC and roots.
 **
 ** The kernel owns a small mark-sweep heap over KStr/KTab objects.  Collection
 ** is stop-the-world at explicit allocation safepoints.  Roots are exactly:
@@ -75,10 +75,25 @@ static void k_gc_push(KState *ks, KObj *obj)
 
 void k_gc_mark_val(KState *ks, KVal value)
 {
-  if (value.tag == K_TAG_STR)
+  switch (value.tag) {
+  case K_TAG_STR:
     k_gc_push(ks, &value.u.str->obj);
-  else if (value.tag == K_TAG_TAB)
+    break;
+  case K_TAG_TAB:
     k_gc_push(ks, &value.u.tab->obj);
+    break;
+  case K_TAG_FUNC:
+    k_gc_push(ks, &value.u.func->obj);
+    break;
+  case K_TAG_CELL:
+    k_gc_push(ks, &value.u.cell->obj);
+    break;
+  case K_TAG_TUPLE:
+    k_gc_push(ks, &value.u.tuple->obj);
+    break;
+  default:
+    break;
+  }
 }
 
 void k_gc_mark_obj(KState *ks, KObj *obj)
@@ -101,6 +116,18 @@ static void k_gc_drain(KState *ks)
           k_gc_mark_val(ks, tab->hash[i].val);
         }
       }
+    } else if (obj->kind == K_OBJ_CELL) {
+      k_gc_mark_val(ks, ((KCell *)obj)->value);
+    } else if (obj->kind == K_OBJ_FUNC) {
+      KFunc *fn = (KFunc *)obj;
+      uint32_t i;
+      for (i = 0; i < fn->nupvals; i++)
+        k_gc_mark_val(ks, fn->upvals[i]);
+    } else if (obj->kind == K_OBJ_TUPLE) {
+      KTuple *tup = (KTuple *)obj;
+      uint32_t i;
+      for (i = 0; i < tup->count; i++)
+        k_gc_mark_val(ks, tup->vals[i]);
     }
   }
 }

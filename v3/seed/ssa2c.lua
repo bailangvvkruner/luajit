@@ -1,15 +1,16 @@
 -- v3/seed/ssa2c.lua
--- Build-time selfhost SSA IR -> standalone C seed generator (M0a).
+-- Build-time selfhost SSA IR -> deterministic generic guest data C (M0b).
 --
 -- Run by the host repo LuaJIT (build-time only; never linked into the seed):
---   luajit v3/seed/ssa2c.lua v3/seed/guest.lua v3/seed/generated_seed.c
+--   luajit v3/seed/ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>]
 --
--- It loads the pure-Lua selfhost front-end/compiler/IR verifier from
--- v3/selfhost, compiles the guest source to CFG-SSA IR, verifies it, checks
--- the documented seed subset and emits deterministic C that executes the
--- guest directly over the standalone kernel ABI (v3/kernel/kabi.h).
--- Unsupported IR/source/malformed input fails cleanly (non-zero, diagnostic,
--- no stale output file).
+-- Loads the pure-Lua selfhost front-end/compiler/IR verifier from
+-- v3/selfhost, compiles guest source to CFG-SSA IR, verifies it, validates
+-- the documented M0b generic-VM subset and emits immutable VmProgram data
+-- tables consumed by the generic engine v3/seed/vm_engine.c.  No guest CFG
+-- labels or per-guest C control flow are emitted: changing guest source only
+-- changes the generated data.  Unsupported/malformed input fails cleanly
+-- (non-zero, `ssa2c:` diagnostic, no traceback, no stale output file).
 
 local function fail(msg)
   error(msg, 0)
@@ -58,6 +59,28 @@ local function read_file(path)
     fail("cannot read " .. tostring(path))
   end
   return data
+end
+
+-- Deterministic decimal for non-negative integer-valued numbers.
+local function dec(n)
+  if type(n) ~= "number" or n ~= n or n ~= math.floor(n) or n < 0 then
+    fail("internal: bad unsigned integer " .. tostring(n))
+  end
+  if n == 0 then return "0" end
+  local out = {}
+  while n > 0 do
+    local q = math.floor(n / 10)
+    local d = n - q * 10
+    out[#out + 1] = string.char(48 + d)
+    n = q
+  end
+  local i, j = 1, #out
+  while i < j do
+    out[i], out[j] = out[j], out[i]
+    i = i + 1
+    j = j - 1
+  end
+  return table.concat(out)
 end
 
 -- Deterministic IEEE-754 binary64 encoding (matches v3/selfhost/ir.lua).
@@ -111,15 +134,14 @@ local function generate(input_path, output_path)
   local compiler = load_module("compiler.lua")
   local ir = load_module("ir.lua")
   local O = opcodes.O
-  if type(O) ~= "table" then fail("bad selfhost opcode table") end
-
-  local opname = {}
-  if type(opcodes.names) == "table" then
-    for i, name in ipairs(opcodes.names) do opname[i] = name end
+  local names = opcodes.names
+  if type(O) ~= "table" or type(names) ~= "table" then
+    fail("bad selfhost opcode table")
   end
 
   local src = read_file(input_path)
-  local okc, root = pcall(compiler.compile, src, input_path, O)
+  -- Fixed chunk name keeps diagnostics/generated data independent of input path.
+  local okc, root = pcall(compiler.compile, src, "<guest>", O)
   if not okc then
     fail("compile failed: " .. tostring(root))
   end
@@ -127,376 +149,793 @@ local function generate(input_path, output_path)
   if not okv then
     fail("IR verification failed: " .. tostring(verr))
   end
+
+  -- The source contract is a Lua chunk that only returns one non-vararg
+  -- function.  Validate the compiler-generated wrapper so top-level side
+  -- effects cannot be silently ignored.
   if type(root.protos) ~= "table" or #root.protos ~= 1 then
-    fail("guest source must produce exactly one function proto (got " ..
-      tostring(type(root.protos) == "table" and #root.protos or "?") .. ")")
+    fail("guest chunk must return exactly one function (got " ..
+      tostring(type(root.protos) == "table" and #root.protos or "?") ..
+      " top-level protos)")
+  end
+  if type(root.blocks) ~= "table" or #root.blocks ~= 1 then
+    fail("guest top-level chunk must only return one function")
+  end
+  local rb = root.blocks[1]
+  if type(rb) ~= "table" or #rb.phis ~= 0 or #rb.instrs ~= 1 then
+    fail("guest top-level chunk must only return one function")
+  end
+  local rins = rb.instrs[1]
+  local rterm = rb.term
+  if type(rins) ~= "table" or rins[1] ~= O.CLOSURE then
+    fail("guest top-level chunk must only return one function")
+  end
+  if type(rterm) ~= "table" or rterm[1] ~= O.RETURN or
+     type(rterm.vals) ~= "table" or #rterm.vals ~= 1 or
+     rterm.multi ~= nil or rterm.vals[1] ~= rins[2] then
+    fail("guest top-level chunk must only return one function")
+  end
+  if rins[3] ~= 1 or type(rins[4]) ~= "table" or #rins[4] ~= 0 then
+    fail("guest top-level chunk must return one upvalue-free function")
   end
 
-  local proto = root.protos[1]
-  if proto.nparams ~= 1 or #proto.params ~= 1 then
-    fail("guest function must take exactly one parameter")
+  local entry = root.protos[1]
+  if type(entry) ~= "table" then
+    fail("guest entry proto is not a table")
   end
-  if proto.is_vararg then
-    fail("guest function must not be vararg")
+  if entry.is_vararg then
+    fail("guest entry function must not be vararg")
   end
-  if (proto.nupvals or 0) ~= 0 then
-    fail("guest function must not capture upvalues")
+  if entry.nparams ~= 1 or #entry.params ~= 1 then
+    fail("guest entry function must take exactly one parameter")
   end
-  if type(proto.protos) ~= "table" or #proto.protos ~= 0 then
-    fail("guest function must not contain nested functions")
-  end
-  if type(proto.nvalues) ~= "number" or proto.nvalues < 1 or
-     proto.nvalues ~= math.floor(proto.nvalues) then
-    fail("bad proto.nvalues")
-  end
-  if type(proto.nconst) ~= "number" or proto.nconst < 0 or
-     proto.nconst ~= math.floor(proto.nconst) then
-    fail("bad proto.nconst")
+  if (entry.nupvals or 0) ~= 0 then
+    fail("guest entry function must not capture upvalues")
   end
 
-  local nvalues = proto.nvalues
-  local blocks = proto.blocks
-  local nblocks = #blocks
-  if nblocks < 1 then fail("proto has no blocks") end
+  -- Preorder flattening of the entry proto tree (deterministic global ids).
+  local protolist = {}
+  local proto_map = {}
+  local function add_proto(p)
+    if type(p) ~= "table" then fail("malformed child proto") end
+    if proto_map[p] ~= nil then fail("duplicate/shared child proto") end
+    protolist[#protolist + 1] = p
+    proto_map[p] = #protolist - 1
+    if type(p.protos) ~= "table" then fail("proto.protos is not a table") end
+    for _, child in ipairs(p.protos) do add_proto(child) end
+  end
+  add_proto(entry)
 
-  local function need_val(v, what)
-    if type(v) ~= "number" or v ~= v or v ~= math.floor(v) or
-       v < 1 or v > nvalues then
+  local BIN = {
+    [O.ADD] = "VM_OP_ADD", [O.SUB] = "VM_OP_SUB", [O.MUL] = "VM_OP_MUL",
+    [O.DIV] = "VM_OP_DIV", [O.MOD] = "VM_OP_MOD",
+    [O.CONCAT] = "VM_OP_CONCAT",
+    [O.EQ] = "VM_OP_EQ", [O.NE] = "VM_OP_NE", [O.LT] = "VM_OP_LT",
+    [O.LE] = "VM_OP_LE", [O.GT] = "VM_OP_GT", [O.GE] = "VM_OP_GE",
+  }
+  local UN = {
+    [O.UNM] = "VM_OP_UNM", [O.NOT] = "VM_OP_NOT", [O.LEN] = "VM_OP_LEN",
+  }
+  local function opname(op)
+    return names[op] or ("#" .. tostring(op))
+  end
+  local function enum_of(op)
+    local nm = names[op]
+    if nm == nil then fail("unknown opcode number " .. tostring(op)) end
+    return "VM_OP_" .. nm
+  end
+
+  local function is_int(v)
+    return type(v) == "number" and v == v and v == math.floor(v)
+  end
+
+  -- Global output arrays/slices.
+  local consts = {}
+  local strdata = {}
+  local params = {}
+  local blocks = {}
+  local instrs = {}
+  local phis = {}
+  local phiargs = {}
+  local terms = {}
+  local callargs = {}
+  local retvals = {}
+  local closuresrcs = {}
+  local childids = {}
+  local protos_out = {}
+  local max_phis = 0
+
+  local function need_val(p, v, what)
+    if not is_int(v) or v < 1 or v > p.nvalues then
       fail("bad value id " .. tostring(v) .. " for " .. what)
     end
     return v
   end
-
-  local function block_id_of(v, what)
-    if type(v) ~= "number" or v ~= v or v ~= math.floor(v) or
-       v < 1 or v > nblocks then
-      fail("bad block id " .. tostring(v) .. " for " .. what)
+  local function need_dst(p, v, what)
+    need_val(p, v, what)
+    if v <= p.nconst then
+      fail("destination value id " .. tostring(v) ..
+        " collides with constant prefix in " .. what)
     end
     return v
   end
-
-  -- Validate constants.
-  local const_kind = {}
-  for i = 1, proto.nconst do
-    local v = proto.consts[i]
-    if v == nil then
-      const_kind[i] = "nil"
-    elseif type(v) == "boolean" then
-      const_kind[i] = "boolean"
-    elseif type(v) == "number" then
-      const_kind[i] = "number"
-    elseif type(v) == "string" then
-      const_kind[i] = "string"
-    else
-      fail("unsupported constant type " .. type(v) .. " at k" .. tostring(i))
+  local function need_block(p, v, what)
+    if not is_int(v) or v < 1 or v > #p.blocks then
+      fail("bad block id " .. tostring(v) .. " for " .. what)
     end
+    return v - 1 -- emit zero-based block ids
+  end
+  local function norm_line(t, what)
+    local ln = t.line
+    if ln == nil then return 0 end
+    if not is_int(ln) or ln < 0 or ln > 2147483647 then
+      fail("bad line metadata for " .. what)
+    end
+    return ln
   end
 
-  local BIN = {
-    [O.ADD] = "k_add",
-    [O.SUB] = "k_sub",
-    [O.MUL] = "k_mul",
-    [O.DIV] = "k_div",
-    [O.MOD] = "k_mod",
-    [O.CONCAT] = "k_concat",
-    [O.EQ] = "k_eq",
-    [O.NE] = "k_ne",
-    [O.LT] = "k_lt",
-    [O.LE] = "k_le",
-    [O.GT] = "k_gt",
-    [O.GE] = "k_ge",
-  }
-  local UN = {
-    [O.UNM] = "k_unm",
-    [O.NOT] = "k_not",
-    [O.LEN] = "k_len",
-  }
-
-  local function op_name(op)
-    return opname[op] or tostring(op)
+  local function emit_instr(rec)
+    instrs[#instrs + 1] = rec
+    return #instrs - 1
   end
 
-  -- Validate all blocks/instructions/phis/terminators (reachable or not).
-  for bi = 1, nblocks do
-    local b = blocks[bi]
-    if type(b) ~= "table" or b.id ~= bi then
-      fail("malformed block " .. tostring(bi))
+  for pi = 1, #protolist do
+    local p = protolist[pi]
+    local pname = "proto " .. tostring(pi - 1)
+    if type(p) ~= "table" then fail("malformed proto " .. tostring(pi)) end
+    if p.is_vararg then
+      fail("vararg function is outside the M0b seed subset (" .. pname .. ")")
     end
-    if type(b.phis) ~= "table" or type(b.instrs) ~= "table" then
-      fail("malformed block lists in block " .. tostring(bi))
+    if not is_int(p.nparams) or p.nparams < 0 then
+      fail("bad nparams in " .. pname)
     end
-    for _, phi in ipairs(b.phis) do
-      need_val(phi.dst, "phi dst in block " .. bi)
-      if type(phi.args) ~= "table" or #phi.args == 0 then
-        fail("phi without args in block " .. tostring(bi))
-      end
-      local seen_pred = {}
-      for _, a in ipairs(phi.args) do
-        block_id_of(a.pred, "phi pred in block " .. bi)
-        need_val(a.val, "phi arg in block " .. bi)
-        if seen_pred[a.pred] then
-          fail("duplicate phi predecessor in block " .. tostring(bi))
-        end
-        seen_pred[a.pred] = true
-      end
+    if type(p.params) ~= "table" or #p.params ~= p.nparams then
+      fail("params length mismatch in " .. pname)
     end
-    for ii, ins in ipairs(b.instrs) do
-      if type(ins) ~= "table" then
-        fail("malformed instruction in block " .. tostring(bi))
-      end
-      local op = ins[1]
-      local what = "b" .. bi .. " ins" .. ii .. " (" .. op_name(op) .. ")"
-      if BIN[op] then
-        need_val(ins[2], what .. " dst")
-        need_val(ins[3], what .. " lhs")
-        need_val(ins[4], what .. " rhs")
-      elseif UN[op] then
-        need_val(ins[2], what .. " dst")
-        need_val(ins[3], what .. " arg")
-      elseif op == O.NEWTABLE then
-        need_val(ins[2], what .. " dst")
-      elseif op == O.GETTABLE then
-        need_val(ins[2], what .. " dst")
-        need_val(ins[3], what .. " table")
-        need_val(ins[4], what .. " key")
-      elseif op == O.SETTABLE then
-        need_val(ins[2], what .. " table")
-        need_val(ins[3], what .. " key")
-        need_val(ins[4], what .. " value")
+    if not is_int(p.nupvals) or p.nupvals < 0 then
+      fail("bad nupvals in " .. pname)
+    end
+    if not is_int(p.nconst) or p.nconst < 0 then
+      fail("bad nconst in " .. pname)
+    end
+    if not is_int(p.nvalues) or p.nvalues < p.nconst then
+      fail("bad nvalues in " .. pname)
+    end
+    if type(p.consts) ~= "table" then
+      fail("consts missing in " .. pname)
+    end
+    if type(p.blocks) ~= "table" or #p.blocks < 1 then
+      fail("blocks missing in " .. pname)
+    end
+    if type(p.protos) ~= "table" then
+      fail("protos missing in " .. pname)
+    end
+
+    local const_off = #consts
+    for ci = 1, p.nconst do
+      local v = p.consts[ci]
+      local tv = type(v)
+      if v == nil then
+        consts[#consts + 1] = { kind = "VM_CONST_NIL", bits = "UINT64_C(0)", off = 0, len = 0 }
+      elseif tv == "boolean" then
+        consts[#consts + 1] = {
+          kind = v and "VM_CONST_TRUE" or "VM_CONST_FALSE",
+          bits = "UINT64_C(0)", off = 0, len = 0,
+        }
+      elseif tv == "number" then
+        local hi, lo = number_to_bits(v)
+        consts[#consts + 1] = {
+          kind = "VM_CONST_NUM",
+          bits = "UINT64_C(0x" .. hex32(hi) .. hex32(lo) .. ")",
+          off = 0, len = 0,
+        }
+      elseif tv == "string" then
+        local off = #strdata
+        for si = 1, #v do strdata[#strdata + 1] = string.byte(v, si) end
+        consts[#consts + 1] = {
+          kind = "VM_CONST_STR", bits = "UINT64_C(0)",
+          off = off, len = #v,
+        }
       else
-        fail("unsupported SSA opcode " .. op_name(op) .. " in block " .. bi)
+        fail("unsupported constant type " .. tv .. " in " .. pname)
       end
     end
-    local t = b.term
-    if type(t) ~= "table" then
-      fail("missing terminator in block " .. tostring(bi))
+
+    local params_off = #params
+    for i = 1, p.nparams do
+      params[#params + 1] = need_val(p, p.params[i], "parameter in " .. pname)
     end
-    local top = t[1]
-    if top == O.JMP then
-      block_id_of(t.target, "JMP target in block " .. bi)
-    elseif top == O.BR then
-      need_val(t.cond, "BR cond in block " .. bi)
-      block_id_of(t.t, "BR true target in block " .. bi)
-      block_id_of(t.f, "BR false target in block " .. bi)
-    elseif top == O.RETURN then
-      if type(t.vals) ~= "table" or #t.vals ~= 1 then
-        fail("guest RETURN must have exactly one value in block " .. bi)
-      end
-      if t.multi ~= nil then
-        fail("multiple returns are outside the M0a seed subset")
-      end
-      need_val(t.vals[1], "RETURN value in block " .. bi)
-    else
-      fail("unsupported SSA terminator " .. op_name(top) .. " in block " .. bi)
+
+    local children_off = #childids
+    for _, child in ipairs(p.protos) do
+      local cid = proto_map[child]
+      if cid == nil then fail("child proto missing from flattening in " .. pname) end
+      childids[#childids + 1] = cid
     end
-  end
-  if #blocks[1].phis ~= 0 then
-    fail("entry block must not have phis")
+
+    local blocks_off = #blocks
+    for bi = 1, #p.blocks do
+      local b = p.blocks[bi]
+      if type(b) ~= "table" or b.id ~= bi then
+        fail("malformed block " .. tostring(bi) .. " in " .. pname)
+      end
+      if type(b.phis) ~= "table" or type(b.instrs) ~= "table" then
+        fail("malformed block lists in " .. pname .. " b" .. tostring(bi))
+      end
+      if type(b.term) ~= "table" then
+        fail("missing terminator in " .. pname .. " b" .. tostring(bi))
+      end
+      if #b.phis > max_phis then max_phis = #b.phis end
+
+      local phis_off = #phis
+      for _, phi in ipairs(b.phis) do
+        if type(phi) ~= "table" or type(phi.args) ~= "table" or #phi.args == 0 then
+          fail("malformed PHI in " .. pname .. " b" .. tostring(bi))
+        end
+        local args_off = #phiargs
+        local seen_pred = {}
+        for _, a in ipairs(phi.args) do
+          if type(a) ~= "table" then
+            fail("malformed PHI arg in " .. pname .. " b" .. tostring(bi))
+          end
+          local pred = need_block(p, a.pred, "PHI pred in " .. pname)
+          local val = need_val(p, a.val, "PHI arg in " .. pname)
+          if seen_pred[pred] then
+            fail("duplicate PHI predecessor in " .. pname .. " b" .. tostring(bi))
+          end
+          seen_pred[pred] = true
+          phiargs[#phiargs + 1] = { pred = pred, val = val }
+        end
+        phis[#phis + 1] = {
+          dst = need_dst(p, phi.dst, "PHI dst in " .. pname),
+          args_off = args_off,
+          nargs = #phi.args,
+        }
+      end
+
+      local instrs_off = #instrs
+      for ii, ins in ipairs(b.instrs) do
+        if type(ins) ~= "table" then
+          fail("malformed instruction in " .. pname .. " b" .. tostring(bi))
+        end
+        local op = ins[1]
+        local what = pname .. " b" .. tostring(bi) .. " ins" .. tostring(ii) ..
+          " (" .. opname(op) .. ")"
+        local line = norm_line(ins, what)
+        local rec = {
+          op = nil, line = line, dst = "VM_NO_INDEX",
+          a = "VM_NO_INDEX", b = "VM_NO_INDEX", c = "VM_NO_INDEX",
+          args_off = 0, nargs = 0, multi = "VM_NO_INDEX",
+          srcs_off = 0, nsrcs = 0,
+        }
+        if BIN[op] then
+          if ins[5] ~= nil and ins[5] ~= true then
+            fail("bad compound flag in " .. what)
+          end
+          rec.op = BIN[op]
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          rec.a = need_val(p, ins[3], what .. " lhs")
+          rec.b = need_val(p, ins[4], what .. " rhs")
+        elseif UN[op] then
+          rec.op = UN[op]
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          rec.a = need_val(p, ins[3], what .. " arg")
+        elseif op == O.NEWTABLE then
+          rec.op = "VM_OP_NEWTABLE"
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+        elseif op == O.GETTABLE then
+          rec.op = "VM_OP_GETTABLE"
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          rec.a = need_val(p, ins[3], what .. " table")
+          rec.b = need_val(p, ins[4], what .. " key")
+        elseif op == O.SETTABLE then
+          rec.op = "VM_OP_SETTABLE"
+          rec.a = need_val(p, ins[2], what .. " table")
+          rec.b = need_val(p, ins[3], what .. " key")
+          rec.c = need_val(p, ins[4], what .. " value")
+        elseif op == O.CELLNEW then
+          rec.op = "VM_OP_CELLNEW"
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          rec.a = need_val(p, ins[3], what .. " init")
+        elseif op == O.CELLGET then
+          rec.op = "VM_OP_CELLGET"
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          rec.a = need_val(p, ins[3], what .. " cell")
+        elseif op == O.CELLSET then
+          rec.op = "VM_OP_CELLSET"
+          rec.a = need_val(p, ins[2], what .. " cell")
+          rec.b = need_val(p, ins[3], what .. " value")
+        elseif op == O.GETUPVAL then
+          rec.op = "VM_OP_GETUPVAL"
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          if not is_int(ins[3]) or ins[3] < 1 or ins[3] > p.nupvals then
+            fail("bad GETUPVAL index in " .. what)
+          end
+          rec.a = ins[3]
+        elseif op == O.SETUPVAL then
+          rec.op = "VM_OP_SETUPVAL"
+          if not is_int(ins[2]) or ins[2] < 1 or ins[2] > p.nupvals then
+            fail("bad SETUPVAL index in " .. what)
+          end
+          rec.a = ins[2]
+          rec.b = need_val(p, ins[3], what .. " value")
+        elseif op == O.CLOSURE then
+          rec.op = "VM_OP_CLOSURE"
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          local pidx = ins[3]
+          if not is_int(pidx) or pidx < 1 or pidx > #p.protos then
+            fail("bad CLOSURE proto index in " .. what)
+          end
+          local child = p.protos[pidx]
+          local child_id = proto_map[child]
+          if child_id == nil then fail("bad CLOSURE child proto in " .. what) end
+          rec.a = child_id
+          local srcs = ins[4]
+          if type(srcs) ~= "table" or #srcs ~= (child.nupvals or 0) then
+            fail("CLOSURE source count mismatch in " .. what)
+          end
+          rec.srcs_off = #closuresrcs
+          rec.nsrcs = #srcs
+          for _, s in ipairs(srcs) do
+            if type(s) ~= "table" then fail("bad CLOSURE source in " .. what) end
+            if s.kind == 0 then
+              closuresrcs[#closuresrcs + 1] = {
+                kind = 0, val = need_val(p, s.val, what .. " closure cell"),
+              }
+            elseif s.kind == 1 then
+              if not is_int(s.idx) or s.idx < 1 or s.idx > p.nupvals then
+                fail("bad CLOSURE upvalue index in " .. what)
+              end
+              closuresrcs[#closuresrcs + 1] = { kind = 1, val = s.idx }
+            else
+              fail("bad CLOSURE source kind in " .. what)
+            end
+          end
+        elseif op == O.CALL0 then
+          rec.op = "VM_OP_CALL0"
+          rec.a = need_val(p, ins[2], what .. " callee")
+          local args = ins[3]
+          if type(args) ~= "table" then fail("bad CALL args in " .. what) end
+          rec.args_off = #callargs
+          rec.nargs = #args
+          for _, av in ipairs(args) do
+            callargs[#callargs + 1] = need_val(p, av, what .. " arg")
+          end
+          if ins[4] ~= nil then
+            rec.multi = need_val(p, ins[4], what .. " multi arg")
+          end
+        elseif op == O.CALL1 or op == O.CALLM then
+          rec.op = (op == O.CALL1) and "VM_OP_CALL1" or "VM_OP_CALLM"
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          rec.a = need_val(p, ins[3], what .. " callee")
+          local args = ins[4]
+          if type(args) ~= "table" then fail("bad CALL args in " .. what) end
+          rec.args_off = #callargs
+          rec.nargs = #args
+          for _, av in ipairs(args) do
+            callargs[#callargs + 1] = need_val(p, av, what .. " arg")
+          end
+          if ins[5] ~= nil then
+            rec.multi = need_val(p, ins[5], what .. " multi arg")
+          end
+        elseif op == O.TUPLEGET then
+          rec.op = "VM_OP_TUPLEGET"
+          rec.dst = need_dst(p, ins[2], what .. " dst")
+          rec.a = need_val(p, ins[3], what .. " tuple")
+          if not is_int(ins[4]) or ins[4] < 0 or ins[4] > 2147483647 then
+            fail("bad TUPLEGET index in " .. what)
+          end
+          rec.b = ins[4]
+        else
+          fail("unsupported SSA opcode " .. opname(op) .. " in " ..
+            pname .. " b" .. tostring(bi))
+        end
+        emit_instr(rec)
+      end
+
+      local t = b.term
+      local top = t[1]
+      local tline = norm_line(t, "terminator in " .. pname .. " b" .. tostring(bi))
+      local trec = {
+        op = nil, line = tline, a = "VM_NO_INDEX",
+        b = "VM_NO_INDEX", c = "VM_NO_INDEX",
+        vals_off = 0, nvals = 0, multi = "VM_NO_INDEX",
+      }
+      if top == O.JMP then
+        trec.op = "VM_OP_JMP"
+        trec.a = need_block(p, t.target, "JMP target in " .. pname)
+      elseif top == O.BR then
+        trec.op = "VM_OP_BR"
+        trec.a = need_val(p, t.cond, "BR cond in " .. pname)
+        trec.b = need_block(p, t.t, "BR true target in " .. pname)
+        trec.c = need_block(p, t.f, "BR false target in " .. pname)
+      elseif top == O.RETURN then
+        trec.op = "VM_OP_RETURN"
+        if type(t.vals) ~= "table" then
+          fail("bad RETURN vals in " .. pname .. " b" .. tostring(bi))
+        end
+        trec.vals_off = #retvals
+        trec.nvals = #t.vals
+        for _, v in ipairs(t.vals) do
+          retvals[#retvals + 1] = need_val(p, v, "RETURN value in " .. pname)
+        end
+        if t.multi ~= nil then
+          trec.multi = need_val(p, t.multi, "RETURN multi in " .. pname)
+        end
+      else
+        fail("unsupported SSA terminator " .. opname(top) .. " in " ..
+          pname .. " b" .. tostring(bi))
+      end
+      terms[#terms + 1] = trec
+      blocks[#blocks + 1] = {
+        phis_off = phis_off,
+        nphis = #b.phis,
+        instrs_off = instrs_off,
+        ninstrs = #b.instrs,
+        term = #terms - 1,
+      }
+    end
+
+    protos_out[#protos_out + 1] = {
+      nparams = p.nparams,
+      params_off = params_off,
+      nconst = p.nconst,
+      const_off = const_off,
+      nvalues = p.nvalues,
+      nblocks = #p.blocks,
+      blocks_off = blocks_off,
+      nupvals = p.nupvals,
+      nchildren = #p.protos,
+      children_off = children_off,
+    }
   end
 
-  -- Reachability from entry block 1 (only reachable blocks are emitted).
-  local reachable = {}
-  local stack = { 1 }
-  while #stack > 0 do
-    local id = stack[#stack]
-    stack[#stack] = nil
-    if not reachable[id] then
-      reachable[id] = true
-      local t = blocks[id].term
-      if t[1] == O.JMP then
-        stack[#stack + 1] = t.target
-      elseif t[1] == O.BR then
-        stack[#stack + 1] = t.f
-        stack[#stack + 1] = t.t
-      end
-    end
-  end
-  local max_phi = 0
-  for bi = 1, nblocks do
-    if reachable[bi] and #blocks[bi].phis > max_phi then
-      max_phi = #blocks[bi].phis
-    end
+  if #strdata > 4294967295 then
+    fail("total guest string data exceeds 32-bit offset range")
   end
 
-  local decls = {}
+  -- Build deterministic C text.
   local out = {}
   local function w(s) out[#out + 1] = s end
-  local function wd(s) decls[#decls + 1] = s end
-
   w("/*")
-  w("** Generated by v3/seed/ssa2c.lua from v3/selfhost SSA IR (M0a seed).")
-  w("** Do not edit; regenerate from guest.lua with the host build-time tool.")
-  w("** IR: blocks=" .. tostring(nblocks) .. " values=" .. tostring(nvalues) ..
-    " consts=" .. tostring(proto.nconst) .. " max_phi=" .. tostring(max_phi))
+  w("** Generated by v3/seed/ssa2c.lua from v3/selfhost SSA IR (M0b data).")
+  w("** Do not edit; regenerate from the guest source with the build-time tool.")
+  w("** Generic VM program data only: protos=" .. dec(#protolist) ..
+    " blocks=" .. dec(#blocks) .. " instrs=" .. dec(#instrs) ..
+    " phis=" .. dec(#phis) .. " consts=" .. dec(#consts))
   w("*/")
-  w("#include \"kabi.h\"")
+  w("#include \"vm_guest.h\"")
   w("")
 
-  -- String literal data for constants (emitted before function, all referenced).
-  for i = 1, proto.nconst do
-    if const_kind[i] == "string" then
-      local s = proto.consts[i]
-      local parts = {}
-      for bi = 1, #s do
-        parts[#parts + 1] = byte_hex(string.byte(s, bi))
+  w("static const unsigned char lj3_seed_strdata[] = {")
+  if #strdata == 0 then
+    w("  0x00")
+  else
+    local line = {}
+    for i = 1, #strdata do
+      line[#line + 1] = byte_hex(strdata[i])
+      if #line == 12 or i == #strdata then
+        w("  " .. table.concat(line, ", ") .. (i < #strdata and "," or ""))
+        line = {}
       end
-      parts[#parts + 1] = "0x00"
-      wd("static const unsigned char lj3_seed_kstr_" .. i ..
-         "[] = { " .. table.concat(parts, ", ") .. " };")
     end
   end
-  for _, d in ipairs(decls) do w(d) end
-  if #decls > 0 then w("") end
+  w("};")
+  w("")
 
-  w("KVal lj3_seed_guest(KState *ks, KVal arg0)")
-  w("{")
-  -- SSA value ids are 1..nvalues; slot 0 stays unused so the C array is
-  -- nvalues + 1 entries and every legal id is in bounds.
-  w("  KVal slots[" .. tostring(nvalues + 1) .. "];")
-  w("  KFrame frame;")
-  if max_phi > 0 then
-    w("  KVal phi_tmp[" .. tostring(max_phi) .. "];")
-  end
-  w("  k_frame_enter(ks, &frame, slots, " .. tostring(nvalues + 1) .. ");")
-
-  -- Initialize constants into rooted SSA slots.
-  for i = 1, proto.nconst do
-    local v = proto.consts[i]
-    local kind = const_kind[i]
-    if kind == "nil" then
-      w("  slots[" .. i .. "] = k_nil();")
-    elseif kind == "boolean" then
-      w("  slots[" .. i .. "] = k_bool(" .. (v and "1" or "0") .. ");")
-    elseif kind == "number" then
-      local hi, lo = number_to_bits(v)
-      w("  slots[" .. i .. "] = k_num_bits(UINT64_C(0x" ..
-        hex32(hi) .. hex32(lo) .. "));")
-    elseif kind == "string" then
-      w("  slots[" .. i .. "] = k_str_new(ks, (const char *)lj3_seed_kstr_" ..
-        i .. ", (size_t)(sizeof(lj3_seed_kstr_" .. i .. ") - 1));")
+  w("static const VmConst lj3_seed_consts[] = {")
+  if #consts == 0 then
+    w("  { VM_CONST_NIL, UINT64_C(0), 0u, 0u }")
+  else
+    for i = 1, #consts do
+      local c = consts[i]
+      local comma = (i < #consts) and "," or ""
+      w("  { " .. c.kind .. ", " .. c.bits .. ", " .. dec(c.off) .. "u, " ..
+        dec(c.len) .. "u }" .. comma)
     end
   end
+  w("};")
+  w("")
 
-  local param = proto.params[1]
-  need_val(param, "parameter")
-  w("  slots[" .. tostring(param) .. "] = arg0;")
-  w("  goto B1;")
-
-  local function emit_edge(pred, target, indent)
-    local target_block = blocks[target]
-    local phis = target_block.phis
-    if #phis == 0 then return end
-    local srcs = {}
-    for i, phi in ipairs(phis) do
-      local found = nil
-      local count = 0
-      for _, a in ipairs(phi.args) do
-        if a.pred == pred then
-          found = a.val
-          count = count + 1
-        end
+  w("static const uint32_t lj3_seed_params[] = {")
+  if #params == 0 then
+    w("  0u")
+  else
+    local line = {}
+    for i = 1, #params do
+      line[#line + 1] = dec(params[i]) .. "u"
+      if #line == 12 or i == #params then
+        w("  " .. table.concat(line, ", ") .. (i < #params and "," or ""))
+        line = {}
       end
-      if count ~= 1 then
-        fail("phi in block " .. tostring(target) ..
-          " has " .. tostring(count) .. " args for predecessor " .. tostring(pred))
-      end
-      srcs[i] = found
     end
-    local pad = string.rep(" ", indent)
+  end
+  w("};")
+  w("")
+
+  w("static const VmBlock lj3_seed_blocks[] = {")
+  if #blocks == 0 then
+    w("  { 0u, 0u, 0u, 0u, 0u }")
+  else
+    for i = 1, #blocks do
+      local b = blocks[i]
+      local comma = (i < #blocks) and "," or ""
+      w("  { " .. dec(b.phis_off) .. "u, " .. dec(b.nphis) .. "u, " ..
+        dec(b.instrs_off) .. "u, " .. dec(b.ninstrs) .. "u, " ..
+        dec(b.term) .. "u }" .. comma)
+    end
+  end
+  w("};")
+  w("")
+
+  w("static const VmInstr lj3_seed_instrs[] = {")
+  if #instrs == 0 then
+    w("  { VM_OP_NONE, 0u, VM_NO_INDEX, VM_NO_INDEX, VM_NO_INDEX, VM_NO_INDEX, 0u, 0u, VM_NO_INDEX, 0u, 0u }")
+  else
+    for i = 1, #instrs do
+      local ins = instrs[i]
+      local comma = (i < #instrs) and "," or ""
+      w("  { " .. ins.op .. ", " .. dec(ins.line) .. "u, " ..
+        ins.dst .. ", " .. ins.a .. ", " .. ins.b .. ", " .. ins.c ..
+        ", " .. dec(ins.args_off) .. "u, " .. dec(ins.nargs) .. "u, " ..
+        ins.multi .. ", " .. dec(ins.srcs_off) .. "u, " ..
+        dec(ins.nsrcs) .. "u }" .. comma)
+    end
+  end
+  w("};")
+  w("")
+
+  w("static const VmPhi lj3_seed_phis[] = {")
+  if #phis == 0 then
+    w("  { 0u, 0u, 0u }")
+  else
     for i = 1, #phis do
-      w(pad .. "phi_tmp[" .. tostring(i - 1) .. "] = slots[" ..
-        tostring(srcs[i]) .. "];")
-    end
-    for i, phi in ipairs(phis) do
-      w(pad .. "slots[" .. tostring(phi.dst) .. "] = phi_tmp[" ..
-        tostring(i - 1) .. "];")
+      local p = phis[i]
+      local comma = (i < #phis) and "," or ""
+      w("  { " .. dec(p.dst) .. "u, " .. dec(p.args_off) .. "u, " ..
+        dec(p.nargs) .. "u }" .. comma)
     end
   end
-
-  for bi = 1, nblocks do
-    if reachable[bi] then
-      local b = blocks[bi]
-      w("B" .. tostring(bi) .. ":")
-      for _, ins in ipairs(b.instrs) do
-        local op = ins[1]
-        if BIN[op] then
-          w("  slots[" .. ins[2] .. "] = " .. BIN[op] .. "(ks, slots[" ..
-            ins[3] .. "], slots[" .. ins[4] .. "]);")
-        elseif UN[op] then
-          w("  slots[" .. ins[2] .. "] = " .. UN[op] ..
-            "(ks, slots[" .. ins[3] .. "]);")
-        elseif op == O.NEWTABLE then
-          w("  slots[" .. ins[2] .. "] = k_table_new(ks);")
-        elseif op == O.GETTABLE then
-          w("  slots[" .. ins[2] .. "] = k_table_get(ks, slots[" ..
-            ins[3] .. "], slots[" .. ins[4] .. "]);")
-        elseif op == O.SETTABLE then
-          w("  k_table_set(ks, slots[" .. ins[2] .. "], slots[" ..
-            ins[3] .. "], slots[" .. ins[4] .. "]);")
-        else
-          fail("internal: unhandled opcode " .. op_name(op))
-        end
-      end
-      local t = b.term
-      if t[1] == O.JMP then
-        emit_edge(bi, t.target, 2)
-        w("  goto B" .. tostring(t.target) .. ";")
-      elseif t[1] == O.BR then
-        w("  if (k_truthy(slots[" .. tostring(t.cond) .. "])) {")
-        emit_edge(bi, t.t, 4)
-        w("    goto B" .. tostring(t.t) .. ";")
-        w("  } else {")
-        emit_edge(bi, t.f, 4)
-        w("    goto B" .. tostring(t.f) .. ";")
-        w("  }")
-      elseif t[1] == O.RETURN then
-        w("  { KVal ret = slots[" .. tostring(t.vals[1]) ..
-          "]; k_frame_leave(ks, &frame); return ret; }")
-      else
-        fail("internal: unhandled terminator " .. op_name(t[1]))
-      end
-    end
-  end
-  w("}")
+  w("};")
   w("")
 
-  local text = table.concat(out, "\n")
-  local tmp_path = output_path .. ".tmp"
-  os.remove(tmp_path)
-  local f, err = io.open(tmp_path, "wb")
+  w("static const VmPhiArg lj3_seed_phiargs[] = {")
+  if #phiargs == 0 then
+    w("  { 0u, 0u }")
+  else
+    for i = 1, #phiargs do
+      local a = phiargs[i]
+      local comma = (i < #phiargs) and "," or ""
+      w("  { " .. dec(a.pred) .. "u, " .. dec(a.val) .. "u }" .. comma)
+    end
+  end
+  w("};")
+  w("")
+
+  w("static const VmTerm lj3_seed_terms[] = {")
+  if #terms == 0 then
+    w("  { VM_OP_NONE, 0u, VM_NO_INDEX, VM_NO_INDEX, VM_NO_INDEX, 0u, 0u, VM_NO_INDEX }")
+  else
+    for i = 1, #terms do
+      local t = terms[i]
+      local comma = (i < #terms) and "," or ""
+      w("  { " .. t.op .. ", " .. dec(t.line) .. "u, " ..
+        t.a .. ", " .. t.b .. ", " .. t.c .. ", " ..
+        dec(t.vals_off) .. "u, " .. dec(t.nvals) .. "u, " .. t.multi ..
+        " }" .. comma)
+    end
+  end
+  w("};")
+  w("")
+
+  w("static const uint32_t lj3_seed_callargs[] = {")
+  if #callargs == 0 then
+    w("  0u")
+  else
+    local line = {}
+    for i = 1, #callargs do
+      line[#line + 1] = dec(callargs[i]) .. "u"
+      if #line == 12 or i == #callargs then
+        w("  " .. table.concat(line, ", ") .. (i < #callargs and "," or ""))
+        line = {}
+      end
+    end
+  end
+  w("};")
+  w("")
+
+  w("static const uint32_t lj3_seed_retvals[] = {")
+  if #retvals == 0 then
+    w("  0u")
+  else
+    local line = {}
+    for i = 1, #retvals do
+      line[#line + 1] = dec(retvals[i]) .. "u"
+      if #line == 12 or i == #retvals then
+        w("  " .. table.concat(line, ", ") .. (i < #retvals and "," or ""))
+        line = {}
+      end
+    end
+  end
+  w("};")
+  w("")
+
+  w("static const VmClosureSrc lj3_seed_closuresrcs[] = {")
+  if #closuresrcs == 0 then
+    w("  { 0u, 0u }")
+  else
+    for i = 1, #closuresrcs do
+      local s = closuresrcs[i]
+      local comma = (i < #closuresrcs) and "," or ""
+      w("  { " .. dec(s.kind) .. "u, " .. dec(s.val) .. "u }" .. comma)
+    end
+  end
+  w("};")
+  w("")
+
+  w("static const uint32_t lj3_seed_childids[] = {")
+  if #childids == 0 then
+    w("  0u")
+  else
+    local line = {}
+    for i = 1, #childids do
+      line[#line + 1] = dec(childids[i]) .. "u"
+      if #line == 12 or i == #childids then
+        w("  " .. table.concat(line, ", ") .. (i < #childids and "," or ""))
+        line = {}
+      end
+    end
+  end
+  w("};")
+  w("")
+
+  w("static const VmProto lj3_seed_protos[] = {")
+  for i = 1, #protos_out do
+    local p = protos_out[i]
+    local comma = (i < #protos_out) and "," or ""
+    w("  { " .. dec(p.nparams) .. "u, " .. dec(p.params_off) .. "u, " ..
+      dec(p.nconst) .. "u, " .. dec(p.const_off) .. "u, " ..
+      dec(p.nvalues) .. "u, " .. dec(p.nblocks) .. "u, " ..
+      dec(p.blocks_off) .. "u, " .. dec(p.nupvals) .. "u, " ..
+      dec(p.nchildren) .. "u, " .. dec(p.children_off) .. "u }" .. comma)
+  end
+  w("};")
+  w("")
+
+  w("const VmProgram lj3_seed_program = {")
+  w("  " .. dec(1) .. "u,")
+  w("  " .. dec(0) .. "u,")
+  w("  " .. dec(max_phis) .. "u,")
+  w("  " .. dec(#protolist) .. "u, lj3_seed_protos,")
+  w("  " .. dec(#consts) .. "u, lj3_seed_consts,")
+  w("  " .. dec(#blocks) .. "u, lj3_seed_blocks,")
+  w("  " .. dec(#instrs) .. "u, lj3_seed_instrs,")
+  w("  " .. dec(#phis) .. "u, lj3_seed_phis,")
+  w("  " .. dec(#phiargs) .. "u, lj3_seed_phiargs,")
+  w("  " .. dec(#terms) .. "u, lj3_seed_terms,")
+  w("  " .. dec(#params) .. "u, lj3_seed_params,")
+  w("  " .. dec(#callargs) .. "u, lj3_seed_callargs,")
+  w("  " .. dec(#retvals) .. "u, lj3_seed_retvals,")
+  w("  " .. dec(#closuresrcs) .. "u, lj3_seed_closuresrcs,")
+  w("  " .. dec(#strdata) .. "u, lj3_seed_strdata,")
+  w("  " .. dec(#childids) .. "u, lj3_seed_childids")
+  w("};")
+  w("")
+
+  local meta_lines = {}
+  local function m(s) meta_lines[#meta_lines + 1] = s end
+  m("program version=1 entry=0 protos=" .. dec(#protolist) ..
+    " blocks=" .. dec(#blocks) ..
+    " instrs=" .. dec(#instrs) ..
+    " phis=" .. dec(#phis) ..
+    " phiargs=" .. dec(#phiargs) ..
+    " terms=" .. dec(#terms) ..
+    " consts=" .. dec(#consts) ..
+    " params=" .. dec(#params) ..
+    " callargs=" .. dec(#callargs) ..
+    " retvals=" .. dec(#retvals) ..
+    " srcs=" .. dec(#closuresrcs) ..
+    " strdata=" .. dec(#strdata) ..
+    " childids=" .. dec(#childids) ..
+    " max_phis=" .. dec(max_phis))
+  for pi = 1, #protos_out do
+    local p = protos_out[pi]
+    m("proto " .. dec(pi - 1) .. " nparams=" .. dec(p.nparams) ..
+      " nconst=" .. dec(p.nconst) ..
+      " nvalues=" .. dec(p.nvalues) ..
+      " nblocks=" .. dec(p.nblocks) ..
+      " nupvals=" .. dec(p.nupvals) ..
+      " nchildren=" .. dec(p.nchildren))
+  end
+  return table.concat(out, "\n") .. "\n", table.concat(meta_lines, "\n") .. "\n"
+end
+
+local function write_atomic(path, text)
+  local tmp = path .. ".tmp"
+  os.remove(tmp)
+  local f, err = io.open(tmp, "wb")
   if not f then
-    fail("cannot write " .. tostring(tmp_path) .. ": " .. tostring(err))
+    fail("cannot write " .. tostring(tmp) .. ": " .. tostring(err))
   end
   local okw, werr = f:write(text)
   if not okw then
     f:close()
-    os.remove(tmp_path)
+    os.remove(tmp)
     fail("write failed: " .. tostring(werr))
   end
   local okclose, cerr = f:close()
   if not okclose then
-    os.remove(tmp_path)
+    os.remove(tmp)
     fail("close failed: " .. tostring(cerr))
   end
-  local okrename, rerr = os.rename(tmp_path, output_path)
+  local okrename, rerr = os.rename(tmp, path)
   if not okrename then
-    os.remove(tmp_path)
+    os.remove(tmp)
     fail("rename failed: " .. tostring(rerr))
   end
 end
 
 local function main()
   if arg[1] == "--help" or arg[1] == "-h" then
-    io.stdout:write("usage: ssa2c.lua <guest.lua> <out.c>\n")
+    io.stdout:write("usage: ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>]\n")
     os.exit(0)
   end
-  if #arg ~= 2 then
-    fail("usage: ssa2c.lua <guest.lua> <out.c>")
+  local input_path, output_path, meta_path
+  if #arg == 2 then
+    input_path, output_path = arg[1], arg[2]
+  elseif #arg == 4 and arg[3] == "--meta" then
+    input_path, output_path, meta_path = arg[1], arg[2], arg[4]
+  else
+    fail("usage: ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>]")
   end
-  local input_path, output_path = arg[1], arg[2]
-  -- Do not leave a stale output behind if this (re)generation fails.
+  if meta_path ~= nil and meta_path == output_path then
+    fail("metadata output path must differ from C output path")
+  end
+  -- Never leave stale outputs behind if this (re)generation fails.
   os.remove(output_path)
-  generate(input_path, output_path)
+  if meta_path ~= nil then os.remove(meta_path) end
+  local text, meta_text = generate(input_path, output_path)
+  if meta_path ~= nil then
+    -- Write both temp files before renaming either final output.
+    local out_tmp = output_path .. ".tmp"
+    local meta_tmp = meta_path .. ".tmp"
+    os.remove(out_tmp)
+    os.remove(meta_tmp)
+    local function write_tmp(path, data, what)
+      local f, err = io.open(path, "wb")
+      if not f then fail("cannot write " .. tostring(what) .. ": " .. tostring(err)) end
+      local okw, werr = f:write(data)
+      if not okw then
+        f:close(); os.remove(path)
+        fail("write failed: " .. tostring(werr))
+      end
+      local okc, cerr = f:close()
+      if not okc then os.remove(path); fail("close failed: " .. tostring(cerr)) end
+    end
+    local okw, werr = pcall(function()
+      write_tmp(out_tmp, text, out_tmp)
+      write_tmp(meta_tmp, meta_text, meta_tmp)
+      local o1, e1 = os.rename(out_tmp, output_path)
+      if not o1 then
+        os.remove(out_tmp); os.remove(meta_tmp)
+        fail("rename failed: " .. tostring(e1))
+      end
+      local o2, e2 = os.rename(meta_tmp, meta_path)
+      if not o2 then
+        os.remove(output_path); os.remove(meta_tmp)
+        fail("rename failed: " .. tostring(e2))
+      end
+    end)
+    if not okw then
+      os.remove(out_tmp)
+      os.remove(meta_tmp)
+      os.remove(output_path)
+      os.remove(meta_path)
+      error(werr, 0)
+    end
+  else
+    write_atomic(output_path, text)
+  end
 end
 
 local ok, err = pcall(main)
