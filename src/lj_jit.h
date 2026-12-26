@@ -14,6 +14,7 @@
 
 /* General JIT engine flags. 4 bits. */
 #define JIT_F_ON		0x00000001
+#define JIT_F_LIMIT_OFF		0x00000002	/* Disabled by allocator limit. */
 
 /* CPU-specific JIT engine flags. 12 bits. Flags and strings must match. */
 #define JIT_F_CPU		0x00000010

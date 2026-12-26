@@ -1246,10 +1246,11 @@ LUA_API int lua_gc(lua_State *L, int what, int data)
   int res = 0;
   switch (what) {
   case LUA_GCSTOP:
-    g->gc.threshold = LJ_MAX_MEM;
+    lj_gc_setthreshold(g, LJ_MAX_MEM);
     break;
   case LUA_GCRESTART:
-    g->gc.threshold = data == -1 ? (g->gc.total/100)*g->gc.pause : g->gc.total;
+    lj_gc_setthreshold(g, data == -1 ?
+			   (g->gc.total/100)*g->gc.pause : g->gc.total);
     break;
   case LUA_GCCOLLECT:
     lj_gc_fullgc(L);
@@ -1262,7 +1263,7 @@ LUA_API int lua_gc(lua_State *L, int what, int data)
     break;
   case LUA_GCSTEP: {
     GCSize a = (GCSize)data << 10;
-    g->gc.threshold = (a <= g->gc.total) ? (g->gc.total - a) : 0;
+    lj_gc_setthreshold(g, (a <= g->gc.total) ? (g->gc.total - a) : 0);
     while (g->gc.total >= g->gc.threshold)
       if (lj_gc_step(L) > 0) {
 	res = 1;

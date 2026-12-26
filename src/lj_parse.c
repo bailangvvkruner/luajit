@@ -181,7 +181,7 @@ typedef struct GPPath {
   uint32_t alias;	/* Require alias index (0-based). */
   uint32_t root_vidx;	/* VarInfo index for alias root. */
   uint32_t root_info;	/* Local slot or upvalue index. */
-  uint16_t nkeys;
+  uint32_t nkeys;
   uint8_t root_kind;	/* VGLOBAL, VLOCAL or VUPVAL. */
   uint8_t pad;
   MSize capkeys;
@@ -217,7 +217,7 @@ typedef struct GPBind {
 
 typedef struct GPDiag {
   uint32_t segofs;
-  uint16_t nsegs;
+  uint32_t nsegs;
   uint8_t kind;		/* 1 = missing field, 2 = unknown global. */
   uint8_t is_alias;
   uint32_t alias_id;
@@ -226,7 +226,7 @@ typedef struct GPDiag {
 
 typedef struct GPAssignedPath {
   uint32_t segofs;
-  uint16_t nsegs;
+  uint32_t nsegs;
   uint8_t is_alias;
   uint8_t pad;
   uint32_t alias_id;
@@ -259,7 +259,15 @@ typedef struct GPState {
   MSize nsegs, sizesegs;
   GPPath *paths;
   GPCapture cap;
+  struct GPReqSave *reqsaves;
+  MSize nreq, sizereq;
+  uint8_t parse_ok;
 } GPState;
+
+typedef struct GPReqSave {
+  GCstr *modname;
+  TValue old;
+} GPReqSave;
 
 
 /* Binary and unary operators. ORDER OPR */
@@ -2103,7 +2111,7 @@ static MSize gp_append_seg(GPState *gp, GCstr *s)
 {
   MSize ofs;
   if (gp->nsegs >= GP_MAXVEC)
-    return gp->nsegs - 1;
+    return GP_MAXVEC;
   if (gp->nsegs >= gp->sizesegs)
     lj_mem_growvec(gp->L, gp->segs, gp->sizesegs, GP_MAXVEC, GCstr *);
   ofs = gp->nsegs;
@@ -2115,9 +2123,11 @@ static MSize gp_append_seg(GPState *gp, GCstr *s)
 static MSize gp_anchor_path(GPState *gp, GCstr *root, GCstr **keys, MSize nkeys)
 {
   MSize ofs = gp->nsegs, i;
-  (void)gp_append_seg(gp, root);
+  if (nkeys >= GP_MAXVEC || gp_append_seg(gp, root) == GP_MAXVEC)
+    return GP_MAXVEC;
   for (i = 0; i < nkeys; i++)
-    (void)gp_append_seg(gp, keys[i]);
+    if (gp_append_seg(gp, keys[i]) == GP_MAXVEC)
+      return GP_MAXVEC;
   return ofs;
 }
 
@@ -2126,13 +2136,14 @@ static void gp_record_diag(GPState *gp, uint8_t kind, uint8_t is_alias,
                            MSize segofs, MSize nsegs)
 {
   GPDiag *d;
-  if (gp->ndiag >= GP_MAXVEC)
+  if (gp->ndiag >= GP_MAXVEC || segofs >= GP_MAXVEC || nsegs > GP_MAXVEC ||
+      (MSize)segofs + nsegs > gp->nsegs)
     return;
   if (gp->ndiag >= gp->sizediag)
     lj_mem_growvec(gp->L, gp->diags, gp->sizediag, GP_MAXVEC, GPDiag);
   d = &gp->diags[gp->ndiag++];
   d->segofs = (uint32_t)segofs;
-  d->nsegs = (uint16_t)nsegs;
+  d->nsegs = (uint32_t)nsegs;
   d->kind = kind;
   d->is_alias = is_alias;
   d->alias_id = alias_id;
@@ -2177,12 +2188,14 @@ static void gp_record_assigned_path(GPState *gp, GPPath *p,
   if (gp->nassign >= GP_MAXVEC)
     return;
   segofs = gp_anchor_path(gp, root, p->keys, p->nkeys);
+  if (segofs >= GP_MAXVEC)
+    return;
   if (gp->nassign >= gp->sizeassign)
     lj_mem_growvec(gp->L, gp->assigns, gp->sizeassign, GP_MAXVEC,
                    GPAssignedPath);
   ap = &gp->assigns[gp->nassign++];
   ap->segofs = (uint32_t)segofs;
-  ap->nsegs = (uint16_t)(p->nkeys + 1);
+  ap->nsegs = (uint32_t)(p->nkeys + 1);
   ap->is_alias = is_alias;
   ap->alias_id = alias_id;
 }
@@ -2503,14 +2516,21 @@ static GCtab *gp_eager_require(LexState *ls, GPState *gp, GCstr *modname)
     L->top = top;
   }
   {
-    GPReqGuard guard;
-    guard.modname = modname;
-    guard.prev = G(L)->gp_reqguard;
-    G(L)->gp_reqguard = &guard;
+    GPReqGuard *guard = (GPReqGuard *)lj_mem_new(L, (GCSize)sizeof(GPReqGuard));
+    guard->modname = modname;
+    guard->prev = G(L)->gp_reqguard;
+    G(L)->gp_reqguard = guard;
     status = lua_pcall(L, 1, 1, 0);
-    G(L)->gp_reqguard = guard.prev;
+    G(L)->gp_reqguard = guard->prev;
+    lj_mem_free(G(L), guard, sizeof(*guard));
   }
   if (status == LUA_OK) {
+    GPReqSave *sv;
+    if (gp->nreq >= gp->sizereq)
+      lj_mem_growvec(gp->L, gp->reqsaves, gp->sizereq, GP_MAXVEC, GPReqSave);
+    sv = &gp->reqsaves[gp->nreq++];
+    sv->modname = modname;
+    copyTV(L, &sv->old, &oldloaded);
     res = *(L->top-1);
     if (tvistab(&res)) {
       GCtab *mt = tabV(&res);
@@ -2632,6 +2652,10 @@ static void gp_finalize_alias(LexState *ls, GPState *gp, GPPath *p,
       return;
     }
     segofs = gp_anchor_path(gp, al->name, p->keys, p->nkeys);
+    if (segofs >= GP_MAXVEC) {
+      gp_emit_path_chain(ls, e, p);
+      return;
+    }
     if (gp->nbind >= gp->sizebind)
       lj_mem_growvec(gp->L, gp->binds, gp->sizebind, GP_MAXVEC, GPBind);
     idx = gp->nbind++;
@@ -2804,11 +2828,15 @@ static LJ_NORET void gp_err_lexfmt(LexState *ls, BCLine line, ErrMsg em, ...)
 static int gp_diag_segmatch(GPState *gp, GPDiag *d)
 {
   MSize i, j;
+  if (d->segofs >= gp->nsegs || d->nsegs > gp->nsegs - d->segofs)
+    return 0;
   for (j = 0; j < gp->nassign; j++) {
     GPAssignedPath *ap = &gp->assigns[j];
     int match = 1;
     if (ap->is_alias != d->is_alias) continue;
     if (d->is_alias && ap->alias_id != d->alias_id) continue;
+    if (ap->segofs > gp->nsegs || ap->nsegs > gp->nsegs - ap->segofs)
+      continue;
     if (ap->nsegs < d->nsegs) continue;
     for (i = 0; i < d->nsegs; i++) {
       if (gp->segs[ap->segofs + i] != gp->segs[d->segofs + i]) {
@@ -2825,6 +2853,10 @@ static void gp_pathbuf(GPState *gp, GPDiag *d, char *buf, size_t sz)
 {
   size_t pos = 0;
   MSize i;
+  if (d->segofs >= gp->nsegs || d->nsegs > gp->nsegs - d->segofs) {
+    if (sz) buf[0] = '\0';
+    return;
+  }
   for (i = 0; i < d->nsegs; i++) {
     GCstr *s = gp->segs[d->segofs + i];
     MSize len = s->len;
@@ -2839,6 +2871,8 @@ static void gp_pathbuf(GPState *gp, GPDiag *d, char *buf, size_t sz)
 
 static int gp_diag_suppressed(LexState *ls, GPState *gp, GPDiag *d)
 {
+  if (d->segofs >= gp->nsegs || d->nsegs > gp->nsegs - d->segofs)
+    return 1;
   if (d->kind == 2) {
     GCstr *name = gp->segs[d->segofs];
     if (gp_is_std_global(name)) return 1;
@@ -2931,6 +2965,27 @@ void lj_parse_freegps(lua_State *L, void *gps)
   GPPath *p;
   global_State *g = G(L);
   if (!gp) return;
+  if (!gp->parse_ok && gp->nreq) {
+    GCtab *loaded = gp_loaded_table(gp);
+    MSize i = gp->nreq;
+    while (i-- > 0) {
+      GPReqSave *sv = &gp->reqsaves[i];
+      if (loaded) {
+        cTValue *old = lj_tab_getstr(loaded, sv->modname);
+        if (old) {
+          TValue *slot = (TValue *)old;
+          copyTV(L, slot, &sv->old);
+          lj_gc_anybarriert(L, loaded);
+        } else if (!tvisnil(&sv->old)) {
+          TValue *slot = lj_tab_setstr(L, loaded, sv->modname);
+          copyTV(L, slot, &sv->old);
+          lj_gc_anybarriert(L, loaded);
+        }
+      }
+    }
+  }
+  if (gp->reqsaves)
+    lj_mem_freevec(g, gp->reqsaves, gp->sizereq, GPReqSave);
   p = gp->paths;
   while (p) {
     GPPath *next = p->next;
@@ -4397,6 +4452,8 @@ GCproto *lj_parse(LexState *ls)
     err_token(ls, TK_eof);
   bcemit_update_line(&fs, ls->linenumber);
   pt = fs_finish(ls);
+  if (ls->gps)
+    ((GPState *)ls->gps)->parse_ok = 1;
   L->top--;  /* Drop chunkname. */
   lj_assertL(fs.prev == NULL && ls->fs == NULL, "mismatched frame nesting");
   lj_assertL(pt->sizeuv == 0, "toplevel proto has upvalues");

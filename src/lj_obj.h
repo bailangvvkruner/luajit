@@ -642,7 +642,8 @@ typedef struct GCState {
   uint8_t no_finalize;	/* Skip finalization phase in emergency GC. */
   uint8_t limit_suspend; /* Do not run emergency GC in this section. */
   uint8_t limit_bypass;	/* Temporarily bypass limit (meminfo builder). */
-  uint8_t unused_gc_pad;
+  uint8_t threshold_saved;	/* saved_threshold holds uncapped threshold. */
+  GCSize saved_threshold;	/* Threshold before allocator limit capping. */
 } GCState;
 
 /* String interning state. */
@@ -673,6 +674,7 @@ typedef struct global_State {
   uint32_t bpcount;	/* Number of installed breakpoints. */
   uint8_t global_plus;	/* Global+ load-time binding enabled. */
   uint8_t global_strict;	/* Global+ strict linter mode. */
+  uint8_t assertdump_active;	/* Per-VM recursion guard for assert dump. */
   void *gp_reqguard;	/* Global+ active eager require stack. */
   StrInternState str;	/* String interning. */
   volatile int32_t vmstate;  /* VM state or current JIT code trace number. */

@@ -760,6 +760,25 @@ static LJ_AINLINE void gc_limit_threshold(global_State *g)
     g->gc.threshold = g->gc.alloclimit;
 }
 
+/* Set the GC threshold, remembering any uncapped threshold while a limit is
+** active so raising/clearing the limit restores the original pacing.
+*/
+void lj_gc_setthreshold(global_State *g, GCSize threshold)
+{
+  if (threshold == LJ_MAX_MEM) {
+    g->gc.threshold = LJ_MAX_MEM;
+    return;
+  }
+  if (g->gc.alloclimit != 0) {
+    g->gc.saved_threshold = threshold;
+    g->gc.threshold_saved = 1;
+  } else {
+    g->gc.threshold_saved = 0;
+  }
+  g->gc.threshold = threshold;
+  gc_limit_threshold(g);
+}
+
 /* Internal full GC cycle. Does not clear the recent list. */
 static void gc_fullgc_(lua_State *L)
 {
@@ -782,20 +801,44 @@ static void gc_fullgc_(lua_State *L)
   /* Now perform a full GC. */
   g->gc.state = GCSpause;
   do { gc_onestep(L); } while (g->gc.state != GCSpause);
-  g->gc.threshold = (g->gc.estimate/100) * g->gc.pause;
-  gc_limit_threshold(g);
+  lj_gc_setthreshold(g, (g->gc.estimate/100) * g->gc.pause);
   g->vmstate = ostate;
   g->gc.gc_busy--;
+}
+
+/* Run an emergency GC, preserving GC flags and threshold. */
+static void gc_emergency_run(lua_State *L)
+{
+  global_State *g = G(L);
+  GCSize oldt = g->gc.threshold;
+  GCSize oldsaved = g->gc.saved_threshold;
+  uint8_t oldsave = g->gc.threshold_saved;
+  uint8_t old_nofin = g->gc.no_finalize;
+  uint8_t old_noshrink = g->gc.no_shrink;
+  if (curr_funcisL(L))
+    L->top = curr_topL(L);
+  g->gc.limit_busy = 1;
+  g->gc.no_finalize = 1;
+  g->gc.no_shrink = 1;
+  gc_fullgc_(L);
+  g->gc.limit_gc++;
+  g->gc.limit_pending = 0;
+  lj_gc_recent_clear(g);
+  g->gc.no_finalize = old_nofin;
+  g->gc.no_shrink = old_noshrink;
+  g->gc.limit_busy = 0;
+  g->gc.saved_threshold = oldsaved;
+  g->gc.threshold_saved = oldsave;
+  g->gc.threshold = oldt;
+  gc_limit_threshold(g);
 }
 
 /* Perform emergency GC for the allocator limit. Returns 1 if GC ran. */
 static int gc_emergency(lua_State *L)
 {
   global_State *g = G(L);
-  GCSize oldt;
-  uint8_t old_nofin, old_noshrink;
   if (g->gc.gc_busy || g->gc.limit_busy || g->gc.limit_suspend ||
-      g->gc.recent == NULL || g->gc.recent_overflow ||
+      g->gc.limit_bypass || g->gc.recent == NULL ||
       tvref(g->jit_base) ||
       g->vmstate == ~LJ_VMST_RECORD ||
       g->vmstate == ~LJ_VMST_OPT ||
@@ -805,22 +848,7 @@ static int gc_emergency(lua_State *L)
       g->gc.threshold = 0;
     return 0;
   }
-  oldt = g->gc.threshold;
-  old_nofin = g->gc.no_finalize;
-  old_noshrink = g->gc.no_shrink;
-  if (curr_funcisL(L))
-    L->top = curr_topL(L);
-  g->gc.limit_busy = 1;
-  g->gc.no_finalize = 1;
-  g->gc.no_shrink = 1;
-  gc_fullgc_(L);
-  g->gc.limit_gc++;
-  g->gc.limit_pending = 0;
-  g->gc.no_finalize = old_nofin;
-  g->gc.no_shrink = old_noshrink;
-  g->gc.limit_busy = 0;
-  g->gc.threshold = oldt;
-  gc_limit_threshold(g);
+  gc_emergency_run(L);
   return 1;
 }
 
@@ -828,14 +856,13 @@ static int gc_emergency(lua_State *L)
 int LJ_FASTCALL lj_gc_step(lua_State *L)
 {
   global_State *g = G(L);
-  GCSize lim;
+  GCSize lim, oldt = g->gc.threshold;
   int32_t ostate = g->vmstate;
   if (g->gc.limit_pending && !g->gc.gc_busy && !tvref(g->jit_base) &&
-      !g->gc.limit_suspend && !g->gc.recent_overflow) {
-    g->gc.limit_pending = 0;
-    gc_fullgc_(L);
-    g->gc.limit_gc++;
-    lj_gc_recent_clear(g);
+      !g->gc.limit_suspend) {
+    gc_emergency_run(L);
+    if (oldt != LJ_MAX_MEM)
+      lj_gc_setthreshold(g, (g->gc.estimate/100) * g->gc.pause);
     return 1;
   }
   if (g->gc.alloclimit != 0 && !g->gc.gc_busy)
@@ -850,8 +877,7 @@ int LJ_FASTCALL lj_gc_step(lua_State *L)
   do {
     lim -= (GCSize)gc_onestep(L);
     if (g->gc.state == GCSpause) {
-      g->gc.threshold = (g->gc.estimate/100) * g->gc.pause;
-      gc_limit_threshold(g);
+      lj_gc_setthreshold(g, (g->gc.estimate/100) * g->gc.pause);
       g->vmstate = ostate;
       g->gc.gc_busy--;
       if (!tvref(g->jit_base) && g->gc.alloclimit != 0)
@@ -862,11 +888,11 @@ int LJ_FASTCALL lj_gc_step(lua_State *L)
   g->vmstate = ostate;
   g->gc.gc_busy--;
   if (g->gc.debt < GCSTEPSIZE) {
-    g->gc.threshold = g->gc.total + GCSTEPSIZE;
+    lj_gc_setthreshold(g, g->gc.total + GCSTEPSIZE);
     return -1;
   } else {
     g->gc.debt -= GCSTEPSIZE;
-    g->gc.threshold = g->gc.total;
+    lj_gc_setthreshold(g, g->gc.total);
     return 0;
   }
 }
@@ -900,7 +926,6 @@ void lj_gc_fullgc(lua_State *L)
   if (g->gc.alloclimit != 0)
     lj_gc_recent_clear(g);
   gc_fullgc_(L);
-  gc_limit_threshold(g);
 }
 
 /* -- Write barriers ------------------------------------------------------ */
@@ -966,22 +991,75 @@ void lj_gc_barriertrace(global_State *g, uint32_t traceno)
 
 /* -- Recent allocation tracking ------------------------------------------ */
 
+static LJ_AINLINE int gc_recent_iscdata(GCobj *o)
+{
+  return o->gch.gct == ~LJ_TCDATA;
+}
+
+static int gc_recent_contains(global_State *g, GCobj *o)
+{
+  MSize i, top = g->gc.recent_top;
+  for (i = 0; i < top; i++)
+    if (gcref(g->gc.recent[i]) == o)
+      return 1;
+  return 0;
+}
+
 static int gc_recent_grow(global_State *g)
 {
   MSize oldcap = g->gc.recent_cap;
-  MSize newcap = oldcap ? oldcap * 2 : 1024;
+  uint64_t maxcap = oldcap ? (uint64_t)oldcap * 2 : 1024;
+  MSize newcap;
   size_t bytes, oldbytes = 0;
+  GCSize base, lim, maxbytes;
   GCRef *nr;
-  if (newcap <= oldcap || newcap > (1u << 20))
+  int limited = 0;
+  if (maxcap > (1u << 20))
+    maxcap = (1u << 20);
+  if (maxcap <= oldcap)
+    return 0;
+  newcap = (MSize)maxcap;
+  if (g->gc.recent != NULL && g->gc.recent != G2GG(g)->recent_fixed)
+    oldbytes = (size_t)oldcap * sizeof(GCRef);
+  if (LJ_UNLIKELY(oldbytes > g->gc.total))
+    return 0;
+  base = g->gc.total - (GCSize)oldbytes;
+  if (LJ_UNLIKELY(g->gc.alloclimit != 0 && !g->gc.limit_bypass)) {
+    GCSize unit = sizeof(GCRef);
+    GCSize need = ((GCSize)g->gc.recent_top + 1) * unit;
+    lim = g->gc.alloclimit;
+    if (base >= lim || lim - base < need) {
+      g->gc.limit_hits++;
+      return 0;
+    }
+    maxbytes = lim - base;
+    if ((GCSize)newcap * unit > maxbytes) {
+      newcap = (MSize)(maxbytes / unit);
+      limited = 1;
+    }
+    if (newcap <= oldcap) {
+      if (limited) g->gc.limit_hits++;
+      return 0;
+    }
+  }
+  if ((GCSize)newcap > LJ_MAX_MEM / sizeof(GCRef))
     return 0;
   bytes = (size_t)newcap * sizeof(GCRef);
-  nr = (GCRef *)g->allocf(g->allocd, NULL, 0, bytes);
-  if (nr == NULL)
+  if (LJ_UNLIKELY(base > LJ_MAX_MEM - (GCSize)bytes)) {
+    if (g->gc.alloclimit != 0) {
+      g->gc.limit_hits++;
+      g->gc.limit_errors++;
+    }
     return 0;
+  }
+  nr = (GCRef *)g->allocf(g->allocd, NULL, 0, bytes);
+  if (nr == NULL) {
+    if (limited) g->gc.limit_hits++;
+    return 0;
+  }
   if (g->gc.recent != NULL) {
     memcpy(nr, g->gc.recent, (size_t)g->gc.recent_top * sizeof(GCRef));
-    if (g->gc.recent != G2GG(g)->recent_fixed) {
-      oldbytes = (size_t)oldcap * sizeof(GCRef);
+    if (oldbytes) {
       g->allocf(g->allocd, g->gc.recent, oldbytes, 0);
       lj_gc_mem_unaccount(g, (GCSize)oldbytes);
     }
@@ -994,6 +1072,10 @@ static int gc_recent_grow(global_State *g)
 
 void lj_gc_recent_add_(global_State *g, GCobj *o)
 {
+  int iscdata = gc_recent_iscdata(o);
+  if (!iscdata ? (o->gch.marked & LJ_GC_RECENT) :
+		 gc_recent_contains(g, o))
+    return;
   if (g->gc.recent_top >= g->gc.recent_cap) {
     if (!gc_recent_grow(g)) {
       g->gc.recent_overflow = 1;
@@ -1001,10 +1083,21 @@ void lj_gc_recent_add_(global_State *g, GCobj *o)
     }
   }
   setgcref(g->gc.recent[g->gc.recent_top++], o);
+  if (!iscdata)
+    o->gch.marked |= LJ_GC_RECENT;
 }
 
 void lj_gc_recent_clear(global_State *g)
 {
+  MSize i, top = g->gc.recent_top;
+  GCRef *recent = g->gc.recent;
+  if (recent != NULL) {
+    for (i = 0; i < top; i++) {
+      GCobj *o = gcref(recent[i]);
+      if (o != NULL && !gc_recent_iscdata(o))
+	o->gch.marked &= (uint8_t)~LJ_GC_RECENT;
+    }
+  }
   g->gc.recent_top = 0;
   g->gc.recent_overflow = 0;
 }
@@ -1033,8 +1126,32 @@ size_t lj_gc_setallocatorlimit(lua_State *L, size_t limit)
     g->gc.recent = NULL;
     g->gc.recent_cap = 0;
   }
+  if (limit != 0 && old == 0) {
+    if (g->gc.threshold != LJ_MAX_MEM) {
+      g->gc.saved_threshold = g->gc.threshold;
+      g->gc.threshold_saved = 1;
+    } else {
+      g->gc.threshold_saved = 0;
+    }
+  }
   g->gc.alloclimit = (GCSize)limit;
-  gc_limit_threshold(g);
+  if (limit != 0) {
+    if (g->gc.threshold != LJ_MAX_MEM && g->gc.threshold_saved)
+      g->gc.threshold = g->gc.saved_threshold;
+    gc_limit_threshold(g);
+  } else {
+    if (g->gc.threshold != LJ_MAX_MEM && g->gc.threshold_saved)
+      g->gc.threshold = g->gc.saved_threshold;
+    g->gc.threshold_saved = 0;
+  }
+#if LJ_HASJIT
+  if ((limit == 0 || (old != 0 && limit > old)) &&
+      (G2J(g)->flags & (JIT_F_ON|JIT_F_LIMIT_OFF)) == JIT_F_LIMIT_OFF) {
+    G2J(g)->flags = (G2J(g)->flags & ~(uint32_t)JIT_F_LIMIT_OFF) |
+		    (uint32_t)JIT_F_ON;
+    lj_dispatch_update(g, 0);
+  }
+#endif
   return old;
 }
 
@@ -1049,7 +1166,11 @@ int lj_gc_mem_over_limit(global_State *g, GCSize add)
   return 0;
 }
 
-void lj_gc_mem_ensure(lua_State *L, GCSize add)
+/* Check an external allocation, running emergency GC if needed.
+** Returns 1 if the allocation may proceed, 0 on allocator-limit failure.
+** The caller must account the allocation with lj_gc_mem_account().
+*/
+int lj_gc_mem_try(lua_State *L, GCSize add)
 {
   global_State *g = G(L);
   if (LJ_UNLIKELY(add > LJ_MAX_MEM || g->gc.total > LJ_MAX_MEM - add)) {
@@ -1057,21 +1178,28 @@ void lj_gc_mem_ensure(lua_State *L, GCSize add)
       g->gc.limit_hits++;
       g->gc.limit_errors++;
     }
-    lj_err_mem(L);
+    return 0;
   }
   if (LJ_UNLIKELY(g->gc.alloclimit != 0 && !g->gc.limit_bypass &&
 		   g->gc.total + add > g->gc.alloclimit)) {
     g->gc.limit_hits++;
     if (!gc_emergency(L)) {
       g->gc.limit_errors++;
-      lj_err_mem(L);
+      return 0;
     }
     if (LJ_UNLIKELY(g->gc.total > LJ_MAX_MEM - add ||
 		     g->gc.total + add > g->gc.alloclimit)) {
       g->gc.limit_errors++;
-      lj_err_mem(L);
+      return 0;
     }
   }
+  return 1;
+}
+
+void lj_gc_mem_ensure(lua_State *L, GCSize add)
+{
+  if (!lj_gc_mem_try(L, add))
+    lj_err_mem(L);
 }
 
 void lj_gc_mem_account(global_State *g, GCSize add)
@@ -1410,6 +1538,7 @@ static void mi_walk(global_State *g, MemInfo *mi)
     for (i = 0; i < AUX__MAX; i++)
       auxsum += mi->aux[i];
     known = gcsum + auxsum;
+    lj_assertG(mi->total >= known, "meminfo categories exceed total");
     if (mi->total >= known)
       mi->aux[AUX_OTHER] += mi->total - known;
     else
@@ -1435,7 +1564,7 @@ static void mi_setbool(lua_State *L, GCtab *t, GCstr *k, int b)
   setboolV(o, b);
 }
 
-void lj_gc_meminfo(lua_State *L)
+static void gc_meminfo_body(lua_State *L)
 {
   global_State *g = G(L);
   static const char *const typenames[MI__MAX] = {
@@ -1467,12 +1596,8 @@ void lj_gc_meminfo(lua_State *L)
   GCstr *states[sizeof(statenames)/sizeof(statenames[0])];
   GCtab *m, *types, *aux, *gc, *tt[MI__MAX];
   MemInfo mi;
-  uint8_t oldbypass;
   size_t i;
   int stateidx;
-
-  oldbypass = g->gc.limit_bypass;
-  g->gc.limit_bypass = (uint8_t)(oldbypass + 1);
 
   m = lj_tab_new_ah(L, 0, (uint32_t)(sizeof(numkeys)/sizeof(numkeys[0])+8));
   settabV(L, L->top, m);
@@ -1582,5 +1707,25 @@ void lj_gc_meminfo(lua_State *L)
       stateidx = 0;
     setstrV(L, lj_tab_setstr(L, gc, k_state), states[stateidx]);
   }
+}
+
+static TValue *gc_meminfo_cp(lua_State *L, lua_CFunction dummy, void *ud)
+{
+  UNUSED(dummy); UNUSED(ud);
+  cframe_errfunc(L->cframe) = -1;  /* Inherit error function. */
+  gc_meminfo_body(L);
+  return NULL;
+}
+
+void lj_gc_meminfo(lua_State *L)
+{
+  global_State *g = G(L);
+  uint8_t oldbypass = g->gc.limit_bypass;
+  int status;
+  if (oldbypass != 0xff)
+    g->gc.limit_bypass = (uint8_t)(oldbypass + 1);
+  status = lj_vm_cpcall(L, NULL, NULL, gc_meminfo_cp);
   g->gc.limit_bypass = oldbypass;
+  if (status)
+    lj_err_throw(L, status);
 }

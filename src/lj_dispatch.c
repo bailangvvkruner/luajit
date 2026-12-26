@@ -272,9 +272,10 @@ int luaJIT_setmode(lua_State *L, int idx, int mode)
       lj_trace_flushall(L);
     } else {
       if (!(mode & LUAJIT_MODE_ON))
-	G2J(g)->flags &= ~(uint32_t)JIT_F_ON;
+	G2J(g)->flags &= ~(uint32_t)(JIT_F_ON|JIT_F_LIMIT_OFF);
       else
-	G2J(g)->flags |= (uint32_t)JIT_F_ON;
+	G2J(g)->flags = (G2J(g)->flags & ~(uint32_t)JIT_F_LIMIT_OFF) |
+			(uint32_t)JIT_F_ON;
       lj_dispatch_update(g, 0);
     }
     break;

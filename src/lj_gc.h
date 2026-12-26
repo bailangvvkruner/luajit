@@ -63,21 +63,28 @@ LJ_FUNC int LJ_FASTCALL lj_gc_step_jit(global_State *g, MSize steps);
 LJ_FUNC void lj_gc_fullgc(lua_State *L);
 LJ_FUNC void lj_gc_meminfo(lua_State *L);
 
+/* Reserved marked bit for the recent allocation list (never set on cdata).
+** NOTE: cdata bit 0x80 is used by lj_cdata_newv, so cdata is deduplicated by
+** scanning the normally tiny recent list instead.
+*/
+#define LJ_GC_RECENT		0x80
+
 /* Recently allocated GC objects are protected across an emergency GC. */
 LJ_FUNC void lj_gc_recent_add_(global_State *g, GCobj *o);
 LJ_FUNC void lj_gc_recent_clear(global_State *g);
 LJ_FUNC size_t lj_gc_setallocatorlimit(lua_State *L, size_t limit);
+LJ_FUNC void lj_gc_setthreshold(global_State *g, GCSize threshold);
 
 /* Account allocations outside the regular lj_mem_* path (JIT/FFI mcode). */
 LJ_FUNC int lj_gc_mem_over_limit(global_State *g, GCSize add);
+LJ_FUNC int lj_gc_mem_try(lua_State *L, GCSize add);
 LJ_FUNC void lj_gc_mem_ensure(lua_State *L, GCSize add);
 LJ_FUNC void lj_gc_mem_account(global_State *g, GCSize add);
 LJ_FUNC void lj_gc_mem_unaccount(global_State *g, GCSize sub);
 
 static LJ_AINLINE void lj_gc_recent_add(global_State *g, GCobj *o)
 {
-  if (LJ_UNLIKELY(g->gc.alloclimit != 0 && g->gc.recent != NULL &&
-		  !g->gc.recent_overflow))
+  if (LJ_UNLIKELY(g->gc.alloclimit != 0 && g->gc.recent != NULL))
     lj_gc_recent_add_(g, o);
 }
 

@@ -73,7 +73,7 @@ IRCALLDEF(IRCALLCI)
 /* Grow IR buffer at the top. */
 void LJ_FASTCALL lj_ir_growtop(jit_State *J)
 {
-  IRIns *baseir = J->irbuf + J->irbotlim;
+  IRIns *baseir = J->irbuf ? J->irbuf + J->irbotlim : NULL;
   MSize szins = J->irtoplim - J->irbotlim;
   if (szins) {
     baseir = (IRIns *)lj_mem_realloc(J->L, baseir, szins*sizeof(IRIns),
