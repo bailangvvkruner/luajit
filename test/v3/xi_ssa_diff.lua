@@ -1005,7 +1005,7 @@ optional_extension_case("repeat_if",
 stats_reset("repeat reject start")
 do
   local fn = load_chunk("repeat_reject",
-    "return function(x) local t = {1, 2} return t[1] + x end")
+    "return function(t, v) t.x = v return v end")
   if fn then
     local d0 = safe_dump(fn, "repeat_reject")
     for i = 1, 3 do
@@ -1113,7 +1113,7 @@ do
   -- Unsupported functions: reject, drop, GC, original still works.
   for i = 1, 60 do
     local chunk = loadstring_fn(
-      "return function(x) local t = {1, 2} return t[1] + x end",
+      "return function(t, v) t.x = v return v end",
       "=xi_gc_neg_" .. i)
     local okc, f = pcall(chunk)
     if check(okc and type(f) == "function",
@@ -1126,8 +1126,8 @@ do
         local d1 = safe_dump(f, "gc_neg_" .. i .. " after")
         check(d1 == d0, "GC neg #" .. i .. ": dump unchanged")
       end
-      local r = run(f, A(i))
-      check(r.ok and r.res.n == 1 and r.res[1] == i + 1,
+      local r = run(f, A({}, i))
+      check(r.ok and r.res.n == 1 and r.res[1] == i,
             "GC neg original works #" .. i)
     end
     if i % 15 == 0 then collectgarbage("collect") end
