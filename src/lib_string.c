@@ -352,7 +352,11 @@ static void pat_compile(const char *p, PatToken *tok, uint32_t tokcap,
   uint32_t refmask = 0;
   uint8_t has_quant = 0, has_backref = 0;
   int mustchar = -1;
+  int preblock = 0;
+  uint8_t capstate[LUA_MAXCAPTURES];
+  int cap_count = 0;
   if (!pat_class_ready) pat_init_class_bits();
+  memset(capstate, 0, sizeof(capstate));
   memset(out, 0, sizeof(*out));
   for (;;) {
     uint8_t op = PAT_END;
@@ -372,8 +376,22 @@ static void pat_compile(const char *p, PatToken *tok, uint32_t tokcap,
 	op = PAT_OPEN; a = 0; p += 1;
       }
       maxrec++;
+      if (cap_count >= LUA_MAXCAPTURES) {
+	if (mustchar < 0) preblock = 1;
+      } else {
+	capstate[cap_count] = a ? 2 : 1;
+	cap_count++;
+      }
     } else if (*p == ')') {
+      int ci;
       op = PAT_CLOSE; p += 1; maxrec++;
+      for (ci = cap_count-1; ci >= 0; ci--)
+	if (capstate[ci] == 1) break;
+      if (ci < 0) {
+	if (mustchar < 0) preblock = 1;
+      } else {
+	capstate[ci] = 2;
+      }
     } else if (*p == L_ESC && p[1] == 'b') {
       if (p[2] == '\0' || p[3] == '\0') {
 	op = PAT_ERR; x = (uint32_t)LJ_ERR_STRPATU; p += 2;
@@ -404,6 +422,12 @@ static void pat_compile(const char *p, PatToken *tok, uint32_t tokcap,
 	       lj_char_isdigit(uchar(p[1]))) {
       op = PAT_BACKREF; a = uchar(p[1]); p += 2;
       has_backref = 1;
+      {
+	int slot = (int)a - '1';
+	if (slot < 0 || slot >= cap_count || capstate[slot] != 2) {
+	  if (mustchar < 0) preblock = 1;
+	}
+      }
       if (a >= '1' && a <= '9') {
 	uint32_t slot = (uint32_t)(a - '1');
 	refmask |= (1u << slot);
@@ -464,6 +488,8 @@ done:
   out->has_quant = has_quant;
   out->has_backref = has_backref;
   out->refmask = refmask;
+  if (preblock || maxrec > 180)
+    mustchar = -1;
   out->mustchar = mustchar;
   {
     int i;
@@ -539,7 +565,7 @@ static void pat_fill_prog(PatProg *pr, const PatToken *tok, const uint8_t *sets,
   pr->nref = co->nref;
   memcpy(pr->reflist, co->reflist, sizeof(pr->reflist));
   pr->memo_ok = (uint8_t)(co->has_quant && co->ntokens <= 2048 &&
-			  (co->has_backref || co->maxrec <= 180));
+			  !co->has_backref && co->maxrec <= 180);
   pr->mustchar = co->mustchar;
 }
 
@@ -669,7 +695,8 @@ static void pat_free_buf(PatProgBuf *b)
 #define PAT_MEMO_MAXBITS	((size_t)1<<27)
 #define PAT_BACK_CAP		4096
 #define PAT_AUX_MAX		((size_t)8<<20)
-#define PAT_MEMO_KEYED_WORK_LIMIT ((uint64_t)2000000)
+#define PAT_MEMO_KEYED_WORK_LIMIT ((uint64_t)1000000)
+#define PAT_BACKREF_WORK_LIMIT ((uint64_t)8000000)
 
 typedef struct PatBackEntry {
   uint32_t hash;
@@ -792,6 +819,7 @@ static LJ_AINLINE void pat_init_op(PatOp *op, lua_State *L, PatProg *prog,
   op->memo_active = 0;
   op->memo_disabled = 0;
   op->force_iter = 0;
+  op->work = 0;
 }
 
 static void pat_ensure_frames(PatOp *op)
@@ -1188,8 +1216,6 @@ static int pat_match_iter(PatOp *op, const char *start)
   int sp = 0;
   pat_ensure_frames(op);
   frames = op->frames;
-  op->work = 0;
-  op->backtrack_seen = 0;
   op->match_end = NULL;
   ms->level = 0;
   ms->nundo = 0;
@@ -1372,6 +1398,8 @@ execute_state:
       for (i = ms->level-1; i >= 0; i--)
 	if (ms->capture[i].len == CAP_UNFINISHED) break;
       if (i < 0) pat_raise(op, LJ_ERR_STRPATC);
+      if (ms->nundo >= (int)(sizeof(ms->undo)/sizeof(ms->undo[0])))
+	pat_raise(op, LJ_ERR_STRPATX);
       l = i;
       u = &ms->undo[ms->nundo++];
       u->init = ms->capture[l].init;
@@ -1543,7 +1571,10 @@ static const char *pat_fast_backtrack(PatOp *op)
   work = op->work;
   scan = (uint32_t)work;
   bt = (uint32_t)((work >> 32) & 0x7fffffffu);
-  if (prog->memo_ok) {
+  if (prog->has_backref) {
+    if ((uint64_t)scan + (uint64_t)bt > PAT_BACKREF_WORK_LIMIT)
+      pat_raise(op, LJ_ERR_STRPATX);
+  } else if (prog->memo_ok) {
     if (!op->memo_disabled &&
 	(scan > PAT_MEMO_TRIGGER || bt > PAT_BT_TRIGGER))
       return PAT_ABORT;
@@ -1721,7 +1752,6 @@ static const char *pat_fast_match(PatOp *op, const char *s,
       qpos = s + 1;
       while (qpos < ms->src_end) {
 	int c = uchar(*qpos);
-	op->work++;
 	if (c == b) {
 	  if (--cont == 0) {
 	    s = qpos + 1; pc++;
@@ -1765,7 +1795,7 @@ static int pat_match_run(PatOp *op, const char *start)
   for (;;) {
     if (!op->memo_active && !op->force_iter) {
       const char *res;
-      op->work = 0;
+      if (!op->prog->has_backref) op->work = 0;
       op->ms.level = 0;
       res = pat_fast_match(op, start, 0, 1);
       if (res == NULL) return 0;
@@ -1777,6 +1807,8 @@ static int pat_match_run(PatOp *op, const char *start)
       op->force_iter = 1;
       continue;
     }
+    op->work = 0;
+    op->backtrack_seen = 0;
     return pat_match_iter(op, start);
   }
 }
@@ -1792,7 +1824,7 @@ static int pat_search(PatOp *op, const char *sstr, int anchor,
       int restart = 0;
       do {
 	const char *res;
-	op->work = 0;
+	if (!op->prog->has_backref) op->work = 0;
 	op->ms.level = 0;
 	res = pat_fast_match(op, cur, 0, 1);
 	if (res == PAT_ABORT) {
@@ -1812,6 +1844,8 @@ static int pat_search(PatOp *op, const char *sstr, int anchor,
     }
     {
       const char *cur = sstr;
+      op->work = 0;
+      op->backtrack_seen = 0;
       do {
 	int r = pat_match_iter(op, cur);
 	if (r == 1) {
@@ -1914,13 +1948,16 @@ static int str_find_aux(lua_State *L, int find)
     pat_init_op(&op, L, prog, prog == &pbuf.p ? &pbuf : NULL,
 		strdata(s), strdata(s) + s->len);
     found = 0;
-    if (!op.memo_active && !op.force_iter) {
+    if (prog->has_backref &&
+	pat_must_absent(prog, sstr, strdata(s) + s->len))
+      skip_search = 1;
+    if (!skip_search && !op.memo_active && !op.force_iter) {
       const char *cur = sstr;
       const char *src_end = strdata(s) + s->len;
       int restart = 0;
       do {
 	const char *res;
-	op.work = 0;
+	if (!prog->has_backref) op.work = 0;
 	op.ms.level = 0;
 	res = pat_fast_match(&op, cur, 0, 1);
 	if (res == PAT_ABORT) { restart = 1; break; }
@@ -2010,14 +2047,17 @@ LJLIB_NOREG LJLIB_CF(string_gmatch_aux)
   }
   pat_init_op(&op, L, prog, prog == &pbuf.p ? &pbuf : NULL,
 	      s, s + str->len);
-  if (src <= s + str->len) {
+  if (prog->has_backref &&
+      pat_must_absent(prog, src, s + str->len))
+    skip_search = 1;
+  if (src <= s + str->len && !skip_search) {
     if (!op.memo_active && !op.force_iter) {
       const char *cur = src;
       const char *src_end = s + str->len;
       int restart = 0;
       do {
 	const char *res;
-	op.work = 0;
+	if (!prog->has_backref) op.work = 0;
 	op.ms.level = 0;
 	res = pat_fast_match(&op, cur, 0, 1);
 	if (res == PAT_ABORT) { restart = 1; break; }
@@ -2172,11 +2212,15 @@ LJLIB_CF(string_gsub)
       pat_build_local(L, p, plen, &pbuf);
       pat_init_op(&op, L, &pbuf.p, &pbuf, src, src+srcl);
       prog_started = 1;
+      if (op.prog->has_backref &&
+	  pat_must_absent(op.prog, src, op.ms.src_end))
+	no_future = 1;
     } else if (!inline_prog) {
       /* Rebuild the heap program for this attempt; memo state is kept. */
       pat_build_local(L, p, plen, &pbuf);
       op.prog = &pbuf.p;
     }
+    if (no_future) break;
     if (!op.memo_active && !op.force_iter) {
       const char *fr;
       op.work = 0;
