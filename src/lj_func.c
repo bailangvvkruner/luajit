@@ -14,11 +14,13 @@
 #include "lj_func.h"
 #include "lj_trace.h"
 #include "lj_vm.h"
+#include "lj_xi.h"
 
 /* -- Prototypes ---------------------------------------------------------- */
 
 void LJ_FASTCALL lj_func_freeproto(global_State *g, GCproto *pt)
 {
+  lj_xi_free(g, pt);
   lj_mem_free(g, pt, pt->sizept);
 }
 

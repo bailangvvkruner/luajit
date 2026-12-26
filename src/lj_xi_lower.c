@@ -1,0 +1,2077 @@
+/*
+** XI-SSA lowering and verification (M0 subset).
+** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
+**
+** Lowers official GCproto bytecode into a per-function CFG-SSA IR with
+** predecessor-indexed PHIs, dominance/use checks, source map and strict
+** whitelist validation. No GC pointers are stored in the IR.
+*/
+
+#define lj_xi_lower_c
+#define LUA_CORE
+
+#include <stdio.h>
+#include <string.h>
+
+#include "lj_obj.h"
+#include "lj_gc.h"
+#include "lj_err.h"
+#include "lj_bc.h"
+#include "lj_debug.h"
+#include "lj_state.h"
+#include "lj_xi.h"
+
+/* -- Small helpers ------------------------------------------------------- */
+
+static void xierr(char *err, size_t errsz, const char *msg)
+{
+  if (err && errsz) {
+    size_t n = strlen(msg);
+    if (n >= errsz) n = errsz-1;
+    memcpy(err, msg, n);
+    err[n] = '\0';
+  }
+}
+
+static void xierr_fmt(char *err, size_t errsz, const char *pfx, uint32_t v)
+{
+  if (err && errsz) {
+    int n = snprintf(err, errsz, "%s%u", pfx, (unsigned)v);
+    if (n < 0) err[0] = '\0';
+  }
+}
+
+static size_t xi_align_pos(size_t pos)
+{
+  return (pos + 7u) & ~(size_t)7u;
+}
+
+/* -- Temporary vectors (Lua allocator accounted) ------------------------- */
+
+typedef struct XIVec {
+  void *p;
+  uint32_t n;
+  uint32_t cap;
+  size_t esz;
+} XIVec;
+
+static void xivec_init(XIVec *v, size_t esz)
+{
+  v->p = NULL; v->n = 0; v->cap = 0; v->esz = esz;
+}
+
+static void xivec_free(lua_State *L, XIVec *v)
+{
+  if (v->p) {
+    lj_mem_free(G(L), v->p, (size_t)v->cap * v->esz);
+    v->p = NULL; v->n = v->cap = 0;
+  }
+}
+
+static int xivec_reserve(lua_State *L, XIVec *v, uint32_t need,
+			 uint32_t max, char *err, size_t errsz)
+{
+  if (need <= v->cap) return 1;
+  if (need > max) {
+    xierr(err, errsz, "XI IR limit exceeded");
+    return 0;
+  }
+  {
+    uint32_t ncap = v->cap ? v->cap : 8;
+    while (ncap < need) {
+      if (ncap > max/2) { ncap = max; break; }
+      ncap *= 2;
+    }
+    if (ncap < need) ncap = need;
+    v->p = lj_mem_realloc(L, v->p,
+			  (GCSize)v->cap * v->esz,
+			  (GCSize)ncap * v->esz);
+    v->cap = ncap;
+  }
+  return 1;
+}
+
+static void *xivec_push(lua_State *L, XIVec *v, uint32_t max,
+			char *err, size_t errsz)
+{
+  void *p;
+  if (!xivec_reserve(L, v, v->n+1, max, err, errsz)) return NULL;
+  p = (char *)v->p + (size_t)v->n * v->esz;
+  v->n++;
+  memset(p, 0, v->esz);
+  return p;
+}
+
+/* -- Intermediate CFG representation ------------------------------------- */
+
+typedef enum {
+  BK_PRE = 0,
+  BK_BC,
+  BK_COPY
+} BKKind;
+
+typedef enum {
+  BT_BR = 0,
+  BT_COMPARE,
+  BT_TEST,
+  BT_RET0,
+  BT_RET1
+} BTerm;
+
+typedef struct FBlock {
+  uint32_t start_pc;
+  uint32_t end_pc;
+  uint8_t kind;
+  uint8_t term;
+  uint8_t term_op;
+  uint8_t pad;
+  uint32_t copy_dst;
+  uint32_t copy_src;
+  uint32_t copy_pc;
+  uint32_t nsucc;
+  uint32_t target_pc[2];
+  int32_t direct[2];
+  uint32_t succ[2];
+  uint32_t succ_pred[2];
+  uint32_t first_pred;
+  uint32_t npreds;
+  uint32_t first_phi;
+  uint32_t nphis;
+} FBlock;
+
+typedef struct TPhi {
+  uint32_t def;
+  uint32_t arg_first;
+  uint32_t nargs;
+  uint32_t slot;
+} TPhi;
+
+typedef struct TUndo {
+  uint32_t slot;
+  uint32_t old;
+} TUndo;
+
+typedef struct TBlockOut {
+  XIVec ins;
+} TBlockOut;
+
+typedef struct LowerCtx {
+  lua_State *L;
+  GCproto *pt;
+  const BCIns *bc;
+  uint32_t nbc;
+  uint32_t nslots;
+  uint32_t nparams;
+  char *err;
+  size_t errsz;
+
+  FBlock *blocks;
+  uint32_t nblocks;
+  XIVec phis;		/* TPhi */
+  XIVec phiargs;	/* uint32_t */
+  uint32_t *preds;
+  uint32_t npreds;
+  XIVec consts;		/* XIConst */
+  XIVec undo;		/* TUndo */
+  TBlockOut *out;
+
+  uint32_t *idom;
+  uint32_t *current_def;
+  uint32_t ndefs;
+  uint32_t nphis;
+  uint32_t total_insns;
+  int failed;
+} LowerCtx;
+
+static void lower_seterr(LowerCtx *c, const char *msg)
+{
+  if (!c->failed) {
+    c->failed = 1;
+    xierr(c->err, c->errsz, msg);
+  }
+}
+
+static int32_t xi_debug_line(GCproto *pt, uint32_t pc)
+{
+  BCLine l;
+  if (pc > pt->sizebc) return 0;
+  l = lj_debug_line(pt, (BCPos)pc);
+  return (int32_t)l;
+}
+
+static uint32_t xi_new_def(LowerCtx *c)
+{
+  if (c->ndefs >= LXIR_MAX_DEFS) {
+    lower_seterr(c, "XI def limit exceeded");
+    return XI_NODEF;
+  }
+  return c->ndefs++;
+}
+
+static int xi_emit(LowerCtx *c, uint32_t b, uint32_t op, uint32_t def,
+		   uint32_t a, uint32_t bb, uint32_t imm, uint32_t srcpc)
+{
+  XIInsn *in;
+  TBlockOut *o;
+  if (c->failed) return 0;
+  if (b >= c->nblocks) {
+    lower_seterr(c, "invalid XI block");
+    return 0;
+  }
+  if (c->total_insns >= LXIR_MAX_INSNS) {
+    lower_seterr(c, "XI instruction limit exceeded");
+    return 0;
+  }
+  o = &c->out[b];
+  in = (XIInsn *)xivec_push(c->L, &o->ins, LXIR_MAX_INSNS,
+			    c->err, c->errsz);
+  if (!in) { c->failed = 1; return 0; }
+  in->op = op;
+  in->def = def;
+  in->a = a;
+  in->b = bb;
+  in->imm = imm;
+  in->srcpc = srcpc;
+  in->line = xi_debug_line(c->pt, srcpc);
+  c->total_insns++;
+  return 1;
+}
+
+static int xi_set_slot(LowerCtx *c, uint32_t slot, uint32_t def)
+{
+  TUndo *u;
+  if (c->failed) return 0;
+  if (slot >= c->nslots) {
+    lower_seterr(c, "XI slot out of range");
+    return 0;
+  }
+  u = (TUndo *)xivec_push(c->L, &c->undo, LXIR_MAX_DEFS,
+			  c->err, c->errsz);
+  if (!u) { c->failed = 1; return 0; }
+  u->slot = slot;
+  u->old = c->current_def[slot];
+  c->current_def[slot] = def;
+  return 1;
+}
+
+static uint32_t xi_emit_const(LowerCtx *c, uint32_t b, uint8_t tag,
+			      lua_Number num, uint32_t srcpc)
+{
+  XIConst *k;
+  uint32_t idx, def;
+  if (c->failed) return XI_NODEF;
+  k = (XIConst *)xivec_push(c->L, &c->consts, LXIR_MAX_CONSTS,
+			    c->err, c->errsz);
+  if (!k) { c->failed = 1; return XI_NODEF; }
+  idx = c->consts.n - 1;
+  k->tag = tag;
+  k->num = num;
+  def = xi_new_def(c);
+  if (def == XI_NODEF) return XI_NODEF;
+  if (!xi_emit(c, b, XI_OP_CONST, def, XI_NODEF, XI_NODEF, idx, srcpc))
+    return XI_NODEF;
+  return def;
+}
+
+static int xi_knum(GCproto *pt, uint32_t idx, lua_Number *out,
+		   char *err, size_t errsz)
+{
+  cTValue *tv;
+  if (idx >= pt->sizekn) {
+    xierr(err, errsz, "constant index out of range");
+    return 0;
+  }
+  tv = proto_knumtv(pt, idx);
+  if (tvisint(tv)) {
+    *out = (lua_Number)intV(tv);
+    return 1;
+  }
+  if (tvisnum(tv)) {
+    *out = numV(tv);
+    return 1;
+  }
+  xierr(err, errsz, "unsupported non-number constant");
+  return 0;
+}
+
+static int xi_is_compare(BCOp op)
+{
+  switch (op) {
+  case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
+  case BC_ISEQV: case BC_ISNEV: case BC_ISEQN: case BC_ISNEN:
+  case BC_ISEQP: case BC_ISNEP:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int xi_is_test(BCOp op)
+{
+  return op == BC_IST || op == BC_ISF || op == BC_ISTC || op == BC_ISFC;
+}
+
+static int xi_op_supported(BCOp op)
+{
+  switch (op) {
+  case BC_MOV: case BC_NOT: case BC_UNM:
+  case BC_KSHORT: case BC_KNUM: case BC_KPRI: case BC_KNIL:
+  case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN:
+  case BC_MODVN:
+  case BC_ADDNV: case BC_SUBNV: case BC_MULNV: case BC_DIVNV:
+  case BC_MODNV:
+  case BC_ADDVV: case BC_SUBVV: case BC_MULVV: case BC_DIVVV:
+  case BC_MODVV:
+  case BC_LOOP: case BC_JMP:
+  case BC_RET0: case BC_RET1:
+  case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
+  case BC_ISEQV: case BC_ISNEV:
+  case BC_ISEQN: case BC_ISNEN:
+  case BC_ISEQP: case BC_ISNEP:
+  case BC_IST: case BC_ISF: case BC_ISTC: case BC_ISFC:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int xi_jmp_target(LowerCtx *c, uint32_t pc, uint32_t *out)
+{
+  int64_t t = (int64_t)pc + 1 + (int64_t)bc_j(c->bc[pc]);
+  if (t < 1 || t >= (int64_t)c->nbc) {
+    xierr(c->err, c->errsz, "jump target out of range");
+    return 0;
+  }
+  *out = (uint32_t)t;
+  return 1;
+}
+
+static int xi_check_slot(LowerCtx *c, uint32_t slot)
+{
+  if (slot >= c->nslots) {
+    xierr(c->err, c->errsz, "register operand out of range");
+    return 0;
+  }
+  return 1;
+}
+
+static int xi_validate_data(LowerCtx *c, uint32_t pc, BCIns ins)
+{
+  BCOp op = bc_op(ins);
+  uint32_t a = bc_a(ins), b = bc_b(ins), cc = bc_c(ins), d = bc_d(ins);
+  lua_Number num;
+  if (op >= BC_ADDVN && op <= BC_MODVN) {
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_knum(c->pt, cc, &num, c->err, c->errsz);
+  }
+  if (op >= BC_ADDNV && op <= BC_MODNV) {
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_knum(c->pt, cc, &num, c->err, c->errsz);
+  }
+  if (op >= BC_ADDVV && op <= BC_MODVV) {
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_check_slot(c, cc);
+  }
+  switch (op) {
+  case BC_MOV: case BC_NOT: case BC_UNM:
+  case BC_KSHORT:
+    return xi_check_slot(c, a) && xi_check_slot(c, d);
+  case BC_KNUM:
+    return xi_check_slot(c, a) &&
+	   xi_knum(c->pt, d, &num, c->err, c->errsz);
+  case BC_KPRI:
+    if (d > 2) { xierr(c->err, c->errsz, "bad KPRI constant"); return 0; }
+    return xi_check_slot(c, a);
+  case BC_KNIL:
+    if (a > d || d >= c->nslots) {
+      xierr(c->err, c->errsz, "bad KNIL range");
+      return 0;
+    }
+    return 1;
+  case BC_LOOP:
+    return 1;
+  default:
+    xierr(c->err, c->errsz, "bad data opcode");
+    return 0;
+  }
+}
+
+static int xi_validate_term(LowerCtx *c, uint32_t pc, BCIns ins,
+			    uint32_t *taken_pc, uint32_t *fall_pc)
+{
+  BCOp op = bc_op(ins);
+  lua_Number num;
+  if (xi_is_compare(op)) {
+    uint32_t a = bc_a(ins), d = bc_d(ins);
+    if (pc+1 >= c->nbc || bc_op(c->bc[pc+1]) != BC_JMP) {
+      xierr(c->err, c->errsz, "comparison without paired JMP");
+      return 0;
+    }
+    if (!xi_jmp_target(c, pc+1, taken_pc)) return 0;
+    if (pc+2 >= c->nbc) {
+      xierr(c->err, c->errsz, "comparison fallthrough out of range");
+      return 0;
+    }
+    *fall_pc = pc+2;
+    if (!xi_check_slot(c, a)) return 0;
+    switch (op) {
+    case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
+    case BC_ISEQV: case BC_ISNEV:
+      return xi_check_slot(c, d);
+    case BC_ISEQN: case BC_ISNEN:
+      return xi_knum(c->pt, d, &num, c->err, c->errsz);
+    case BC_ISEQP: case BC_ISNEP:
+      if (d > 2) { xierr(c->err, c->errsz, "bad priority constant"); return 0; }
+      return 1;
+    default:
+      break;
+    }
+    return 0;
+  }
+  if (xi_is_test(op)) {
+    uint32_t a = bc_a(ins), d = bc_d(ins);
+    if (pc+1 >= c->nbc || bc_op(c->bc[pc+1]) != BC_JMP) {
+      xierr(c->err, c->errsz, "test without paired JMP");
+      return 0;
+    }
+    if (!xi_jmp_target(c, pc+1, taken_pc)) return 0;
+    if (pc+2 >= c->nbc) {
+      xierr(c->err, c->errsz, "test fallthrough out of range");
+      return 0;
+    }
+    *fall_pc = pc+2;
+    if (!xi_check_slot(c, d)) return 0;
+    if ((op == BC_ISTC || op == BC_ISFC) && a != NO_REG) {
+      if (!xi_check_slot(c, a)) return 0;
+    }
+    return 1;
+  }
+  if (op == BC_JMP) {
+    if (!xi_jmp_target(c, pc, taken_pc)) return 0;
+    *fall_pc = 0;  /* no fallthrough */
+    return 1;
+  }
+  if (op == BC_RET0) {
+    *taken_pc = *fall_pc = 0;
+    return 1;
+  }
+  if (op == BC_RET1) {
+    if (!xi_check_slot(c, bc_a(ins))) return 0;
+    *taken_pc = *fall_pc = 0;
+    return 1;
+  }
+  xierr(c->err, c->errsz, "bad terminator opcode");
+  return 0;
+}
+
+/* -- SSA lowering -------------------------------------------------------- */
+
+static void xi_emit_const_insn(LowerCtx *c, uint32_t pc, uint32_t b,
+			       uint32_t *cond_out)
+{
+  BCIns ins = c->bc[pc];
+  BCOp op = bc_op(ins);
+  uint32_t a = bc_a(ins), d = bc_d(ins);
+  uint32_t def = XI_NODEF;
+  if (op == BC_KSHORT) {
+    int32_t v = (int32_t)(int16_t)d;
+    def = xi_emit_const(c, b, XI_C_NUM, (lua_Number)v, pc);
+  } else if (op == BC_KPRI) {
+    def = xi_emit_const(c, b, (uint8_t)d, (lua_Number)0, pc);
+  } else {  /* BC_KNUM */
+    lua_Number num = 0;
+    if (xi_knum(c->pt, d, &num, c->err, c->errsz)) {
+      def = xi_emit_const(c, b, XI_C_NUM, num, pc);
+    } else {
+      c->failed = 1;
+    }
+  }
+  if (!c->failed && !xi_set_slot(c, a, def)) return;
+  if (cond_out) *cond_out = def;
+}
+
+static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
+{
+  BCIns ins = c->bc[pc];
+  BCOp op = bc_op(ins);
+  uint32_t a = bc_a(ins), bf = bc_b(ins), cf = bc_c(ins), df = bc_d(ins);
+  uint32_t def = XI_NODEF, left = XI_NODEF, right = XI_NODEF;
+  uint32_t cidx;
+  XIOp xop;
+  lua_Number num;
+  if (op == BC_LOOP) return 1;
+  switch (op) {
+  case BC_MOV:
+    def = xi_new_def(c);
+    if (!xi_emit(c, b, XI_OP_MOV, def, c->current_def[df], XI_NODEF,
+		 0, pc)) return 0;
+    return xi_set_slot(c, a, def);
+  case BC_NOT:
+    def = xi_new_def(c);
+    if (!xi_emit(c, b, XI_OP_NOT, def, c->current_def[df], XI_NODEF,
+		 0, pc)) return 0;
+    return xi_set_slot(c, a, def);
+  case BC_UNM:
+    def = xi_new_def(c);
+    if (!xi_emit(c, b, XI_OP_UNM, def, c->current_def[df], XI_NODEF,
+		 0, pc)) return 0;
+    return xi_set_slot(c, a, def);
+  case BC_KSHORT: case BC_KPRI: case BC_KNUM:
+    xi_emit_const_insn(c, pc, b, NULL);
+    return !c->failed;
+  case BC_KNIL: {
+    uint32_t s;
+    def = xi_emit_const(c, b, XI_C_NIL, (lua_Number)0, pc);
+    if (def == XI_NODEF) return 0;
+    for (s = a; s <= df; s++) {
+      if (!xi_set_slot(c, s, def)) return 0;
+      if (s == 0xffffffffu) break;
+    }
+    return 1;
+  }
+  case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN:
+  case BC_MODVN:
+    if (!xi_knum(c->pt, cf, &num, c->err, c->errsz)) {
+      c->failed = 1; return 0;
+    }
+    cidx = XI_NODEF;
+    {
+      uint32_t cdef = xi_emit_const(c, b, XI_C_NUM, num, pc);
+      if (cdef == XI_NODEF) return 0;
+      left = c->current_def[bf]; right = cdef;
+    }
+    xop = (XIOp)(XI_OP_ADD + (op - BC_ADDVN));
+    break;
+  case BC_ADDNV: case BC_SUBNV: case BC_MULNV: case BC_DIVNV:
+  case BC_MODNV:
+    if (!xi_knum(c->pt, cf, &num, c->err, c->errsz)) {
+      c->failed = 1; return 0;
+    }
+    {
+      uint32_t cdef = xi_emit_const(c, b, XI_C_NUM, num, pc);
+      if (cdef == XI_NODEF) return 0;
+      left = cdef; right = c->current_def[bf];
+    }
+    xop = (XIOp)(XI_OP_ADD + (op - BC_ADDNV));
+    break;
+  case BC_ADDVV: case BC_SUBVV: case BC_MULVV: case BC_DIVVV:
+  case BC_MODVV:
+    left = c->current_def[bf]; right = c->current_def[cf];
+    xop = (XIOp)(XI_OP_ADD + (op - BC_ADDVV));
+    break;
+  default:
+    lower_seterr(c, "unsupported data opcode in lowering");
+    return 0;
+  }
+  if (c->failed) return 0;
+  def = xi_new_def(c);
+  if (!xi_emit(c, b, (uint32_t)xop, def, left, right, 0, pc)) return 0;
+  return xi_set_slot(c, a, def);
+}
+
+static int xi_lower_compare(LowerCtx *c, uint32_t b, uint32_t pc)
+{
+  BCIns ins = c->bc[pc];
+  BCOp op = bc_op(ins);
+  uint32_t a = bc_a(ins), d = bc_d(ins);
+  uint32_t def, left, right, cdef;
+  XIOp xop;
+  lua_Number num;
+  left = c->current_def[a];
+  switch (op) {
+  case BC_ISLT: xop = XI_OP_LT; right = c->current_def[d]; break;
+  case BC_ISGE: xop = XI_OP_GE; right = c->current_def[d]; break;
+  case BC_ISLE: xop = XI_OP_LE; right = c->current_def[d]; break;
+  case BC_ISGT: xop = XI_OP_GT; right = c->current_def[d]; break;
+  case BC_ISEQV: xop = XI_OP_EQ; right = c->current_def[d]; break;
+  case BC_ISNEV: xop = XI_OP_NE; right = c->current_def[d]; break;
+  case BC_ISEQN: case BC_ISNEN:
+    if (!xi_knum(c->pt, d, &num, c->err, c->errsz)) {
+      c->failed = 1; return 0;
+    }
+    cdef = xi_emit_const(c, b, XI_C_NUM, num, pc);
+    if (cdef == XI_NODEF) return 0;
+    right = cdef;
+    xop = (op == BC_ISEQN) ? XI_OP_EQ : XI_OP_NE;
+    break;
+  case BC_ISEQP: case BC_ISNEP:
+    cdef = xi_emit_const(c, b, (uint8_t)d, (lua_Number)0, pc);
+    if (cdef == XI_NODEF) return 0;
+    right = cdef;
+    xop = (op == BC_ISEQP) ? XI_OP_EQ : XI_OP_NE;
+    break;
+  default:
+    lower_seterr(c, "unsupported comparison in lowering");
+    return 0;
+  }
+  def = xi_new_def(c);
+  if (def == XI_NODEF) return 0;
+  if (!xi_emit(c, b, (uint32_t)xop, def, left, right, 0, pc)) return 0;
+  if (!xi_emit(c, b, XI_OP_BRTRUE, XI_NODEF, def, XI_NODEF, 0, pc))
+    return 0;
+  return 1;
+}
+
+static int xi_emit_params(LowerCtx *c, uint32_t b)
+{
+  uint32_t s, def;
+  for (s = 0; s < c->nparams; s++) {
+    def = xi_new_def(c);
+    if (def == XI_NODEF) return 0;
+    if (!xi_emit(c, b, XI_OP_PARAM, def, XI_NODEF, XI_NODEF, s, 0))
+      return 0;
+    if (!xi_set_slot(c, s, def)) return 0;
+  }
+  if (c->nslots > c->nparams) {
+    def = xi_emit_const(c, b, XI_C_NIL, (lua_Number)0, 0);
+    if (def == XI_NODEF) return 0;
+    for (s = c->nparams; s < c->nslots; s++) {
+      if (!xi_set_slot(c, s, def)) return 0;
+    }
+  }
+  return 1;
+}
+
+static int xi_lower_block(LowerCtx *c, uint32_t b)
+{
+  FBlock *fb = &c->blocks[b];
+  uint32_t mark = c->undo.n;
+  uint32_t i, pc;
+  if (c->failed) return 0;
+  for (i = 0; i < fb->nphis; i++) {
+    TPhi *ph = &((TPhi *)c->phis.p)[fb->first_phi + i];
+    if (!xi_set_slot(c, ph->slot, ph->def)) return 0;
+  }
+  if (b == 0) {
+    if (!xi_emit_params(c, b)) return 0;
+  } else if (fb->kind == BK_COPY) {
+    uint32_t def = xi_new_def(c);
+    if (def == XI_NODEF) return 0;
+    if (!xi_emit(c, b, XI_OP_MOV, def, c->current_def[fb->copy_src],
+		 XI_NODEF, 0, fb->copy_pc)) return 0;
+    if (!xi_set_slot(c, fb->copy_dst, def)) return 0;
+  } else {
+    for (pc = fb->start_pc; pc < fb->end_pc; pc++) {
+      BCOp op = bc_op(c->bc[pc]);
+      if (xi_is_compare(op) || xi_is_test(op) || op == BC_JMP ||
+	  bc_isret(op)) {
+	lower_seterr(c, "bad bytecode range in block");
+	return 0;
+      }
+      if (!xi_lower_data(c, b, pc)) return 0;
+    }
+  }
+  switch (fb->term) {
+  case BT_BR:
+    if (!xi_emit(c, b, XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0,
+		 fb->end_pc)) return 0;
+    break;
+  case BT_COMPARE:
+    if (!xi_lower_compare(c, b, fb->end_pc)) return 0;
+    break;
+  case BT_TEST: {
+    BCOp op = fb->term_op;
+    uint32_t src = bc_d(c->bc[fb->end_pc]);
+    uint32_t val = c->current_def[src];
+    uint32_t br = (op == BC_IST || op == BC_ISTC) ? XI_OP_BRTRUE :
+		  XI_OP_BRFALSE;
+    if (!xi_emit(c, b, br, XI_NODEF, val, XI_NODEF, 0, fb->end_pc))
+      return 0;
+    break;
+  }
+  case BT_RET0:
+    if (!xi_emit(c, b, XI_OP_RET0, XI_NODEF, XI_NODEF, XI_NODEF, 0,
+		 fb->end_pc)) return 0;
+    break;
+  case BT_RET1: {
+    uint32_t src = bc_a(c->bc[fb->end_pc]);
+    if (!xi_emit(c, b, XI_OP_RET1, XI_NODEF, c->current_def[src],
+		 XI_NODEF, 0, fb->end_pc)) return 0;
+    break;
+  }
+  default:
+    lower_seterr(c, "bad XI terminator");
+    return 0;
+  }
+  for (i = 0; i < fb->nsucc; i++) {
+    uint32_t t = fb->succ[i];
+    uint32_t pidx = fb->succ_pred[i];
+    FBlock *tf = &c->blocks[t];
+    uint32_t j;
+    for (j = 0; j < tf->nphis; j++) {
+      TPhi *ph = &((TPhi *)c->phis.p)[tf->first_phi + j];
+      if (pidx >= ph->nargs) {
+	lower_seterr(c, "bad PHI predecessor index");
+	return 0;
+      }
+      ((uint32_t *)c->phiargs.p)[ph->arg_first + pidx] =
+	c->current_def[ph->slot];
+    }
+  }
+  for (i = 0; i < c->nblocks; i++) {
+    if (i != b && c->idom[i] == b) {
+      if (!xi_lower_block(c, i)) return 0;
+    }
+  }
+  while (c->undo.n > mark) {
+    TUndo *u = &((TUndo *)c->undo.p)[c->undo.n-1];
+    c->current_def[u->slot] = u->old;
+    c->undo.n--;
+  }
+  return !c->failed;
+}
+
+/* -- Dominators and SSA construction ------------------------------------- */
+
+static int xi_f_indom(LowerCtx *c, uint32_t n)
+{
+  lua_State *L = c->L;
+  uint32_t *stack_b = NULL, *post = NULL, *rpo = NULL, *rpo_pos = NULL;
+  uint8_t *stack_e = NULL, *vis = NULL;
+  uint32_t top = 0, post_n = 0, i, iter, changed;
+  int ok = 0;
+  stack_b = lj_mem_newvec(L, n, uint32_t);
+  post = lj_mem_newvec(L, n, uint32_t);
+  rpo = lj_mem_newvec(L, n, uint32_t);
+  rpo_pos = lj_mem_newvec(L, n, uint32_t);
+  stack_e = lj_mem_newvec(L, n, uint8_t);
+  vis = lj_mem_newvec(L, n, uint8_t);
+  memset(vis, 0, n);
+  vis[0] = 1;
+  stack_b[0] = 0; stack_e[0] = 0; top = 1;
+  while (top > 0) {
+    uint32_t b = stack_b[top-1];
+    uint8_t e = stack_e[top-1];
+    if (e < c->blocks[b].nsucc) {
+      uint32_t t = c->blocks[b].succ[e];
+      stack_e[top-1] = (uint8_t)(e+1);
+      if (!vis[t]) {
+	if (top >= n) { xierr(c->err, c->errsz, "CFG cycle error"); goto done; }
+	vis[t] = 1;
+	stack_b[top] = t; stack_e[top] = 0; top++;
+      }
+    } else {
+      post[post_n++] = b;
+      top--;
+    }
+  }
+  if (post_n != n) {
+    xierr(c->err, c->errsz, "CFG has unreachable block");
+    goto done;
+  }
+  for (i = 0; i < n; i++) {
+    rpo[i] = post[n-1-i];
+    rpo_pos[rpo[i]] = i;
+  }
+  c->idom = lj_mem_newvec(L, n, uint32_t);
+  for (i = 0; i < n; i++) c->idom[i] = XI_NODEF;
+  c->idom[0] = 0;
+  for (iter = 0; iter < n*2+16; iter++) {
+    changed = 0;
+    for (i = 1; i < n; i++) {
+      uint32_t b = rpo[i], newid = XI_NODEF;
+      uint32_t pi;
+      FBlock *fb = &c->blocks[b];
+      for (pi = 0; pi < fb->npreds; pi++) {
+	uint32_t p = c->preds[fb->first_pred + pi];
+	if (c->idom[p] != XI_NODEF) {
+	  if (newid == XI_NODEF) {
+	    newid = p;
+	  } else {
+	    uint32_t x = p, y = newid;
+	    while (x != y) {
+	      while (rpo_pos[x] > rpo_pos[y]) x = c->idom[x];
+	      while (rpo_pos[y] > rpo_pos[x]) y = c->idom[y];
+	    }
+	    newid = x;
+	  }
+	}
+      }
+      if (newid != XI_NODEF && c->idom[b] != newid) {
+	c->idom[b] = newid;
+	changed = 1;
+      }
+    }
+    if (!changed) break;
+  }
+  if (changed) {
+    xierr(c->err, c->errsz, "dominator computation did not converge");
+    goto done;
+  }
+  for (i = 0; i < n; i++) {
+    if (c->idom[i] == XI_NODEF) {
+      xierr(c->err, c->errsz, "incomplete dominators");
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  if (stack_b) lj_mem_freevec(G(L), stack_b, n, uint32_t);
+  if (post) lj_mem_freevec(G(L), post, n, uint32_t);
+  if (rpo) lj_mem_freevec(G(L), rpo, n, uint32_t);
+  if (rpo_pos) lj_mem_freevec(G(L), rpo_pos, n, uint32_t);
+  if (stack_e) lj_mem_freevec(G(L), stack_e, n, uint8_t);
+  if (vis) lj_mem_freevec(G(L), vis, n, uint8_t);
+  return ok;
+}
+
+/* -- Packing final LXIR -------------------------------------------------- */
+
+static int xi_pack(LowerCtx *c, LXIR **out)
+{
+  lua_State *L = c->L;
+  uint32_t n = c->nblocks, i, j;
+  size_t pos;
+  uint32_t off_blocks, off_insns, off_phis, off_phiargs, off_preds;
+  uint32_t off_consts;
+  LXIR *xi = NULL;
+  XIBlock *xb;
+  XIInsn *xins;
+  XIPhi *xph;
+  uint32_t *xpa, *xpr;
+  XIConst *xco;
+  uint32_t ic;
+  size_t total;
+  char verr[128];
+  if (c->failed) return 0;
+  if (n > LXIR_MAX_BLOCKS || c->total_insns > LXIR_MAX_INSNS ||
+      c->phis.n > LXIR_MAX_PHIS || c->phiargs.n > LXIR_MAX_PHIARGS ||
+      c->npreds > LXIR_MAX_PREDS || c->consts.n > LXIR_MAX_CONSTS ||
+      c->ndefs > LXIR_MAX_DEFS) {
+    lower_seterr(c, "XI IR limit exceeded");
+    return 0;
+  }
+  pos = sizeof(LXIR);
+  pos = xi_align_pos(pos);
+  off_blocks = (uint32_t)pos;
+  pos += (size_t)n * sizeof(XIBlock);
+  pos = xi_align_pos(pos);
+  off_insns = (uint32_t)pos;
+  pos += (size_t)c->total_insns * sizeof(XIInsn);
+  pos = xi_align_pos(pos);
+  off_phis = (uint32_t)pos;
+  pos += (size_t)c->phis.n * sizeof(XIPhi);
+  pos = xi_align_pos(pos);
+  off_phiargs = (uint32_t)pos;
+  pos += (size_t)c->phiargs.n * sizeof(uint32_t);
+  pos = xi_align_pos(pos);
+  off_preds = (uint32_t)pos;
+  pos += (size_t)c->npreds * sizeof(uint32_t);
+  pos = xi_align_pos(pos);
+  off_consts = (uint32_t)pos;
+  pos += (size_t)c->consts.n * sizeof(XIConst);
+  if (pos > (size_t)0xffffffffu || pos > (size_t)LJ_MAX_MEM) {
+    lower_seterr(c, "XI allocation too large");
+    return 0;
+  }
+  total = pos;
+  xi = (LXIR *)lj_mem_new(L, (GCSize)total);
+  memset(xi, 0, total);
+  xi->magic = LXIR_MAGIC;
+  xi->version = LXIR_VERSION;
+  xi->flags = 0;
+  xi->size = (uint32_t)total;
+  xi->numparams = c->nparams;
+  xi->framesize = c->nslots;
+  xi->proto_sizebc = c->nbc;
+  xi->entry = 0;
+  xi->nblocks = n;
+  xi->ninsns = c->total_insns;
+  xi->nphis = c->phis.n;
+  xi->nphiargs = c->phiargs.n;
+  xi->npreds = c->npreds;
+  xi->nconsts = c->consts.n;
+  xi->ndefs = c->ndefs;
+  xi->off_blocks = off_blocks;
+  xi->off_insns = off_insns;
+  xi->off_phis = off_phis;
+  xi->off_phiargs = off_phiargs;
+  xi->off_preds = off_preds;
+  xi->off_consts = off_consts;
+
+  xb = (XIBlock *)((char *)xi + off_blocks);
+  xins = (XIInsn *)((char *)xi + off_insns);
+  xph = (XIPhi *)((char *)xi + off_phis);
+  xpa = (uint32_t *)((char *)xi + off_phiargs);
+  xpr = (uint32_t *)((char *)xi + off_preds);
+  xco = (XIConst *)((char *)xi + off_consts);
+
+  ic = 0;
+  for (i = 0; i < n; i++) {
+    FBlock *fb = &c->blocks[i];
+    XIBlock *ob = &xb[i];
+    TBlockOut *bo = &c->out[i];
+    ob->first_insn = ic;
+    ob->ninsns = bo->ins.n;
+    ob->first_phi = fb->first_phi;
+    ob->nphis = fb->nphis;
+    ob->first_pred = fb->first_pred;
+    ob->npreds = fb->npreds;
+    ob->succ[0] = fb->succ[0];
+    ob->succ[1] = fb->succ[1];
+    ob->succ_pred[0] = fb->succ_pred[0];
+    ob->succ_pred[1] = fb->succ_pred[1];
+    ob->nsucc = fb->nsucc;
+    memcpy(&xins[ic], bo->ins.p, (size_t)bo->ins.n * sizeof(XIInsn));
+    ic += bo->ins.n;
+  }
+  if (ic != c->total_insns) {
+    lj_mem_free(G(L), xi, total);
+    lower_seterr(c, "internal XI instruction count mismatch");
+    return 0;
+  }
+  for (i = 0; i < c->phis.n; i++) {
+    TPhi *p = &((TPhi *)c->phis.p)[i];
+    xph[i].def = p->def;
+    xph[i].arg_first = p->arg_first;
+    xph[i].nargs = p->nargs;
+    xph[i].slot = p->slot;
+  }
+  if (c->phiargs.n)
+    memcpy(xpa, c->phiargs.p, (size_t)c->phiargs.n * sizeof(uint32_t));
+  if (c->npreds)
+    memcpy(xpr, c->preds, (size_t)c->npreds * sizeof(uint32_t));
+  for (i = 0; i < c->consts.n; i++)
+    xco[i] = ((XIConst *)c->consts.p)[i];
+  if (!lj_xi_verify(L, xi, verr, sizeof(verr))) {
+    lj_mem_free(G(L), xi, total);
+    {
+      char msg[160];
+      snprintf(msg, sizeof(msg), "XI verify failed: %s", verr);
+      lower_seterr(c, msg);
+    }
+    return 0;
+  }
+  *out = xi;
+  (void)j;
+  return 1;
+}
+
+/* -- Public compile entry ------------------------------------------------ */
+
+int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
+			char *err, size_t errsz)
+{
+  const BCIns *bc;
+  uint32_t nbc, nslots, nparams, pc, i;
+  uint8_t *leader = NULL, *paired = NULL, *enq = NULL;
+  int32_t *pc_block = NULL;
+  uint32_t *queue = NULL;
+  XIVec bcblocks;	/* FBlock */
+  FBlock *fblocks = NULL;
+  uint32_t *predcnt = NULL, *cursor = NULL;
+  uint64_t *wmask = NULL, *hasphi = NULL, *df = NULL;
+  uint32_t *qphi = NULL;
+  uint8_t *inwork = NULL;
+  uint32_t words = 0, wordslots = 0, nfinal = 0, nbcb = 0;
+  LowerCtx c;
+  int ok = 0;
+  uint32_t qh, qt;
+  char errbuf[160];
+
+  if (err && errsz) err[0] = '\0';
+  *out = NULL;
+  memset(&c, 0, sizeof(c));
+  c.L = L; c.pt = pt; c.err = err; c.errsz = errsz;
+  xivec_init(&c.phis, sizeof(TPhi));
+  xivec_init(&c.phiargs, sizeof(uint32_t));
+  xivec_init(&c.consts, sizeof(XIConst));
+  xivec_init(&c.undo, sizeof(TUndo));
+  xivec_init(&bcblocks, sizeof(FBlock));
+  if (!pt) { xierr(err, errsz, "invalid prototype"); return 0; }
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI)) {
+    xierr(err, errsz, "prototype has unsupported flags");
+    return 0;
+  }
+  if (pt->sizeuv != 0) {
+    xierr(err, errsz, "upvalues are not supported");
+    return 0;
+  }
+  if (pt->sizekgc != 0) {
+    xierr(err, errsz, "GC constants are not supported");
+    return 0;
+  }
+  if (pt->numparams > pt->framesize || pt->framesize > 255) {
+    xierr(err, errsz, "bad prototype parameter/frame layout");
+    return 0;
+  }
+  nbc = pt->sizebc;
+  bc = proto_bc(pt);
+  if (nbc < 2 || nbc > LXIR_MAX_BCINS+1) {
+    xierr(err, errsz, "bad prototype bytecode size");
+    return 0;
+  }
+  if (bc_op(bc[0]) != BC_FUNCF) {
+    xierr(err, errsz, "prototype is not a fixed-arg function");
+    return 0;
+  }
+  nslots = pt->framesize;
+  nparams = pt->numparams;
+  c.bc = bc; c.nbc = nbc; c.nslots = nslots; c.nparams = nparams;
+
+  leader = lj_mem_newvec(L, nbc, uint8_t);
+  paired = lj_mem_newvec(L, nbc, uint8_t);
+  memset(leader, 0, nbc);
+  memset(paired, 0, nbc);
+  leader[1] = 1;
+  /* Pass A: validate opcodes and paired JMP structure. */
+  for (pc = 1; pc < nbc; ) {
+    BCOp op = bc_op(bc[pc]);
+    if (!xi_op_supported(op)) {
+      xierr(err, errsz, "unsupported bytecode opcode");
+      goto done;
+    }
+    if (xi_is_compare(op) || xi_is_test(op)) {
+      if (pc+1 >= nbc || bc_op(bc[pc+1]) != BC_JMP) {
+	xierr(err, errsz, "comparison/test without paired JMP");
+	goto done;
+      }
+      paired[pc+1] = 1;
+      pc += 2;
+    } else {
+      pc++;
+    }
+  }
+  /* Pass B: lanes and structural validation. */
+  for (pc = 1; pc < nbc; ) {
+    BCIns ins = bc[pc];
+    BCOp op = bc_op(ins);
+    if (paired[pc]) {
+      xierr(err, errsz, "paired JMP is a jump target");
+      goto done;
+    }
+    if (xi_is_compare(op) || xi_is_test(op)) {
+      uint32_t tp, fp;
+      if (!xi_validate_term(&c, pc, ins, &tp, &fp)) goto done;
+      leader[tp] = 1;
+      leader[fp] = 1;
+      pc += 2;
+    } else if (op == BC_JMP) {
+      uint32_t tp, fp;
+      if (!xi_validate_term(&c, pc, ins, &tp, &fp)) goto done;
+      leader[tp] = 1;
+      if (pc+1 < nbc) leader[pc+1] = 1;
+      pc++;
+    } else if (op == BC_RET0 || op == BC_RET1) {
+      uint32_t tp, fp;
+      if (!xi_validate_term(&c, pc, ins, &tp, &fp)) goto done;
+      if (pc+1 < nbc) leader[pc+1] = 1;
+      pc++;
+    } else {
+      if (!xi_validate_data(&c, pc, ins)) goto done;
+      pc++;
+    }
+  }
+  for (pc = 1; pc < nbc; pc++) {
+    if (leader[pc] && paired[pc]) {
+      xierr(err, errsz, "branch targets paired JMP");
+      goto done;
+    }
+  }
+  /* Validate all branch/test targets point to leaders and not paired. */
+  for (pc = 1; pc < nbc; ) {
+    BCIns ins = bc[pc];
+    BCOp op = bc_op(ins);
+    if (xi_is_compare(op) || xi_is_test(op)) {
+      uint32_t tp, fp;
+      if (!xi_validate_term(&c, pc, ins, &tp, &fp)) goto done;
+      if (!leader[tp] || !leader[fp] || paired[tp] || paired[fp]) {
+	xierr(err, errsz, "invalid branch target");
+	goto done;
+      }
+      pc += 2;
+    } else if (op == BC_JMP) {
+      uint32_t tp, fp;
+      if (!xi_validate_term(&c, pc, ins, &tp, &fp)) goto done;
+      if (!leader[tp] || paired[tp]) {
+	xierr(err, errsz, "invalid JMP target");
+	goto done;
+      }
+      pc++;
+    } else if (bc_isret(op)) {
+      pc++;
+    } else if (op == BC_LOOP || xi_op_supported(op)) {
+      pc++;
+    } else {
+      xierr(err, errsz, "unsupported bytecode opcode");
+      goto done;
+    }
+  }
+
+  /* Build reachable CFG blocks. */
+  pc_block = lj_mem_newvec(L, nbc, int32_t);
+  enq = lj_mem_newvec(L, nbc, uint8_t);
+  queue = lj_mem_newvec(L, nbc, uint32_t);
+  for (pc = 0; pc < nbc; pc++) pc_block[pc] = -1;
+  memset(enq, 0, nbc);
+  qh = qt = 0;
+  enq[1] = 1; queue[qt++] = 1;
+#define ENQ_PC(x) do { \
+  if ((x) < 1 || (x) >= nbc) { xierr(err, errsz, "bad CFG target"); goto done; } \
+  if (!enq[(x)]) { enq[(x)] = 1; queue[qt++] = (x); } \
+} while (0)
+  while (qh < qt) {
+    uint32_t start = queue[qh++];
+    uint32_t id, p;
+    int found = 0;
+    FBlock *bp;
+    if (pc_block[start] >= 0) continue;
+    id = bcblocks.n;
+    bp = (FBlock *)xivec_push(L, &bcblocks, LXIR_MAX_BLOCKS,
+			      err, errsz);
+    if (!bp) goto done;
+    pc_block[start] = (int32_t)id;
+    bp->start_pc = start;
+    bp->kind = BK_BC;
+    bp->direct[0] = bp->direct[1] = -1;
+    p = start;
+    while (p < nbc) {
+      BCIns ins;
+      BCOp op;
+      if (p != start && leader[p]) {
+	bp = &((FBlock *)bcblocks.p)[id];
+	bp->term = BT_BR; bp->end_pc = p; bp->nsucc = 1;
+	bp->target_pc[0] = p; bp->direct[0] = -1;
+	ENQ_PC(p);
+	found = 1;
+	break;
+      }
+      ins = bc[p];
+      op = bc_op(ins);
+      if (xi_is_compare(op) || xi_is_test(op)) {
+	uint32_t tp, fp;
+	if (!xi_validate_term(&c, p, ins, &tp, &fp)) goto done;
+	bp = &((FBlock *)bcblocks.p)[id];
+	bp->end_pc = p;
+	bp->term_op = (uint8_t)op;
+	bp->term = xi_is_compare(op) ? BT_COMPARE : BT_TEST;
+	if (op == BC_ISTC || op == BC_ISFC) {
+	  uint32_t a = bc_a(ins);
+	  if (a != NO_REG) {
+	    uint32_t eid = bcblocks.n;
+	    FBlock *ep = (FBlock *)xivec_push(L, &bcblocks, LXIR_MAX_BLOCKS,
+					      err, errsz);
+	    if (!ep) goto done;
+	    ep->kind = BK_COPY;
+	    ep->term = BT_BR;
+	    ep->start_pc = ep->end_pc = p;
+	    ep->copy_dst = a;
+	    ep->copy_src = bc_d(ins);
+	    ep->copy_pc = p;
+	    ep->direct[0] = ep->direct[1] = -1;
+	    ep->nsucc = 1;
+	    ep->target_pc[0] = tp;
+	    ENQ_PC(tp);
+	    bp = &((FBlock *)bcblocks.p)[id];
+	    bp->nsucc = 2;
+	    bp->target_pc[0] = tp;
+	    bp->direct[0] = (int32_t)eid;
+	    bp->target_pc[1] = fp;
+	    bp->direct[1] = -1;
+	    ENQ_PC(fp);
+	    found = 1;
+	    break;
+	  }
+	}
+	if (tp == fp) {
+	  bp->term = BT_BR;
+	  bp->nsucc = 1;
+	  bp->target_pc[0] = tp;
+	  bp->direct[0] = -1;
+	  ENQ_PC(tp);
+	} else {
+	  bp->nsucc = 2;
+	  bp->target_pc[0] = tp; bp->direct[0] = -1;
+	  bp->target_pc[1] = fp; bp->direct[1] = -1;
+	  ENQ_PC(tp); ENQ_PC(fp);
+	}
+	found = 1;
+	break;
+      } else if (op == BC_JMP) {
+	uint32_t tp, fp;
+	if (!xi_validate_term(&c, p, ins, &tp, &fp)) goto done;
+	bp = &((FBlock *)bcblocks.p)[id];
+	bp->term = BT_BR; bp->end_pc = p; bp->nsucc = 1;
+	bp->target_pc[0] = tp; bp->direct[0] = -1;
+	ENQ_PC(tp);
+	found = 1;
+	break;
+      } else if (op == BC_RET0 || op == BC_RET1) {
+	bp = &((FBlock *)bcblocks.p)[id];
+	bp->term = (op == BC_RET0) ? BT_RET0 : BT_RET1;
+	bp->end_pc = p; bp->nsucc = 0;
+	found = 1;
+	break;
+      } else {
+	p++;
+      }
+    }
+    if (!found) {
+      xierr(err, errsz, "fallthrough past end of bytecode");
+      goto done;
+    }
+  }
+#undef ENQ_PC
+  nbcb = bcblocks.n;
+  if (nbcb == 0 || pc_block[1] < 0) {
+    xierr(err, errsz, "empty CFG");
+    goto done;
+  }
+  nfinal = nbcb + 1;
+  if (nfinal > LXIR_MAX_BLOCKS) {
+    xierr(err, errsz, "XI block limit exceeded");
+    goto done;
+  }
+  fblocks = lj_mem_newvec(L, nfinal, FBlock);
+  memset(fblocks, 0, (size_t)nfinal * sizeof(FBlock));
+  fblocks[0].kind = BK_PRE;
+  fblocks[0].term = BT_BR;
+  fblocks[0].nsucc = 1;
+  fblocks[0].succ[0] = (uint32_t)pc_block[1] + 1;
+  for (i = 0; i < nbcb; i++) {
+    FBlock *src = &((FBlock *)bcblocks.p)[i];
+    FBlock *dst = &fblocks[i+1];
+    uint32_t e;
+    memcpy(dst, src, sizeof(FBlock));
+    for (e = 0; e < src->nsucc; e++) {
+      uint32_t tgt;
+      if (src->direct[e] >= 0) {
+	tgt = (uint32_t)src->direct[e] + 1;
+      } else {
+	int32_t bid = pc_block[src->target_pc[e]];
+	if (bid < 0) {
+	  xierr(err, errsz, "target block missing");
+	  goto done;
+	}
+	tgt = (uint32_t)bid + 1;
+      }
+      if (tgt >= nfinal) {
+	xierr(err, errsz, "target block out of range");
+	goto done;
+      }
+      dst->succ[e] = tgt;
+    }
+    if (dst->nsucc == 2 && dst->succ[0] == dst->succ[1]) {
+      xierr(err, errsz, "duplicate CFG successor");
+      goto done;
+    }
+  }
+  /* Build predecessor arrays. */
+  predcnt = lj_mem_newvec(L, nfinal, uint32_t);
+  cursor = lj_mem_newvec(L, nfinal, uint32_t);
+  memset(predcnt, 0, (size_t)nfinal * sizeof(uint32_t));
+  for (i = 0; i < nfinal; i++) {
+    uint32_t e;
+    for (e = 0; e < fblocks[i].nsucc; e++) {
+      uint32_t t = fblocks[i].succ[e];
+      if (t >= nfinal || t == 0) {
+	xierr(err, errsz, "invalid successor block");
+	goto done;
+      }
+      predcnt[t]++;
+    }
+  }
+  {
+    uint32_t off = 0;
+    for (i = 0; i < nfinal; i++) {
+      fblocks[i].first_pred = off;
+      fblocks[i].npreds = predcnt[i];
+      off += predcnt[i];
+    }
+    c.npreds = off;
+    if (c.npreds > LXIR_MAX_PREDS) {
+      xierr(err, errsz, "predecessor limit exceeded");
+      goto done;
+    }
+    c.preds = lj_mem_newvec(L, c.npreds ? c.npreds : 1, uint32_t);
+    for (i = 0; i < nfinal; i++) cursor[i] = fblocks[i].first_pred;
+    for (i = 0; i < nfinal; i++) {
+      uint32_t e;
+      for (e = 0; e < fblocks[i].nsucc; e++) {
+	uint32_t t = fblocks[i].succ[e];
+	uint32_t pos = cursor[t]++;
+	c.preds[pos] = i;
+	fblocks[i].succ_pred[e] = pos - fblocks[t].first_pred;
+      }
+    }
+  }
+  if (!xi_f_indom(&c, nfinal)) goto done;
+
+  /* Build per-block write masks. */
+  wordslots = (nslots + 63) / 64;
+  if (wordslots == 0) wordslots = 1;
+  wmask = lj_mem_newvec(L, (size_t)nfinal * wordslots, uint64_t);
+  memset(wmask, 0, (size_t)nfinal * wordslots * sizeof(uint64_t));
+  for (i = 0; i < nfinal; i++) {
+    FBlock *fb = &fblocks[i];
+    if (i == 0) continue;
+    if (fb->kind == BK_COPY) {
+      if (fb->copy_dst >= nslots) { xierr(err, errsz, "bad copy dst"); goto done; }
+      wmask[(size_t)i*wordslots + fb->copy_dst/64] |= (uint64_t)1 << (fb->copy_dst%64);
+    } else {
+      uint32_t p;
+      for (p = fb->start_pc; p < fb->end_pc; p++) {
+	BCIns ins = bc[p];
+	BCOp op = bc_op(ins);
+	uint32_t a = bc_a(ins);
+	if (op == BC_LOOP) continue;
+	if (op == BC_KNIL) {
+	  uint32_t d = bc_d(ins), s;
+	  for (s = a; s <= d; s++)
+	    wmask[(size_t)i*wordslots + s/64] |= (uint64_t)1 << (s%64);
+	} else if (op == BC_MOV || op == BC_NOT || op == BC_UNM ||
+		   op == BC_KSHORT || op == BC_KPRI || op == BC_KNUM ||
+		   (op >= BC_ADDVN && op <= BC_MODVV)) {
+	  if (a >= nslots) { xierr(err, errsz, "bad write slot"); goto done; }
+	  wmask[(size_t)i*wordslots + a/64] |= (uint64_t)1 << (a%64);
+	} else {
+	  xierr(err, errsz, "bad data opcode in block write scan");
+	  goto done;
+	}
+      }
+    }
+  }
+  /* Compute dominance frontiers. */
+  words = (nfinal + 63) / 64;
+  df = lj_mem_newvec(L, (size_t)nfinal * words, uint64_t);
+  memset(df, 0, (size_t)nfinal * words * sizeof(uint64_t));
+  for (i = 1; i < nfinal; i++) {
+    FBlock *fb = &fblocks[i];
+    uint32_t pi;
+    if (fb->npreds < 2) continue;
+    for (pi = 0; pi < fb->npreds; pi++) {
+      uint32_t run = c.preds[fb->first_pred + pi];
+      uint32_t guard = 0;
+      while (run != c.idom[i]) {
+	if (run == 0 && c.idom[i] != 0) {
+	  xierr(err, errsz, "malformed dominators");
+	  goto done;
+	}
+	df[(size_t)run*words + i/64] |= (uint64_t)1 << (i%64);
+	if (run == c.idom[run]) break;
+	run = c.idom[run];
+	if (++guard > nfinal) {
+	  xierr(err, errsz, "dominance frontier loop");
+	  goto done;
+	}
+      }
+    }
+  }
+  /* Insert PHIs via iterated dominance frontier per slot. */
+  hasphi = lj_mem_newvec(L, (size_t)nfinal * wordslots, uint64_t);
+  memset(hasphi, 0, (size_t)nfinal * wordslots * sizeof(uint64_t));
+  qphi = lj_mem_newvec(L, nfinal*2+4, uint32_t);
+  inwork = lj_mem_newvec(L, nfinal, uint8_t);
+  for (i = 0; i < nslots; i++) {
+    uint32_t head = 0, tail = 0, b;
+    memset(inwork, 0, nfinal);
+    for (b = 0; b < nfinal; b++) {
+      if ((wmask[(size_t)b*wordslots + i/64] >> (i%64)) & 1) {
+	if (!inwork[b]) { inwork[b] = 1; qphi[tail++] = b; }
+      }
+    }
+    while (head < tail) {
+      uint32_t xb = qphi[head++];
+      uint32_t wi;
+      inwork[xb] = 0;
+      for (wi = 0; wi < words; wi++) {
+	uint64_t bits = df[(size_t)xb*words + wi];
+	while (bits) {
+	  uint32_t bit = 0;
+	  uint64_t t = bits;
+	  uint32_t y;
+	  while (!(t & 1)) { t >>= 1; bit++; }
+	  bits &= bits - 1;
+	  y = wi*64 + bit;
+	  if (y >= nfinal) continue;
+	  if ((hasphi[(size_t)y*wordslots + i/64] >> (i%64)) & 1)
+	    continue;
+	  hasphi[(size_t)y*wordslots + i/64] |= (uint64_t)1 << (i%64);
+	  if (!inwork[y]) {
+	    if (tail >= nfinal*2+4) {
+	      xierr(err, errsz, "PHI worklist overflow");
+	      goto done;
+	    }
+	    inwork[y] = 1;
+	    qphi[tail++] = y;
+	  }
+	}
+      }
+    }
+  }
+  /* Materialize PHIs and phi arg array. */
+  {
+    uint64_t total_args = 0;
+    uint32_t argcur = 0;
+    for (i = 0; i < nfinal; i++) {
+      uint32_t s, cnt = 0;
+      for (s = 0; s < nslots; s++) {
+	if ((hasphi[(size_t)i*wordslots + s/64] >> (s%64)) & 1) cnt++;
+      }
+      if (cnt > LXIR_MAX_PHIS || c.phis.n + cnt > LXIR_MAX_PHIS) {
+	xierr(err, errsz, "PHI limit exceeded");
+	goto done;
+      }
+      total_args += (uint64_t)cnt * fblocks[i].npreds;
+    }
+    if (total_args > LXIR_MAX_PHIARGS) {
+      xierr(err, errsz, "PHI argument limit exceeded");
+      goto done;
+    }
+    for (i = 0; i < nfinal; i++) {
+      uint32_t s;
+      fblocks[i].first_phi = c.phis.n;
+      fblocks[i].nphis = 0;
+      for (s = 0; s < nslots; s++) {
+	if ((hasphi[(size_t)i*wordslots + s/64] >> (s%64)) & 1) {
+	  TPhi *p = (TPhi *)xivec_push(L, &c.phis, LXIR_MAX_PHIS,
+				       err, errsz);
+	  if (!p) goto done;
+	  p->def = c.phis.n - 1;
+	  p->slot = s;
+	  p->nargs = fblocks[i].npreds;
+	  p->arg_first = argcur;
+	  argcur += p->nargs;
+	  fblocks[i].nphis++;
+	}
+      }
+    }
+    if (argcur != (uint32_t)total_args) {
+      xierr(err, errsz, "internal PHI argument count");
+      goto done;
+    }
+    if (!xivec_reserve(L, &c.phiargs, argcur, LXIR_MAX_PHIARGS,
+		       err, errsz)) goto done;
+    memset(c.phiargs.p, 0xff, (size_t)argcur * sizeof(uint32_t));
+    c.phiargs.n = argcur;
+    c.nphis = c.phis.n;
+    c.ndefs = c.nphis;
+  }
+  c.nblocks = nfinal;
+  c.blocks = fblocks;
+  c.out = lj_mem_newvec(L, nfinal, TBlockOut);
+  memset(c.out, 0, (size_t)nfinal * sizeof(TBlockOut));
+  for (i = 0; i < nfinal; i++) xivec_init(&c.out[i].ins, sizeof(XIInsn));
+  c.current_def = lj_mem_newvec(L, nslots, uint32_t);
+  memset(c.current_def, 0, (size_t)nslots * sizeof(uint32_t));
+  c.undo.n = 0;
+  if (!xi_lower_block(&c, 0)) goto done;
+  if (!xi_pack(&c, out)) goto done;
+  ok = 1;
+  (void)errbuf;
+done:
+  if (c.out) {
+    for (i = 0; i < nfinal; i++) xivec_free(L, &c.out[i].ins);
+    lj_mem_freevec(G(L), c.out, nfinal, TBlockOut);
+  }
+  if (c.current_def) lj_mem_freevec(G(L), c.current_def, nslots, uint32_t);
+  if (c.idom) lj_mem_freevec(G(L), c.idom, nfinal, uint32_t);
+  if (c.preds) lj_mem_freevec(G(L), c.preds, c.npreds ? c.npreds : 1, uint32_t);
+  if (fblocks) lj_mem_freevec(G(L), fblocks, nfinal, FBlock);
+  if (leader) lj_mem_freevec(G(L), leader, nbc, uint8_t);
+  if (paired) lj_mem_freevec(G(L), paired, nbc, uint8_t);
+  if (pc_block) lj_mem_freevec(G(L), pc_block, nbc, int32_t);
+  if (enq) lj_mem_freevec(G(L), enq, nbc, uint8_t);
+  if (queue) lj_mem_freevec(G(L), queue, nbc, uint32_t);
+  if (predcnt) lj_mem_freevec(G(L), predcnt, nfinal, uint32_t);
+  if (cursor) lj_mem_freevec(G(L), cursor, nfinal, uint32_t);
+  if (wmask) lj_mem_freevec(G(L), wmask, (size_t)nfinal * wordslots, uint64_t);
+  if (df) lj_mem_freevec(G(L), df, (size_t)nfinal * words, uint64_t);
+  if (hasphi) lj_mem_freevec(G(L), hasphi, (size_t)nfinal * wordslots, uint64_t);
+  if (qphi) lj_mem_freevec(G(L), qphi, nfinal*2+4, uint32_t);
+  if (inwork) lj_mem_freevec(G(L), inwork, nfinal, uint8_t);
+  xivec_free(L, &c.phis);
+  xivec_free(L, &c.phiargs);
+  xivec_free(L, &c.consts);
+  xivec_free(L, &c.undo);
+  xivec_free(L, &bcblocks);
+  return ok;
+}
+
+/* -- Verifier ------------------------------------------------------------ */
+
+typedef struct VerifyCtx {
+  lua_State *L;
+  const LXIR *xi;
+  const XIBlock *blocks;
+  const XIInsn *insns;
+  const XIPhi *phis;
+  const uint32_t *phiargs;
+  const uint32_t *preds;
+  const XIConst *consts;
+  char *err;
+  size_t errsz;
+} VerifyCtx;
+
+static int xi_vfail(VerifyCtx *v, const char *msg)
+{
+  xierr(v->err, v->errsz, msg);
+  return 0;
+}
+
+static int xi_vfail_fmt(VerifyCtx *v, const char *pfx, uint32_t n)
+{
+  xierr_fmt(v->err, v->errsz, pfx, n);
+  return 0;
+}
+
+#define XI_BITS_NUM	1u
+#define XI_BITS_BOOL	2u
+#define XI_BITS_NIL	4u
+#define XI_BITS_SCALAR	7u
+
+static int xi_v_layout(VerifyCtx *v)
+{
+  const LXIR *xi = v->xi;
+  size_t pos;
+  uint32_t off;
+  if (!xi) return xi_vfail(v, "null XI IR");
+  if (xi->magic != LXIR_MAGIC) return xi_vfail(v, "bad XI magic");
+  if (xi->version != LXIR_VERSION) return xi_vfail(v, "bad XI version");
+  if (xi->size < sizeof(LXIR)) return xi_vfail(v, "XI size too small");
+  if (xi->nblocks < 1 || xi->nblocks > LXIR_MAX_BLOCKS)
+    return xi_vfail(v, "XI block count out of limits");
+  if (xi->ninsns > LXIR_MAX_INSNS)
+    return xi_vfail(v, "XI instruction count out of limits");
+  if (xi->nphis > LXIR_MAX_PHIS)
+    return xi_vfail(v, "XI PHI count out of limits");
+  if (xi->nphiargs > LXIR_MAX_PHIARGS)
+    return xi_vfail(v, "XI PHI arg count out of limits");
+  if (xi->npreds > LXIR_MAX_PREDS)
+    return xi_vfail(v, "XI predecessor count out of limits");
+  if (xi->nconsts > LXIR_MAX_CONSTS)
+    return xi_vfail(v, "XI constant count out of limits");
+  if (xi->ndefs > LXIR_MAX_DEFS)
+    return xi_vfail(v, "XI def count out of limits");
+  if (xi->framesize > 255 || xi->numparams > xi->framesize)
+    return xi_vfail(v, "bad frame/parameter layout");
+  if (xi->proto_sizebc < 2)
+    return xi_vfail(v, "bad proto bytecode size");
+  if (xi->npreds > xi->nblocks*2)
+    return xi_vfail(v, "predecessor count exceeds CFG edges");
+  pos = xi_align_pos(sizeof(LXIR));
+  off = (uint32_t)pos;
+  if (xi->off_blocks != off) return xi_vfail(v, "bad block array offset");
+  pos += (size_t)xi->nblocks * sizeof(XIBlock);
+  pos = xi_align_pos(pos);
+  off = (uint32_t)pos;
+  if (xi->off_insns != off) return xi_vfail(v, "bad insn array offset");
+  pos += (size_t)xi->ninsns * sizeof(XIInsn);
+  pos = xi_align_pos(pos);
+  off = (uint32_t)pos;
+  if (xi->off_phis != off) return xi_vfail(v, "bad phi array offset");
+  pos += (size_t)xi->nphis * sizeof(XIPhi);
+  pos = xi_align_pos(pos);
+  off = (uint32_t)pos;
+  if (xi->off_phiargs != off) return xi_vfail(v, "bad phiargs offset");
+  pos += (size_t)xi->nphiargs * sizeof(uint32_t);
+  pos = xi_align_pos(pos);
+  off = (uint32_t)pos;
+  if (xi->off_preds != off) return xi_vfail(v, "bad preds offset");
+  pos += (size_t)xi->npreds * sizeof(uint32_t);
+  pos = xi_align_pos(pos);
+  off = (uint32_t)pos;
+  if (xi->off_consts != off) return xi_vfail(v, "bad consts offset");
+  pos += (size_t)xi->nconsts * sizeof(XIConst);
+  if (pos > 0xffffffffu || (uint32_t)pos != xi->size)
+    return xi_vfail(v, "XI size does not match layout");
+  return 1;
+}
+
+static int xi_v_compute_idom(VerifyCtx *v, uint32_t **out_idom)
+{
+  lua_State *L = v->L;
+  const LXIR *xi = v->xi;
+  const XIBlock *blocks = v->blocks;
+  const uint32_t *preds = v->preds;
+  uint32_t n = xi->nblocks;
+  uint32_t *stack_b = NULL, *post = NULL, *rpo = NULL, *rpo_pos = NULL;
+  uint8_t *stack_e = NULL, *vis = NULL;
+  uint32_t *idom = NULL;
+  uint32_t top = 0, post_n = 0, i, iter, changed;
+  int ok = 0;
+  stack_b = lj_mem_newvec(L, n, uint32_t);
+  post = lj_mem_newvec(L, n, uint32_t);
+  rpo = lj_mem_newvec(L, n, uint32_t);
+  rpo_pos = lj_mem_newvec(L, n, uint32_t);
+  stack_e = lj_mem_newvec(L, n, uint8_t);
+  vis = lj_mem_newvec(L, n, uint8_t);
+  memset(vis, 0, n);
+  vis[xi->entry] = 1;
+  stack_b[0] = xi->entry; stack_e[0] = 0; top = 1;
+  while (top > 0) {
+    uint32_t b = stack_b[top-1];
+    uint8_t e = stack_e[top-1];
+    if (e < blocks[b].nsucc) {
+      uint32_t t = blocks[b].succ[e];
+      stack_e[top-1] = (uint8_t)(e+1);
+      if (!vis[t]) {
+	if (top >= n) { xi_vfail(v, "CFG traversal overflow"); goto done; }
+	vis[t] = 1;
+	stack_b[top] = t; stack_e[top] = 0; top++;
+      }
+    } else {
+      post[post_n++] = b;
+      top--;
+    }
+  }
+  if (post_n != n) { xi_vfail(v, "unreachable CFG block"); goto done; }
+  for (i = 0; i < n; i++) {
+    rpo[i] = post[n-1-i];
+    rpo_pos[rpo[i]] = i;
+  }
+  idom = lj_mem_newvec(L, n, uint32_t);
+  for (i = 0; i < n; i++) idom[i] = XI_NODEF;
+  idom[xi->entry] = xi->entry;
+  for (iter = 0; iter < n*2+16; iter++) {
+    changed = 0;
+    for (i = 0; i < n; i++) {
+      uint32_t b = rpo[i];
+      uint32_t newid = XI_NODEF;
+      uint32_t pi;
+      const XIBlock *fb = &blocks[b];
+      if (b == xi->entry) continue;
+      for (pi = 0; pi < fb->npreds; pi++) {
+	uint32_t p = preds[fb->first_pred + pi];
+	if (idom[p] != XI_NODEF) {
+	  if (newid == XI_NODEF) {
+	    newid = p;
+	  } else {
+	    uint32_t x = p, y = newid;
+	    while (x != y) {
+	      while (rpo_pos[x] > rpo_pos[y]) x = idom[x];
+	      while (rpo_pos[y] > rpo_pos[x]) y = idom[y];
+	    }
+	    newid = x;
+	  }
+	}
+      }
+      if (newid != XI_NODEF && idom[b] != newid) {
+	idom[b] = newid;
+	changed = 1;
+      }
+    }
+    if (!changed) break;
+  }
+  if (changed) { xi_vfail(v, "dominator computation did not converge"); goto done; }
+  for (i = 0; i < n; i++) {
+    if (idom[i] == XI_NODEF) { xi_vfail(v, "incomplete dominators"); goto done; }
+  }
+  *out_idom = idom;
+  idom = NULL;
+  ok = 1;
+done:
+  if (stack_b) lj_mem_freevec(G(L), stack_b, n, uint32_t);
+  if (post) lj_mem_freevec(G(L), post, n, uint32_t);
+  if (rpo) lj_mem_freevec(G(L), rpo, n, uint32_t);
+  if (rpo_pos) lj_mem_freevec(G(L), rpo_pos, n, uint32_t);
+  if (stack_e) lj_mem_freevec(G(L), stack_e, n, uint8_t);
+  if (vis) lj_mem_freevec(G(L), vis, n, uint8_t);
+  if (idom) lj_mem_freevec(G(L), idom, n, uint32_t);
+  return ok;
+}
+
+int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
+{
+  VerifyCtx v;
+  uint32_t n, ndefs, i, j;
+  int32_t *owner = NULL;
+  uint8_t *dkind = NULL; /* 0 none, 1 phi, 2 insn */
+  uint8_t *dop = NULL;
+  uint32_t *da = NULL, *db = NULL, *dimm = NULL;
+  uint32_t *idom = NULL;
+  uint32_t *param_seen = NULL;
+  uint64_t *dom = NULL;
+  uint8_t *dtype = NULL;
+  uint32_t *dephead = NULL, *depuser = NULL, *depnext = NULL;
+  uint32_t *workq = NULL;
+  uint8_t *inwork = NULL;
+  uint64_t depcount = 0, depcur = 0;
+  uint32_t words;
+  int ok = 0;
+  memset(&v, 0, sizeof(v));
+  v.L = L; v.xi = xi; v.err = err; v.errsz = errsz;
+  if (err && errsz) err[0] = '\0';
+  if (!xi_v_layout(&v)) return 0;
+  n = xi->nblocks;
+  ndefs = xi->ndefs;
+  v.blocks = xi_blocks(xi);
+  v.insns = xi_insns(xi);
+  v.phis = xi_phis(xi);
+  v.phiargs = xi_phiargs(xi);
+  v.preds = xi_preds(xi);
+  v.consts = xi_consts(xi);
+
+  /* Structural CFG checks. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *b = &v.blocks[i];
+    uint64_t o;
+    if (b->ninsns < 1) return xi_vfail(&v, "empty block");
+    o = (uint64_t)b->first_insn + b->ninsns;
+    if (o > xi->ninsns) return xi_vfail(&v, "instruction range out of bounds");
+    o = (uint64_t)b->first_phi + b->nphis;
+    if (o > xi->nphis) return xi_vfail(&v, "PHI range out of bounds");
+    o = (uint64_t)b->first_pred + b->npreds;
+    if (o > xi->npreds) return xi_vfail(&v, "predecessor range out of bounds");
+    if (b->nsucc > 2) return xi_vfail(&v, "too many successors");
+    if (b->nsucc == 2 && b->succ[0] == b->succ[1])
+      return xi_vfail(&v, "duplicate successors");
+    for (j = 0; j < b->nsucc; j++) {
+      uint32_t t = b->succ[j];
+      if (t >= n) return xi_vfail(&v, "successor out of range");
+      if (b->succ_pred[j] >= v.blocks[t].npreds)
+	return xi_vfail(&v, "successor pred index out of range");
+      if (v.preds[v.blocks[t].first_pred + b->succ_pred[j]] != i)
+	return xi_vfail(&v, "CFG edge/predecessor mismatch");
+    }
+  }
+  if (xi->entry >= n) return xi_vfail(&v, "entry out of range");
+  if (v.blocks[xi->entry].npreds != 0)
+    return xi_vfail(&v, "entry block has predecessors");
+  for (i = 0; i < n; i++) {
+    const XIBlock *b = &v.blocks[i];
+    for (j = 0; j < b->npreds; j++) {
+      uint32_t p = v.preds[b->first_pred + j];
+      uint32_t e;
+      int found = 0;
+      if (p >= n) return xi_vfail(&v, "predecessor out of range");
+      for (e = 0; e < v.blocks[p].nsucc; e++) {
+	if (v.blocks[p].succ[e] == i) {
+	  if (v.blocks[p].succ_pred[e] != j)
+	    return xi_vfail(&v, "predecessor index mismatch");
+	  found = 1;
+	  break;
+	}
+      }
+      if (!found) return xi_vfail(&v, "predecessor has no matching edge");
+    }
+  }
+
+  owner = lj_mem_newvec(L, ndefs ? ndefs : 1, int32_t);
+  dkind = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  dop = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  da = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  db = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  dimm = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  dtype = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  param_seen = lj_mem_newvec(L, xi->numparams ? xi->numparams : 1, uint8_t);
+  for (i = 0; i < ndefs; i++) {
+    owner[i] = -1; dkind[i] = 0; dop[i] = 0;
+    da[i] = XI_NODEF; db[i] = XI_NODEF; dimm[i] = XI_NODEF; dtype[i] = 0;
+  }
+  memset(param_seen, 0, xi->numparams ? xi->numparams : 1);
+
+  /* PHIs and instruction definitions/uses. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *b = &v.blocks[i];
+    if (i == xi->entry && b->nphis != 0)
+      do { xi_vfail(&v, "PHI in entry block"); goto done; } while (0);
+    for (j = 0; j < b->nphis; j++) {
+      const XIPhi *p = &v.phis[b->first_phi + j];
+      uint32_t pj;
+      if (p->def >= ndefs) do { xi_vfail(&v, "PHI def out of range"); goto done; } while (0);
+      if (owner[p->def] != -1) do { xi_vfail(&v, "duplicate SSA def"); goto done; } while (0);
+      owner[p->def] = (int32_t)i;
+      dkind[p->def] = 1;
+      dop[p->def] = 255; /* PHI marker */
+      da[p->def] = p->arg_first;
+      db[p->def] = p->nargs;
+      if (p->slot >= xi->framesize)
+	do { xi_vfail(&v, "PHI slot out of range"); goto done; } while (0);
+      if (p->nargs != b->npreds)
+	do { xi_vfail(&v, "PHI arity mismatch"); goto done; } while (0);
+      if (b->nphis > xi->framesize)
+	do { xi_vfail(&v, "too many PHIs in block"); goto done; } while (0);
+      for (pj = 0; pj < j; pj++) {
+	if (v.phis[b->first_phi + pj].slot == p->slot)
+	  do { xi_vfail(&v, "duplicate PHI slot"); goto done; } while (0);
+      }
+      if ((uint64_t)p->arg_first + p->nargs > xi->nphiargs)
+	do { xi_vfail(&v, "PHI args out of range"); goto done; } while (0);
+    }
+    for (j = 0; j < b->ninsns; j++) {
+      const XIInsn *in = &v.insns[b->first_insn + j];
+      uint32_t op = in->op;
+      int isterm = (op == XI_OP_BR || op == XI_OP_BRTRUE ||
+		    op == XI_OP_BRFALSE || op == XI_OP_RET0 ||
+		    op == XI_OP_RET1);
+      if (op >= XI_OP__MAX) do { xi_vfail(&v, "unknown XI opcode"); goto done; } while (0);
+      if (in->srcpc >= xi->proto_sizebc)
+	do { xi_vfail(&v, "source map pc out of range"); goto done; } while (0);
+      if (j+1 == b->ninsns) {
+	if (!isterm) do { xi_vfail(&v, "block does not end in terminator"); goto done; } while (0);
+      } else {
+	if (isterm) do { xi_vfail(&v, "terminator before block end"); goto done; } while (0);
+      }
+      if (op == XI_OP_BR) {
+	if (b->nsucc != 1) do { xi_vfail(&v, "BR successor count"); goto done; } while (0);
+	if (in->def != XI_NODEF) do { xi_vfail(&v, "BR has def"); goto done; } while (0);
+      } else if (op == XI_OP_BRTRUE || op == XI_OP_BRFALSE) {
+	if (b->nsucc != 2) do { xi_vfail(&v, "conditional successor count"); goto done; } while (0);
+	if (in->def != XI_NODEF) do { xi_vfail(&v, "branch has def"); goto done; } while (0);
+	if (in->a >= ndefs) do { xi_vfail(&v, "branch operand out of range"); goto done; } while (0);
+      } else if (op == XI_OP_RET0) {
+	if (b->nsucc != 0) do { xi_vfail(&v, "RET0 successor count"); goto done; } while (0);
+	if (in->def != XI_NODEF) do { xi_vfail(&v, "RET0 has def"); goto done; } while (0);
+      } else if (op == XI_OP_RET1) {
+	if (b->nsucc != 0) do { xi_vfail(&v, "RET1 successor count"); goto done; } while (0);
+	if (in->def != XI_NODEF) do { xi_vfail(&v, "RET1 has def"); goto done; } while (0);
+	if (in->a >= ndefs) do { xi_vfail(&v, "RET1 operand out of range"); goto done; } while (0);
+      } else {
+	if (in->def == XI_NODEF || in->def >= ndefs)
+	  do { xi_vfail(&v, "non-terminator def out of range"); goto done; } while (0);
+	if (owner[in->def] != -1) do { xi_vfail(&v, "duplicate SSA def"); goto done; } while (0);
+	owner[in->def] = (int32_t)i;
+	dkind[in->def] = 2;
+	dop[in->def] = (uint8_t)op;
+	da[in->def] = in->a;
+	db[in->def] = in->b;
+	dimm[in->def] = in->imm;
+	switch (op) {
+	case XI_OP_PARAM:
+	  if (i != xi->entry) do { xi_vfail(&v, "PARAM outside entry"); goto done; } while (0);
+	  if (in->imm >= xi->numparams)
+	    do { xi_vfail(&v, "PARAM slot out of range"); goto done; } while (0);
+	  if (param_seen[in->imm]) do { xi_vfail(&v, "duplicate PARAM"); goto done; } while (0);
+	  param_seen[in->imm] = 1;
+	  break;
+	case XI_OP_CONST:
+	  if (in->imm >= xi->nconsts)
+	    do { xi_vfail(&v, "CONST index out of range"); goto done; } while (0);
+	  if (v.consts[in->imm].tag > XI_C_NUM)
+	    do { xi_vfail(&v, "bad CONST tag"); goto done; } while (0);
+	  break;
+	case XI_OP_MOV: case XI_OP_UNM: case XI_OP_NOT:
+	  if (in->a >= ndefs) do { xi_vfail(&v, "operand out of range"); goto done; } while (0);
+	  break;
+	case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+	case XI_OP_DIV: case XI_OP_MOD:
+	case XI_OP_EQ: case XI_OP_NE: case XI_OP_LT:
+	case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	  if (in->a >= ndefs || in->b >= ndefs)
+	    do { xi_vfail(&v, "binary operand out of range"); goto done; } while (0);
+	  break;
+	default:
+	  do { xi_vfail(&v, "unexpected non-terminator opcode"); goto done; } while (0);
+	}
+      }
+    }
+  }
+  for (i = 0; i < xi->numparams; i++) {
+    if (!param_seen[i]) do { xi_vfail(&v, "missing PARAM definition"); goto done; } while (0);
+  }
+  for (i = 0; i < ndefs; i++) {
+    if (owner[i] == -1) do { xi_vfail(&v, "undefined SSA def"); goto done; } while (0);
+  }
+  for (i = 0; i < xi->nphis; i++) {
+    const XIPhi *p = &v.phis[i];
+    for (j = 0; j < p->nargs; j++) {
+      uint32_t d = v.phiargs[p->arg_first + j];
+      if (d >= ndefs) do { xi_vfail(&v, "PHI arg out of range"); goto done; } while (0);
+    }
+  }
+  /* Dominators and dominance/use checks. */
+  if (!xi_v_compute_idom(&v, &idom)) goto done;
+  words = (n + 63) / 64;
+  dom = lj_mem_newvec(L, (size_t)n * words, uint64_t);
+  memset(dom, 0, (size_t)n * words * sizeof(uint64_t));
+  for (i = 0; i < n; i++) {
+    uint32_t x = i, guard = 0;
+    for (;;) {
+      dom[(size_t)i*words + x/64] |= (uint64_t)1 << (x%64);
+      if (x == idom[x]) break;
+      x = idom[x];
+      if (++guard > n) do { xi_vfail(&v, "dominator cycle"); goto done; } while (0);
+    }
+  }
+#define XI_DOM(a, b) (((dom[(size_t)(b)*words + (a)/64] >> ((a)%64)) & 1) != 0)
+  for (i = 0; i < n; i++) {
+    const XIBlock *b = &v.blocks[i];
+    for (j = 0; j < b->nphis; j++) {
+      const XIPhi *p = &v.phis[b->first_phi + j];
+      uint32_t ai;
+      for (ai = 0; ai < p->nargs; ai++) {
+	uint32_t d = v.phiargs[p->arg_first + ai];
+	uint32_t pred = v.preds[b->first_pred + ai];
+	uint32_t ob = (uint32_t)owner[d];
+	if (!XI_DOM(ob, pred))
+	  do { xi_vfail(&v, "PHI arg def does not dominate predecessor"); goto done; } while (0);
+      }
+    }
+    for (j = 0; j < b->ninsns; j++) {
+      const XIInsn *in = &v.insns[b->first_insn + j];
+      uint32_t op = in->op;
+      uint32_t uses[2]; uint32_t nu = 0, k;
+      if (op == XI_OP_MOV || op == XI_OP_UNM || op == XI_OP_NOT ||
+	  op == XI_OP_BRTRUE || op == XI_OP_BRFALSE ||
+	  op == XI_OP_RET1) {
+	uses[nu++] = in->a;
+      } else if ((op >= XI_OP_ADD && op <= XI_OP_GE)) {
+	uses[nu++] = in->a; uses[nu++] = in->b;
+      }
+      for (k = 0; k < nu; k++) {
+	uint32_t d = uses[k];
+	uint32_t ob = (uint32_t)owner[d];
+	if (!XI_DOM(ob, i))
+	  do { xi_vfail(&v, "operand def does not dominate use"); goto done; } while (0);
+      }
+    }
+  }
+#undef XI_DOM
+  /* Abstract type inference over SSA defs (worklist). */
+  depcount = 0;
+  for (i = 0; i < ndefs; i++) {
+    if (dkind[i] == 2 && dop[i] == XI_OP_MOV) depcount++;
+    if (dkind[i] == 1) depcount += db[i];
+  }
+  dephead = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  depuser = lj_mem_newvec(L, depcount ? (uint32_t)depcount : 1, uint32_t);
+  depnext = lj_mem_newvec(L, depcount ? (uint32_t)depcount : 1, uint32_t);
+  for (i = 0; i < (ndefs ? ndefs : 1); i++) dephead[i] = XI_NODEF;
+  depcur = 0;
+  for (i = 0; i < ndefs; i++) {
+    if (dkind[i] == 2 && dop[i] == XI_OP_MOV) {
+      uint32_t src = da[i];
+      depuser[depcur] = i;
+      depnext[depcur] = dephead[src];
+      dephead[src] = (uint32_t)depcur++;
+    } else if (dkind[i] == 1) {
+      for (j = 0; j < db[i]; j++) {
+	uint32_t src = v.phiargs[da[i] + j];
+	depuser[depcur] = i;
+	depnext[depcur] = dephead[src];
+	dephead[src] = (uint32_t)depcur++;
+      }
+    }
+  }
+  workq = lj_mem_newvec(L, ndefs*4+8, uint32_t);
+  inwork = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  memset(inwork, 0, ndefs ? ndefs : 1);
+  {
+    uint32_t qh = 0, qt = 0;
+    for (i = 0; i < ndefs; i++) {
+      workq[qt++] = i; inwork[i] = 1;
+    }
+    while (qh < qt) {
+      uint32_t d = workq[qh++];
+      uint8_t nt = 0;
+      uint8_t old = dtype[d];
+      inwork[d] = 0;
+      if (dkind[d] == 1) {
+	uint32_t ai;
+	for (ai = 0; ai < db[d]; ai++)
+	  nt |= dtype[v.phiargs[da[d] + ai]];
+      } else {
+	switch (dop[d]) {
+	case XI_OP_PARAM: nt = XI_BITS_NUM; break;
+	case XI_OP_CONST: {
+	  uint8_t tag = v.consts[dimm[d]].tag;
+	  nt = (tag == XI_C_NUM) ? XI_BITS_NUM :
+	       (tag == XI_C_NIL ? XI_BITS_NIL : XI_BITS_BOOL);
+	  break;
+	}
+	case XI_OP_MOV: nt = dtype[da[d]]; break;
+	case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+	case XI_OP_DIV: case XI_OP_MOD: case XI_OP_UNM:
+	  nt = XI_BITS_NUM; break;
+	case XI_OP_EQ: case XI_OP_NE: case XI_OP_LT:
+	case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	case XI_OP_NOT:
+	  nt = XI_BITS_BOOL; break;
+	default: nt = 0; break;
+	}
+      }
+      nt |= old;
+      if (nt != old) {
+	uint8_t bit = (uint8_t)(nt & ~old);
+	uint32_t e;
+	dtype[d] = nt;
+	(void)bit;
+	for (e = dephead[d]; e != XI_NODEF; e = depnext[e]) {
+	  uint32_t u = depuser[e];
+	  if (!inwork[u]) {
+	    if (qt >= ndefs*4+8) { xi_vfail(&v, "type worklist overflow"); goto done; }
+	    inwork[u] = 1;
+	    workq[qt++] = u;
+	  }
+	}
+      }
+    }
+  }
+  /* Check types of every instruction and def. */
+  {
+    uint32_t b;
+    for (i = 0; i < ndefs; i++) {
+      if (dtype[i] == 0 || (dtype[i] & ~XI_BITS_SCALAR) != 0)
+	do { xi_vfail(&v, "untyped or invalid SSA value"); goto done; } while (0);
+    }
+    for (b = 0; b < n; b++) {
+      const XIBlock *bl = &v.blocks[b];
+      for (j = 0; j < bl->ninsns; j++) {
+	const XIInsn *in = &v.insns[bl->first_insn + j];
+	uint32_t op = in->op;
+	uint32_t ta = XI_NODEF, tb = XI_NODEF;
+	if (op == XI_OP_PARAM) {
+	  if (dtype[in->def] != XI_BITS_NUM)
+	    do { xi_vfail(&v, "bad PARAM type"); goto done; } while (0);
+	} else if (op == XI_OP_CONST) {
+	  uint8_t tag = v.consts[in->imm].tag;
+	  uint8_t want = (tag == XI_C_NUM) ? XI_BITS_NUM :
+			 (tag == XI_C_NIL) ? XI_BITS_NIL : XI_BITS_BOOL;
+	  if (dtype[in->def] != want)
+	    do { xi_vfail(&v, "bad CONST type"); goto done; } while (0);
+	} else if (op == XI_OP_MOV) {
+	  if (dtype[in->def] != dtype[in->a])
+	    do { xi_vfail(&v, "bad MOV type"); goto done; } while (0);
+	} else if (op == XI_OP_ADD || op == XI_OP_SUB || op == XI_OP_MUL ||
+		   op == XI_OP_DIV || op == XI_OP_MOD) {
+	  ta = dtype[in->a]; tb = dtype[in->b];
+	  if (ta != XI_BITS_NUM || tb != XI_BITS_NUM ||
+	      dtype[in->def] != XI_BITS_NUM)
+	    do { xi_vfail(&v, "bad arithmetic operand type"); goto done; } while (0);
+	} else if (op == XI_OP_UNM) {
+	  if (dtype[in->a] != XI_BITS_NUM || dtype[in->def] != XI_BITS_NUM)
+	    do { xi_vfail(&v, "bad UNM operand type"); goto done; } while (0);
+	} else if (op == XI_OP_LT || op == XI_OP_LE ||
+			   op == XI_OP_GT || op == XI_OP_GE) {
+	  if (dtype[in->a] != XI_BITS_NUM || dtype[in->b] != XI_BITS_NUM ||
+	      dtype[in->def] != XI_BITS_BOOL)
+	    do { xi_vfail(&v, "bad ordered comparison type"); goto done; } while (0);
+	} else if (op == XI_OP_EQ || op == XI_OP_NE) {
+	  if ((dtype[in->a] & ~XI_BITS_SCALAR) ||
+	      (dtype[in->b] & ~XI_BITS_SCALAR) ||
+	      dtype[in->def] != XI_BITS_BOOL)
+	    do { xi_vfail(&v, "bad equality comparison type"); goto done; } while (0);
+	} else if (op == XI_OP_NOT) {
+	  if ((dtype[in->a] & ~XI_BITS_SCALAR) ||
+	      dtype[in->def] != XI_BITS_BOOL)
+	    do { xi_vfail(&v, "bad NOT operand type"); goto done; } while (0);
+	} else if (op == XI_OP_BRTRUE || op == XI_OP_BRFALSE) {
+	  if (dtype[in->a] & ~XI_BITS_SCALAR)
+	    do { xi_vfail(&v, "bad branch operand type"); goto done; } while (0);
+	} else if (op == XI_OP_RET1) {
+	  if (dtype[in->a] & ~XI_BITS_SCALAR)
+	    do { xi_vfail(&v, "bad return operand type"); goto done; } while (0);
+	}
+      }
+    }
+  }
+  ok = 1;
+done:
+  if (owner) lj_mem_freevec(G(L), owner, ndefs ? ndefs : 1, int32_t);
+  if (dkind) lj_mem_freevec(G(L), dkind, ndefs ? ndefs : 1, uint8_t);
+  if (dop) lj_mem_freevec(G(L), dop, ndefs ? ndefs : 1, uint8_t);
+  if (da) lj_mem_freevec(G(L), da, ndefs ? ndefs : 1, uint32_t);
+  if (db) lj_mem_freevec(G(L), db, ndefs ? ndefs : 1, uint32_t);
+  if (dimm) lj_mem_freevec(G(L), dimm, ndefs ? ndefs : 1, uint32_t);
+  if (dtype) lj_mem_freevec(G(L), dtype, ndefs ? ndefs : 1, uint8_t);
+  if (param_seen) lj_mem_freevec(G(L), param_seen, xi->numparams ? xi->numparams : 1, uint8_t);
+  if (idom) lj_mem_freevec(G(L), idom, n, uint32_t);
+  if (dom) lj_mem_freevec(G(L), dom, (size_t)n * words, uint64_t);
+  if (dephead) lj_mem_freevec(G(L), dephead, ndefs ? ndefs : 1, uint32_t);
+  if (depuser) lj_mem_freevec(G(L), depuser, depcount ? (uint32_t)depcount : 1, uint32_t);
+  if (depnext) lj_mem_freevec(G(L), depnext, depcount ? (uint32_t)depcount : 1, uint32_t);
+  if (workq) lj_mem_freevec(G(L), workq, ndefs*4+8, uint32_t);
+  if (inwork) lj_mem_freevec(G(L), inwork, ndefs ? ndefs : 1, uint8_t);
+  return ok;
+}

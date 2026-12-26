@@ -35,6 +35,7 @@
 #include "lj_vmevent.h"
 #include "lj_lib.h"
 #include "lj_introspect.h"
+#include "lj_xi.h"
 
 #include "luajit.h"
 
@@ -871,6 +872,7 @@ LUALIB_API int luaopen_jit(lua_State *L)
 #if LJ_HASJIT
   LJ_LIB_REG(L, "jit.opt", jit_opt);
 #endif
+  lj_xi_reg(L);
   L->top -= 2;
   return 1;
 }
