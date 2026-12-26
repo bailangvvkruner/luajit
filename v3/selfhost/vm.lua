@@ -3,10 +3,15 @@
 --
 -- Design highlights:
 --  * Values live in a per-call array indexed by static SSA value id. Constants
---    occupy ids 1..proto.nconst and are copied in at frame entry.
+--    occupy ids 1..proto.nconst and resolve directly from the shared immutable
+--    proto.consts table through a per-proto __index metatable (never copied
+--    into each frame); non-constant values occupy their own slots > nconst.
 --  * PHIs at block entry are executed as parallel copies: all incoming values
 --    are read into a reusable temporary array before any phi destination is
---    written (required for swap cycles across loop backedges).
+--    written (required for swap cycles across loop backedges). Per-block
+--    predecessor->arg source/destination index plans are cached lazily on the
+--    VM (derived from IR, never serialized) so block entries avoid scanning
+--    phi.args.
 --  * Guest closures are host function objects tagged in a weak-keyed (or
 --    out-of-band if the host itself is this VM) table, so type()/identity work.
 --  * Guest tables are ordinary host tables. Guest metatables are kept in an
@@ -51,12 +56,56 @@ local function rt_error(self, msg)
   error(msg, 0)
 end
 
-local function init_vals(proto)
-  local vals = {}
-  local cs = proto.consts
+local function build_plans(proto)
+  local plans = {}
+  local blocks = proto.blocks
+  for bi = 1, #blocks do
+    local b = blocks[bi]
+    if type(b) == "table" and type(b.phis) == "table" then
+      local phis = b.phis
+      local n = #phis
+      if n > 0 then
+        local dsts = {}
+        local by = {}
+        for i = 1, n do
+          local phi = phis[i]
+          dsts[i] = phi.dst
+          local args = phi.args
+          for j = 1, #args do
+            local a = args[j]
+            local pred = a.pred
+            local srcs = by[pred]
+            if srcs == nil then
+              srcs = {}
+              by[pred] = srcs
+            end
+            srcs[i] = a.val
+          end
+        end
+        plans[bi] = { n = n, dsts = dsts, by = by }
+      end
+    end
+  end
+  return plans
+end
+
+local function get_proto_info(self, proto)
+  local info = self.proto_info[proto]
+  if info ~= nil then return info end
   local nc = proto.nconst or 0
-  for i = 1, nc do
-    vals[i] = cs[i]
+  local const_meta = nil
+  if nc > 0 then
+    const_meta = { __index = proto.consts }
+  end
+  info = { plans = build_plans(proto), const_meta = const_meta }
+  self.proto_info[proto] = info
+  return info
+end
+
+local function new_frame_vals(info)
+  local vals = {}
+  if info.const_meta ~= nil then
+    setmetatable(vals, info.const_meta)
   end
   return vals
 end
@@ -382,64 +431,79 @@ end
 -- ---------------------------------------------------------------------------
 -- Frame / call machinery
 -- ---------------------------------------------------------------------------
-local function make_frame_args(clos, args)
+local function make_frame_args(self, clos, args)
   local p = clos.proto
-  local vals = init_vals(p)
+  local info = get_proto_info(self, p)
+  local vals = new_frame_vals(info)
   local np = p.nparams or 0
   local an = args.n or 0
   local params = p.params
   for i = 1, np do
-    if i <= an then vals[params[i]] = args[i] else vals[params[i]] = nil end
+    local v = nil
+    if i <= an then v = args[i] end
+    if v ~= nil then vals[params[i]] = v end
   end
   local va = nil
   if p.is_vararg then
     va = { n = 0 }
     local k = 0
     for i = np + 1, an do
+      local v = args[i]
       k = k + 1
-      va[k] = args[i]
+      if v ~= nil then va[k] = v end
     end
     va.n = k
   end
   return {
     closure = clos, proto = p, vals = vals, varargs = va,
+    plans = info.plans,
     block = 1, prevblock = 0, pc = 1, tmp = {}, line = 0,
     ret_frame = nil, ret_mode = 0, ret_dst = nil,
   }
 end
 
-local function make_frame_call(clos, caller_vals, fixed, multi_id)
+local function make_frame_call(self, clos, caller_vals, fixed, multi_id)
   local p = clos.proto
-  local vals = init_vals(p)
+  local info = get_proto_info(self, p)
+  local vals = new_frame_vals(info)
   local nf = #fixed
   local mt = nil
   if multi_id ~= nil then mt = caller_vals[multi_id] end
   local nm = 0
   if mt ~= nil then nm = mt.n or 0 end
   local nact = nf + nm
-  local function arg_at(i)
-    if i <= nf then return caller_vals[fixed[i]] end
-    local j = i - nf
-    if mt ~= nil and j <= nm then return mt[j] end
-    return nil
-  end
   local np = p.nparams or 0
   local params = p.params
   for i = 1, np do
-    if i <= nact then vals[params[i]] = arg_at(i) else vals[params[i]] = nil end
+    local v = nil
+    if i <= nf then
+      v = caller_vals[fixed[i]]
+    elseif mt ~= nil then
+      local j = i - nf
+      if j <= nm then v = mt[j] end
+    end
+    if v ~= nil then vals[params[i]] = v end
   end
   local va = nil
   if p.is_vararg then
     va = { n = 0 }
     local k = 0
     for i = np + 1, nact do
+      local v = nil
+      if i <= nf then
+        v = caller_vals[fixed[i]]
+      elseif mt ~= nil then
+        local j = i - nf
+        if j <= nm then v = mt[j] end
+      end
       k = k + 1
-      va[k] = arg_at(i)
+      if v ~= nil then va[k] = v end
     end
     va.n = k
   end
   return {
     closure = clos, proto = p, vals = vals, varargs = va,
+    plans = info.plans,
     block = 1, prevblock = 0, pc = 1, tmp = {}, line = 0,
     ret_frame = nil, ret_mode = 0, ret_dst = nil,
   }
@@ -449,36 +513,38 @@ local function enter_block(frame, bid, prev, stats)
   frame.block = bid
   frame.prevblock = prev
   frame.pc = 1
-  local b = frame.proto.blocks[bid]
-  local phis = b.phis
-  local n = #phis
+  local plans = frame.plans
+  local plan = plans and plans[bid]
+  if plan == nil then
+    if stats ~= nil then stats.blocks = stats.blocks + 1 end
+    return
+  end
+  local n = plan.n
   if stats ~= nil then
     stats.blocks = stats.blocks + 1
-    if n > 0 then
-      stats.phi_blocks = stats.phi_blocks + 1
-      stats.phi_exec = stats.phi_exec + n
-    end
+    stats.phi_blocks = stats.phi_blocks + 1
+    stats.phi_exec = stats.phi_exec + n
   end
-  if n > 0 then
-    local tmp = frame.tmp
-    local vals = frame.vals
+  local tmp = frame.tmp
+  local vals = frame.vals
+  local srcs = plan.by[prev]
+  if srcs ~= nil then
+    for i = 1, n do tmp[i] = vals[srcs[i]] end
+  else
+    -- Fallback for unverified/malformed protos: linear pred scan.
+    local phis = frame.proto.blocks[bid].phis
     for i = 1, n do
-      local phi = phis[i]
-      local args = phi.args
+      local args = phis[i].args
       local v = nil
       for j = 1, #args do
         local a = args[j]
-        if a.pred == prev then
-          v = vals[a.val]
-          break
-        end
+        if a.pred == prev then v = vals[a.val]; break end
       end
       tmp[i] = v
     end
-    for i = 1, n do
-      vals[phis[i].dst] = tmp[i]
-    end
   end
+  local dsts = plan.dsts
+  for i = 1, n do vals[dsts[i]] = tmp[i] end
 end
 
 local function resolve_callable(self, f, args)
@@ -543,7 +609,7 @@ local stats = self.stats
 if stats ~= nil then stats.frames = stats.frames + 1 end
 local frames = {}
 local nframes = 1
-local frame = make_frame_args(clos, args)
+local frame = make_frame_args(self, clos, args)
 frames[1] = frame
 enter_block(frame, 1, 0, stats)
 
@@ -778,7 +844,7 @@ while true do
           if nframes >= (self.max_frames or 10000) then
             rt_error(self, "stack overflow")
           end
-          local child = make_frame_call(clos2, vals, fixed, mid)
+          local child = make_frame_call(self, clos2, vals, fixed, mid)
           child.ret_frame = frame
           child.ret_mode = mode
           child.ret_dst = dst
@@ -804,7 +870,7 @@ while true do
           if nframes >= (self.max_frames or 10000) then
             rt_error(self, "stack overflow")
           end
-          local child = make_frame_args(clos2, na)
+          local child = make_frame_args(self, clos2, na)
           child.ret_frame = frame
           child.ret_mode = mode
           child.ret_dst = dst
@@ -967,6 +1033,7 @@ function M.new(lib, opcodes)
     lib = lib,
     metatables = setmetatable({}, { __mode = "k" }),
     closures = setmetatable({}, { __mode = "k" }),
+    proto_info = setmetatable({}, { __mode = "k" }),
     globals = {},
     string_meta = nil,
     string_lib = nil,

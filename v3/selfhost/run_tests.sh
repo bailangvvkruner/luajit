@@ -66,7 +66,7 @@ HOST_TESTS="$TMPDIR_RUN/host_tests"
 for f in "$BASE"/tests/*.lua; do
   [ -f "$f" ] || continue
   case "${f##*/}" in
-    14_*|15_*|17_*|18_*)
+    14_*|15_*|17_*)
       # Host-only harness tests: verifier/compiler negative, IR codec,
       # fixed-point mutation checks. Never compiled as guest tests.
       printf '%s\n' "$f" >> "$HOST_TESTS"

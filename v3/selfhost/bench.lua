@@ -5,8 +5,10 @@
 -- driver spawns them one at a time (no parallel runs).
 --
 -- Usage:
---   luajit v3/selfhost/bench.lua
+--   luajit v3/selfhost/bench.lua [--stats]
 --   luajit v3/selfhost/bench.lua --child ssa fib 22 1 --stats
+-- Driver checks that all four modes produce identical benchmark values and
+-- prints dynamic/static PHI, phi_exec, frame, call, and instruction stats.
 --
 -- Reported per-unit time is total_time / reps. Warmup calls run before the
 -- timed run so default LuaJIT can JIT-compile the host workload / VM loop;
@@ -233,16 +235,38 @@ local function run_driver()
   end
 
   local modes = { "host_jit", "host_off", "ssa_jit", "ssa_off" }
+  for i = 2, #arg do
+    if arg[i] ~= "--stats" then
+      error("unknown driver argument: " .. tostring(arg[i]))
+    end
+  end
   for si = 1, #SPECS do
     local spec = SPECS[si]
+    local bench_rows = {}
     for mi = 1, #modes do
       local mode = modes[mi]
       local row = run_one(spec, mode)
       rows[#rows + 1] = row
+      bench_rows[mi] = row
       print(string.format(
         "benchmark=%-9s n=%-6d mode=%-8s reps=%-4d value=%-8s total=%.6fs per_unit=%.9fs",
         row.bench, row.n, row.mode, row.reps, tostring(row.value), row.total, row.per))
     end
+    local ref_value = bench_rows[1].value
+    if ref_value == nil then
+      error("bench " .. spec.name .. " produced nil/non-numeric value")
+    end
+    for mi = 2, #modes do
+      if bench_rows[mi].value ~= ref_value then
+        error(string.format(
+          "bench %s value mismatch: %s=%s vs %s=%s", spec.name,
+          modes[1], tostring(ref_value), modes[mi],
+          tostring(bench_rows[mi].value)))
+      end
+    end
+    print(string.format(
+      "check     =%-9s all %d modes agree value=%s",
+      spec.name, #modes, tostring(ref_value)))
     stats[spec.name] = run_stats(spec)
     local st = stats[spec.name]
     print(string.format(
