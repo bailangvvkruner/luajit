@@ -95,29 +95,23 @@ LJLIB_CF(table_insert)		LJLIB_REC(.)
   return 0;
 }
 
-LJLIB_LUA(table_remove) /*
-  function(t, pos)
-    CHECK_tab(t)
-    local len = #t
-    if pos == nil then
-      if len ~= 0 then
-	local old = t[len]
-	t[len] = nil
-	return old
-      end
-    else
-      CHECK_int(pos)
-      if pos >= 1 and pos <= len then
-	local old = t[pos]
-	for i=pos+1,len do
-	  t[i-1] = t[i]
-	end
-	t[len] = nil
-	return old
-      end
-    end
-  end
-*/
+LJLIB_CF(table_remove)		LJLIB_REC(.)
+{
+  GCtab *t = lj_lib_checktab(L, 1);
+  TValue *pos = L->base + 1;
+  TValue out;
+  int ret;
+  if (!(pos < L->top && !tvisnil(pos))) {
+    ret = lj_tab_remove_last(L, t, &out);
+  } else {
+    ret = lj_tab_remove(L, t, lj_lib_checkint(L, 2), &out);
+  }
+  if (ret) {
+    copyTV(L, L->top-1, &out);
+    return 1;
+  }
+  return 0;
+}
 
 LJLIB_LUA(table_move) /*
   function(a1, f, e, t, a2)

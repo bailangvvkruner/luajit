@@ -64,6 +64,9 @@ LJ_FUNC void lj_tab_resize(lua_State *L, GCtab *t, uint32_t asize, uint32_t hbit
 LJ_FUNCA void lj_tab_reasize(lua_State *L, GCtab *t, uint32_t nasize);
 /* Insert a value at a given position, shifting up elements. */
 LJ_FUNC void lj_tab_insert(lua_State *L, GCtab *t, int32_t pos, cTValue *val);
+/* Remove an element at pos/last, shifting down/returning old value in out. */
+LJ_FUNC int lj_tab_remove(lua_State *L, GCtab *t, int32_t pos, TValue *out);
+LJ_FUNC int lj_tab_remove_last(lua_State *L, GCtab *t, TValue *out);
 
 /* Caveat: all getters except lj_tab_get() can return NULL! */
 
