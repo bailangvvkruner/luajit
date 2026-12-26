@@ -1,15 +1,16 @@
-# LuaJIT v3 想法落地状态与总报告（base `97bd03b`，docs-final-sync 同步）
+# LuaJIT v3 想法落地状态与总报告（final integration tree，docs-sync + TCO 合并后）
 
 本文汇总基于官方 LuaJIT 2.1 HEAD（`b82d612`）落实 Mike Pall / #1092 LuaJIT 3.0
 构想的实验分支与集成分支 `v3-integ`。所有工作均使用官方 C + DynASM + Lua
 代码库与目录/风格；未使用 Rust（此前 Rust 尝试已归档、未继续）。未伪造官方
 “LuaJIT 3.0”版本号；所有新增行为均为实验分支/开关/原型语义。
 
-当前集成分支 `v3-integ` 位于 **`97bd03b`**；本文由 `v3/docs-final-sync` 文档
-同步 pass 更新。计数口径说明：`test/v3`、`v3/tests`、selfhost 测试文件数与
-分类是从 base 树**直接静态计数**；各功能状态来自已合并增强提交与配套报告；
-运行期通过/性能数字标明为 **reported**（分支/早期集成报告测量，本次 docs pass
-未运行构建/测试/benchmark，只运行了 `doc_check.sh` 与 shell 语法检查）。
+当前集成分支 `v3-integ` 已合并全部增强分支、`v3/docs-final-sync` 文档同步与
+`v3/enhance-selfhost-tco`（合并提交见 §1）；本文件随后按最终树更新计数与 TCO
+状态。计数口径说明：`test/v3`、`v3/tests`、selfhost 测试文件数与分类从最终树
+**直接静态计数**；各功能状态来自已合并增强提交与配套报告；运行期通过/性能
+数字标明为 **reported**（分支/验证报告测量；本次最终 gate 结果见 §3 与
+`coord/STATUS.md`）。
 
 入口索引与快速构建/兼容性说明见 [`../README.md`](../README.md)；设计边界见
 [`V3_DESIGN.md`](V3_DESIGN.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
@@ -47,15 +48,16 @@
 | `v3/enhance-pattern-ctfe-accounting` | `0891dc4` (merge `0b85961`) | pattern 堆缓冲 GC 记账；CTFE 确定性内存/大小预算 + 测试 |
 | `v3/enhance-gc-matrix` | `533593e` (merge `d8afea0`) | finalizer/vmevent 捕获 OOM 后恢复 GC flags；GC matrix 测试 |
 | `v3/enhance-serializer-envelope` | `207a6cc` (merge `97bd03b`) | serializer envelope v1、C decoder 加固、确定性 fuzz 矩阵与文档 |
-| `v3-integ` | `97bd03b` | 当前集成基线：以上全部合并 |
-| `v3/docs-final-sync` | 本文档同步提交 | 仅文档更新，基于 `97bd03b`；TCO/host-reentry 分支另行进行，不在 base 计数 |
+| `v3/docs-final-sync` | `9c27068` (merge `b79704e`) | 文档同步：新增 `v3/README.md`、修正过期声明/计数，`doc_check.sh` 0 failures |
+| `v3/enhance-selfhost-tco` | `110cf84` (merge `0ff2f0a`) | selfhost `TAILCALL` 帧复用 TCO、全局 `host_depth`/`max_reentry=256` 重入预算与错误恢复、内部 chunk 路径过滤修正、`19_stack_tco.lua` |
+| `v3-integ` | `0ff2f0a` | 当前最终集成头：以上全部合并（待最终 docs/timeout 收尾提交） |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
 `v3/selfhost/README.md`、`v3/ctfe/README.md`、`v3/serializer/README.md`、
 `v3/scripts/README.md`。所有提交与远端状态由集成者维护；本次 docs pass 仅本地
 提交，不操作其他 worktree/remote。
 
-## 2. 已完成能力（base `97bd03b`）
+## 2. 已完成能力（final integration tree）
 
 ### 2.1 Syntax Extensions 与跨架构后端
 - `//` / `//=` / `__idiv`，含常量折叠、FFI/cdata 特殊值（除零、`INT64_MIN // -1`）。
@@ -165,9 +167,11 @@
 - 验证：host default == host `-joff`；stage0..3 × {default, `-joff`} 输出一致；stage2/3
   per-module + all-module fixedpoint 一致，`--selfcheck` 报 `C0==C1p==C2p fixed point ok`，
   stage3 报 `nested VM2 built`/`guest C2/VM0 ir_codec smoke ok`/`compiler=C2+nestedVM` 且无
-  `compiler0`；base 树为 **18 个测试文件（15 guest 差分 + 3 host-only：verifier 60 检查、
-  compiler 负例、codec 47 检查）**，合并分支报告全 `run_tests.sh` 通过（早期快照约
-  245s，当前耗时随宿主变化且本次 docs pass 未重跑）。
+  `compiler0`；最终树为 **19 个测试文件（16 guest 差分 + 3 host-only：verifier 64 检查、
+  compiler 负例、codec 49 检查）**，含 TCO/host-reentry `19_stack_tco.lua`；
+  `run_tests.sh` 实测 `ALL SELFHOST TESTS PASSED`（约 469s，stage3 约 105/178s，
+  default/`-joff`），宿主 default==`-joff` 16 guest 测试 391 行一致；报告见
+  `coord/enhance_selfhost_tco.md`。
 
 ### 2.6 JIT Fallback / NYI 治理
 - `jit.util.stats()` / `statsreset()` + 可选 `LUAJIT_JITSTATS=1` teardown 统计；
@@ -295,17 +299,19 @@
   双模式通过；**未在最终 `97bd03b` 上由本次 docs pass 重跑全套 92 调用**。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   jit-frontier 等分支报告全部双模式通过（reported）。
-- **Selfhost：18 个测试文件**（15 guest 差分 + 3 host-only：verifier 60 检查、
-  compiler 负例、codec 47 检查）；host default/`-joff` + stage0..3 × default/`-joff`
-  输出一致，全模块固定点/stage3 VM2/codec smoke/负例通过（reported；早期快照全量约
-  245s，当前耗时随宿主变化）。
+- **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、
+  compiler 负例、codec 49 检查），含 `19_stack_tco.lua`；host default/`-joff` +
+  stage0..3 × default/`-joff` 输出一致（391 行/16 guest），全模块固定点/stage3 VM2/
+  codec smoke/负例/TCO+reentry 通过（实测 `ALL SELFHOST TESTS PASSED`，约 469s；
+  stage0 0.79/0.94s、stage1 4.01/6.58s、stage2 31.10/50.10s、stage3 104.77/177.71s，
+  default/`-joff`；gate 默认超时提升为 300/900s）。
 - **Arena `luajit3_test/test.lua`：11 passed, 0 failed**（早期集成报告；本 docs pass
   未运行）。
 - **`luajit2_test/test.lua`：508 passed**（早期集成报告，修复 `lib/string/dump.lua`
   `jit.off` dump 兼容回归；本 docs pass 未运行）。
 - **`lua5.1_test/all.lua`**：在 `gc.lua` 既有 finalizer/GC 断言处失败，与 `v3-base`/
   官方参考二进制同点（既有 baseline 问题，非本文档树回归；reported）。
-- `doc_check.sh`：本次 docs pass 在 `97bd03b` + docs 同步后 **0 failures**。
+- `doc_check.sh`：docs 同步后 **0 failures**；最终树收尾后再次运行确认 0 failures。
 
 ### 六标准基准（历史报告：首轮集成 3 轮串行交替中位数，ms；输出精确匹配）
 | 基准 | base JIT | new JIT | 比值 | base `-joff` | new `-joff` | 比值 |
@@ -331,9 +337,11 @@
   固定点只证明 C0/C1/C2 对同一源生成相同确定性 IR dump + verifier 通过，codec smoke 的
   verify 仍绑定宿主 `ir0`。未覆盖完整 GC/弱表/coroutine/io/os/debug/ffi/load，builtins 为
   子集；pattern 为有界纯 Lua 回溯、`string.format` 依赖 native primitive（`%s` 不调 guest
-  `__tostring`）；v3 语法仅切片（`//`/位运算/复合赋值/命名 vararg/短 lambda 等）；无 guest
-  TCO/完整 host re-entry 栈预算，错误仅语句级行号/部分定位（无变量名/完整 traceback），
-  `error(msg, level>=2)` 仍降级；NaN sign bit 无法在纯 Lua 5.1 区分。
+  `__tostring`）；v3 语法仅切片（`//`/位运算/复合赋值/命名 vararg/短 lambda 等）；已实现
+  guest `TAILCALL` 尾调用帧复用与全局 `host_depth`/`max_reentry=256` 重入预算
+  （pcall/元方法/sort/gsub 回调错误可捕获并恢复、过滤内部 vm.lua/lib.lua
+  路径），但仍缺完整调用栈 traceback/变量名/`error(msg, level>=2)` 完整语义；
+  嵌套 VM2 性能受纯 Lua VM0 floor 限制；NaN sign bit 无法在纯 Lua 5.1 区分。
 - **Syntax**：`BC_VARGT` 与 cdata/128 位复合赋值仍走解释器/回退（`..=` 已录制，不再
   使用 `PROTO_NOJIT`），命名 vararg 每次调用分配新表；扩展 dump 旧加载器不兼容（由
   flag 拒绝）；旧 dump legacy 0x80 bit 被接受并剥离；非 x64 已实现并静态生成 VM 代码，

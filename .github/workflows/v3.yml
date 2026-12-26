@@ -172,4 +172,7 @@ jobs:
       - name: ASan/UBSan build and key tests
         env:
           ASAN_DETECT_LEAKS: "0"
+          # Native gate already runs the full slow selfhost suite; ASan job
+          # focuses on C/Lua sanitizer coverage. Set to 0 to include it.
+          V3_ASAN_SKIP_SELFHOST: "1"
         run: bash v3/scripts/asan.sh

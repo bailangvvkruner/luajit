@@ -87,8 +87,8 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 | `V3_CHECK_INTERNAL_BENCH` | `1` | run repo `test/v3/pattern_bench.lua` and `global_plus_microbench.lua`; `0` skips them with `SKIP` lines |
 | `V3_CHECK_DOCS` | `1` | run `v3/scripts/doc_check.sh` |
 | `V3_STRICT_EXTERNAL` | `0` | missing external suites/benches become failures |
-| `V3_SELFHOST_TIMEOUT` | `120` | per-process timeout passed to selfhost runner |
-| `V3_SELFHOST_WRAP_TIMEOUT` | `240` | outer wall timeout around selfhost runner |
+| `V3_SELFHOST_TIMEOUT` | `300` | per-process timeout passed to selfhost runner (stage3 now ~105–178s) |
+| `V3_SELFHOST_WRAP_TIMEOUT` | `900` | outer wall timeout around selfhost runner (full suite ~469s) |
 
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
@@ -192,11 +192,12 @@ Notes:
   `test_compound3.lua`, `test_idiv_bitmm.lua`, `test_namedvararg.lua`,
   `test_syntax_edges.lua`), `ctfe_core.lua`, `run_gc_tests.lua`, and
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
-  `v3/selfhost/run_tests.sh` (including host-only tests). At base `97bd03b`
-  this resolves to 47 files x 2 modes; `ctfe_memory.lua`,
+  `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
+  workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
+  the slow ~469s suite). This resolves to 47 files x 2 modes; `ctfe_memory.lua`,
   `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and `dump_compat.lua`
   are covered by the normal gate but are not in the current ASan selector
-  (`asan.sh` is unchanged by this docs pass).
+  (`asan.sh` was last expanded by the tooling pass).
 - Any nonzero test rc or `AddressSanitizer`/`LeakSanitizer` diagnostic fails
   the script. Runtime `ASAN_OPTIONS` defaults to `detect_leaks=0`;
   `ASAN_DETECT_LEAKS=1` enables LeakSanitizer (default `0` because existing
@@ -296,7 +297,8 @@ checker is not weakened to hide stale claims.
 - `cross-arch`: matrix `x64 arm64 arm x86 ppc mips mips64` with matching
   cross/QEMU packages and `crossbuild.sh`.
 - `build-matrix`: runs `v3/scripts/matrix.sh` (default/no-FFI/GC64).
-- `sanitizer`: runs `v3/scripts/asan.sh` (ASan/UBSan, default leak off).
+- `sanitizer`: runs `v3/scripts/asan.sh` (ASan/UBSan, default leak off; workflow
+  sets `V3_ASAN_SKIP_SELFHOST=1`, override to `0` to include selfhost).
 
 Permissions are `contents: read`; checkout uses `persist-credentials: false`;
 no secrets/caches are used. CI relies on apt/network access for toolchains,
@@ -305,10 +307,10 @@ so offline use requires a prebuilt image containing the same packages.
 ## 9. Known limitations
 
 - External arena is not vendored; clean CI runners `SKIP` external suites and
-  benches unless configured. At base `97bd03b` the arena `luajit3_test` suite
-  count is 11 tests and `luajit2_test` report is 508 passed when enabled; the
-  selfhost runner has 18 files at base (15 guest + 3 host-only; a separate
-  TCO branch will add its own test and docs).
+  benches unless configured. The arena `luajit3_test` suite count is 11 tests
+  and `luajit2_test` report is 508 passed when enabled; the selfhost runner now
+  has 19 files (16 guest + 3 host-only, including `19_stack_tco.lua`) and
+  ~469s full runtime; gate timeouts are 300/900s.
 - Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
   can only validate static preprocessing/DynASM/buildvm generation without the
   corresponding toolchains. PPC64 is unsupported by this source (PPC32 only).

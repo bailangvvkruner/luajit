@@ -9,8 +9,8 @@
 #   V3_ASAN_CC=gcc           C compiler for host+target static build
 #   V3_JOBS=2                make jobs
 #   V3_ASAN_TIME=120         per-test timeout (seconds)
-#   V3_ASAN_SELFHOST_TIME=120  per-process timeout inside selfhost runner
-#   V3_ASAN_SELFHOST_WRAP_TIME=420  wall timeout around selfhost runner
+#   V3_ASAN_SELFHOST_TIME=600  per-process timeout inside selfhost runner
+#   V3_ASAN_SELFHOST_WRAP_TIME=1800  wall timeout around selfhost runner
 #   V3_ASAN_SKIP_SELFHOST=1  optional skip of the slow selfhost suite
 #   V3_ASAN_STRICT_UB=1      fail if any recoverable UBSan runtime error appears
 #   ASAN_DETECT_LEAKS=1      enable runtime LeakSanitizer (default 0: leak off)
@@ -31,8 +31,8 @@ DETECT_LEAKS="${ASAN_DETECT_LEAKS:-0}"
 SAN_CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
 SAN_LDFLAGS="-fsanitize=address,undefined"
 TEST_TIMEOUT="${V3_ASAN_TIME:-120}"
-SELFHOST_TIMEOUT="${V3_ASAN_SELFHOST_TIME:-120}"
-SELFHOST_WRAP_TIMEOUT="${V3_ASAN_SELFHOST_WRAP_TIME:-420}"
+SELFHOST_TIMEOUT="${V3_ASAN_SELFHOST_TIME:-600}"
+SELFHOST_WRAP_TIMEOUT="${V3_ASAN_SELFHOST_WRAP_TIME:-1800}"
 STRICT_UB="${V3_ASAN_STRICT_UB:-0}"
 SKIP_SELFHOST="${V3_ASAN_SKIP_SELFHOST:-0}"
 

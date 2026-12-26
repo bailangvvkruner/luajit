@@ -32,11 +32,11 @@ Prerequisites: `bash`, GNU `make`, a C compiler (`gcc` or `clang`), and
 coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 (see below).
 
-Current base for this README is `v3-integ` at `97bd03b`. At that base:
-`test/v3/` has 46 scripts (44 correctness/wrapper scripts + 2 internal
-benchmarks), `v3/tests/jit_*.lua` has 9 JIT tests, and `v3/selfhost/tests/`
-has 18 files (15 guest + 3 host-only; the separate TCO branch will add its
-test). Default gate runs all 46 scripts in both modes (92 invocations) plus
+Current tree for this README is the final `v3-integ` head after docs sync and
+TCO merge: `test/v3/` has 46 scripts (44 correctness/wrapper scripts + 2
+internal benchmarks), `v3/tests/jit_*.lua` has 9 JIT tests, and
+`v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
+`19_stack_tco.lua`; full suite ~469s). Default gate runs all 46 scripts in both modes (92 invocations) plus
 9 JIT tests in both modes; quick mode skips the two benchmarks (44 x 2) and
 selfhost by default. Arena `luajit3_test` is 11 tests and `luajit2_test` is
 reported as 508 passed when enabled.
@@ -150,8 +150,8 @@ fail.
 | `V3_CHECK_INTERNAL_BENCH` | `1` | run repo `pattern_bench.lua` + `global_plus_microbench.lua`; `0` skips them with reported `SKIP` lines |
 | `V3_CHECK_DOCS` | `1` | run `v3/scripts/doc_check.sh` (set `0` for focused local runs) |
 | `V3_STRICT_EXTERNAL` | `0` | missing external suites/benches become failures |
-| `V3_SELFHOST_TIMEOUT` | `120` | per-process timeout passed to selfhost runner |
-| `V3_SELFHOST_WRAP_TIMEOUT` | `240` | outer wall timeout around selfhost runner |
+| `V3_SELFHOST_TIMEOUT` | `300` | per-process timeout passed to selfhost runner |
+| `V3_SELFHOST_WRAP_TIMEOUT` | `900` | outer wall timeout around selfhost runner |
 
 Bench expected outputs: spectral-norm `0.361967397`, n-body
 `-0.169075164 -0.169092782`, mandelbrot `571628`, fannkuch-redux
@@ -169,8 +169,8 @@ checking only because several print mode-specific summaries.
 Wrappers/children launched by `global_plus_*`, `fix_global_plus.lua`, and
 `instr_assertdump.lua` propagate `V3_JIT_MODE`/`-joff`, use
 `V3_LUAJIT_BIN`/`arg[-1]` rather than matching the executable name, and assert
-the child's `jit.status()` matches. Selfhost has 18 test files at base (15
-guest + 3 host-only).
+the child's `jit.status()` matches. Selfhost has 19 test files (16 guest +
+3 host-only; full suite ~469s, gate defaults 300/900s).
 
 ### `ci.sh`
 
@@ -269,8 +269,8 @@ skip=3 fail=0` (arena smoke SKIP); this docs pass did not re-run it.
 | `V3_ASAN_KEEP_BUILD` | `0` (temp), `1` (explicit dir) | keep copied source/build/logs |
 | `V3_ASAN_CC` | auto: `gcc`, else `clang` | compile/link driver |
 | `V3_ASAN_TIME` | `120` | per-test timeout seconds |
-| `V3_ASAN_SELFHOST_TIME` | `120` | per-process timeout inside selfhost runner |
-| `V3_ASAN_SELFHOST_WRAP_TIME` | `420` | wall timeout around selfhost runner |
+| `V3_ASAN_SELFHOST_TIME` | `600` | per-process timeout inside selfhost runner |
+| `V3_ASAN_SELFHOST_WRAP_TIME` | `1800` | wall timeout around selfhost runner |
 | `V3_ASAN_SKIP_SELFHOST` | `0` | `1` skips selfhost under ASan |
 | `V3_ASAN_STRICT_UB` | `0` | `1` fails on any recoverable UBSan diagnostic |
 | `V3_ASAN_BUILD_TIME` | `600` | build timeout seconds |
@@ -345,13 +345,13 @@ no secrets/caches are used. CI relies on apt/network access for toolchains.
   JIT mcode is not instrumented by ASan. `jit_stats_multistate.lua` compiles a
   C harness against the copied build's `src/libluajit.a`, honoring
   `V3_TEST_CC`/`V3_TEST_CFLAGS` (set by `asan.sh`) and `TMPDIR`.
-- `gate.sh` runs `test/v3` and `v3/tests` whenever present; at base `97bd03b`
+- `gate.sh` runs `test/v3` and `v3/tests` whenever present; at final head
   full gate keeps all 46 `test/v3` scripts including the 2 internal benchmarks
-  and `run_gc_tests` wrapper, plus 9 `v3/tests/jit_*.lua` and 18 selfhost test
-  files (15 guest + 3 host-only). Quick mode
+  and `run_gc_tests` wrapper, plus 9 `v3/tests/jit_*.lua` and 19 selfhost test
+  files (16 guest + 3 host-only; full suite ~469s, gate defaults 300/900s). Quick mode
   (`ci.sh --quick`/`V3_QUICK=1` or `V3_CHECK_INTERNAL_BENCH=0`) skips the two
   internal benchmarks with clear SKIP lines (44 scripts x 2 modes).
-- `doc_check.sh` passes at base after `v3/docs-final-sync`; keep it enabled in
+- `doc_check.sh` passes on the final tree after `v3/docs-final-sync`; keep it enabled in
   the gate. Use `V3_CHECK_DOCS=0` only for focused local code runs.
 - `Makefile.dep` is manually maintained; `make depend` is not run by these
   scripts. Isolated build copies materialize `.relver` and reject `ROLLING`,

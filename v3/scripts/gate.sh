@@ -18,8 +18,8 @@
 #                          set 0 (or V3_QUICK=1) to skip them cleanly
 #   V3_CHECK_DOCS=1        run v3/scripts/doc_check.sh documentation check
 #   V3_STRICT_EXTERNAL=0   if 1, missing external suites/benches fail
-#   V3_SELFHOST_TIMEOUT=120  per-process timeout for selfhost runner
-#   V3_SELFHOST_WRAP_TIMEOUT=240  wall timeout around selfhost runner
+#   V3_SELFHOST_TIMEOUT=300  per-process timeout for selfhost runner
+#   V3_SELFHOST_WRAP_TIMEOUT=900  wall timeout around selfhost runner
 #
 # Missing external suites/benches are reported as SKIP by default (and fail
 # with V3_STRICT_EXTERNAL=1).  All tests are strictly serial and every
@@ -275,7 +275,7 @@ if [ "${V3_CHECK_SELFHOST:-1}" = 1 ]; then
     echo "FAIL selfhost runner missing: $ROOT/v3/selfhost/run_tests.sh"
     fail=1
   else
-    out="$(LUAJIT="$BIN" TIMEOUT="${V3_SELFHOST_TIMEOUT:-120}" LUA_PATH= LUA_INIT= timeout "${V3_SELFHOST_WRAP_TIMEOUT:-240}" sh "$ROOT/v3/selfhost/run_tests.sh" 2>&1)"; rc=$?
+    out="$(LUAJIT="$BIN" TIMEOUT="${V3_SELFHOST_TIMEOUT:-300}" LUA_PATH= LUA_INIT= timeout "${V3_SELFHOST_WRAP_TIMEOUT:-900}" sh "$ROOT/v3/selfhost/run_tests.sh" 2>&1)"; rc=$?
     printf '%s\n' "$out" | tail -4
     if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -q "ALL SELFHOST TESTS PASSED"; then
       echo "FAIL selfhost tests"; fail=1

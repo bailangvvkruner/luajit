@@ -7,12 +7,13 @@ directions using the official C + DynASM + Lua code base and style. It does
 this is a runnable vertical slice of syntax, GC, pattern, JIT, FFI, debug,
 self-hosted SSA, CTFE, serializer, and tooling work with explicit limits.
 
-Current integration base for this README: `v3-integ` at `97bd03b` (2026-12-26
-integration wave). The documentation sync branch is `v3/docs-final-sync`
-(local docs commits on top of `97bd03b`; no remote operations were performed
-in this pass). A separate selfhost TCO/host-reentry enhancement is in progress
-on its own branch and is not part of the base counts here; selfhost numbers
-below are the base `97bd03b` figures (15 guest + 3 host-only tests).
+Current integration tree for this README: `v3-integ` after the enhancement,
+docs-sync, and selfhost TCO/host-reentry merges (final branch report +
+verification runs are recorded in `coord/STATUS.md` and per-branch notes in
+`coord/`). Selfhost now has **19 test files: 16 guest differential tests + 3
+host-only tests** (host default == `-joff`: 391 lines); full selfhost
+`run_tests.sh` takes about 469s on the development host, so the gate defaults
+are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 
 ## 1. Branch / commit architecture
 
@@ -30,13 +31,15 @@ below are the base `97bd03b` figures (15 guest + 3 host-only tests).
 | `00e32a3` | Merge selfhost pruned PHI / VM plans / shared constants (`v3/enhance-selfhost-phi`, `0f6f848`) |
 | `0b85961` | Merge pattern/CTFE memory accounting (`v3/enhance-pattern-ctfe-accounting`, `0891dc4`) |
 | `d8afea0` | Merge GC caught-OOM flag restoration + matrix test (`v3/enhance-gc-matrix`, `533593e`) |
-| `97bd03b` | Current `v3-integ`: merge serializer envelope v1, C decoder hardening, fuzz (`v3/enhance-serializer-envelope`, `207a6cc`) |
-| `v3/docs-final-sync` | Documentation-only sync branch on `97bd03b` (this pass) |
+| `97bd03b` | Merge serializer envelope v1, C decoder hardening, fuzz (`v3/enhance-serializer-envelope`, `207a6cc`) |
+| `b79704e` | Merge final documentation sync (`v3/docs-final-sync`, `9c27068`): `v3/README.md`, stale-claim fixes, `doc_check.sh` 0 failures |
+| `0ff2f0a` | Merge selfhost TCO + global host-reentry budget + internal chunk filter (`v3/enhance-selfhost-tco`, `110cf84`) |
+| `v3-integ` | Final integration head after docs sync and TCO merge (gate defaults/timeouts updated) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
 reported validation provenance, and detailed remaining gaps.
 
-## 2. Feature matrix (base `97bd03b`)
+## 2. Feature matrix (final integration tree)
 
 | Area | Status at base | Entry point / docs | Key limits / notes |
 |---|---|---|---|
@@ -47,7 +50,7 @@ reported validation provenance, and detailed remaining gaps.
 | JIT telemetry / fallback frontier | Enhanced: per-state `jit.util.stats/statsreset`, `LUAJIT_JITSTATS`, `math.fmod`, `string.format("%s")`, `table.insert`, FNEW/UCLO, `//`, `..=`, `table.remove`, non-decimal `tonumber`; fallback budget test | `docs/JIT_FALLBACK.md`, `v3/tests/jit_*.lua` (9 tests) | Still trace JIT; governed fallbacks remain for local-upvalue FNEW/UCLO, `math.frexp`, pattern string functions, `table.sort`, coroutine wrap/yield, `print`, `BC_VARGT`, cdata/128-bit compounds, and trace limits. |
 | FFI completion | 64-bit bitfields (GCC x86-64 layout, packed overhang, JIT loads/stores) + 128-bit conversions/compare/add/sub/mul/neg/bitwise/shifts/`/`/`%`/`//` | `docs/FFI_V3.md`, `test/v3/ffi_*.lua`, `test/v3/test_ffi128_ops.lua` | `^` power, `bit.*` on 128-bit, 128-bit bitfields, by-value 128-bit C ABI/callbacks, and specialized 128-bit JIT IR are unsupported (clean errors/fallback); #27/#28/#29/#57 not done. |
 | Instrumentation / debugging | Limited subset: `debug.vmstate/vmstats`, `jit.util.vmstats`, extended `funcinfo`, assert dump, source-line breakpoints | `docs/VM_INTROSPECTION.md`, `test/v3/instr_*.lua` | Breakpoints are interpreter line checks with `PROTO_NOJIT` (not mcode patching); assert dump default off; new introspection schema is experimental. |
-| Self-hosted SSA VM prototype | Pure Lua compiler, SSA IR/verifier, deterministic line/metadata dump, versioned binary IR codec v1, interpreter/builtins subset, stage0-3 bootstrap, all-module C0/C1/C2 fixed point, stage3 guest C2/nested VM2, pruned/forwarded PHIs, cached VM PHI plans, shared frame constants, v3 syntax slice | `selfhost/README.md`, `docs/selfhost-ssa-report.md` | Runs on host LuaJIT (`loadfile`/io/os/arg, VM0, lib primitives); no standalone ELF/C seed/IR loader; incomplete builtins/GC/coroutines/io/os/debug/ffi/load; no guest TCO at base; partial error metadata; v3 syntax only a slice; codec verify smoke binds host `ir0`. |
+| Self-hosted SSA VM prototype | Pure Lua compiler, SSA IR/verifier, deterministic line/metadata dump, versioned binary IR codec v1, interpreter/builtins subset, stage0-3 bootstrap, all-module C0/C1/C2 fixed point, stage3 guest C2/nested VM2, pruned/forwarded PHIs, cached VM PHI plans, shared frame constants, v3 syntax slice, proper tail calls (`TAILCALL` frame reuse), global host-reentry budget (`max_reentry=256`) | `selfhost/README.md`, `docs/selfhost-ssa-report.md` | Runs on host LuaJIT (`loadfile`/io/os/arg, VM0, lib primitives); no standalone ELF/C seed/IR loader; incomplete builtins/GC/coroutines/io/os/debug/ffi/load; partial error metadata/traceback; v3 syntax only a slice; codec verify smoke binds host `ir0`; nested stage3 is slow (~105/178s default/`-joff`). |
 | CTFE prototype | Pure Lua sandbox evaluator with step/time/depth/memory/string/output limits, deterministic Lua-literal/JSON output, deterministic serialization budgets | `ctfe/README.md`, `docs/CTFE_PROTOTYPE.md`, `test/v3/ctfe_*.lua` | Cooperative in-process sandbox, not OS isolation; not wired into the C compiler/IR/JIT; independent encoder kept alongside serializer; no macro syntax or dependency graph. |
 | Serializer prototype | Deterministic pure-Lua JSON, versioned/checksummed envelope v1 (`LJ3S`), C `lj_serialize.c` decoder bounds/count hardening, deterministic fuzz/mutation matrix | `serializer/README.md`, `docs/SERIALIZER_ENVELOPE.md`, `test/v3/serializer_*.lua` | Envelope is Lua-only (not integrated into C compiler/IR/selfhost/cache); C binary wire format unchanged/unversioned; single-frame/streaming/schema gaps; ADLER-32 not cryptographic. |
 | Dump loader / compatibility | Hardened `lj_bcread.c` bounds/ULEB/counts/opcode operands; `dump_compat.lua` matrix; legacy `0x80` accepted/stripped; `BCDUMP_F_EXT` gating | `src/lj_bcread.c`, `test/v3/dump_compat.lua`, `docs/JIT_FALLBACK.md` | Extension dumps require v3-aware loader; old v3 loaders reject/NOJIT them; standard source/dump behavior preserved; malformed dumps rejected. |
@@ -109,9 +112,11 @@ branch reports, not re-run by the docs pass):
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
   mode-specific summaries).
-- `v3/selfhost/tests/`: **18 files** = 15 guest differential tests + 3
-  host-only harness tests (`14_verifier_bad_ir.lua`, `15_compiler_negative.lua`,
-  `17_ir_codec.lua`); stage0..3 run in default/`-joff`.
+- `v3/selfhost/tests/`: **19 files** = 16 guest differential tests
+  (`01..13`, `16_v3_syntax.lua`, `18_phi_semantics.lua`, `19_stack_tco.lua`) + 3
+  host-only harness tests (`14_verifier_bad_ir.lua` 64 checks,
+  `15_compiler_negative.lua`, `17_ir_codec.lua` 49 checks); stage0..3 run in
+  default/`-joff`.
 - External arena: `luajit3_test` **11 passed**; `luajit2_test` reported
   **508 passed**; `lua5.1_test` has a pre-existing baseline `gc.lua` failure
   in this environment.
@@ -187,8 +192,10 @@ This tree is a runnable prototype collection, not the finished #1092 LuaJIT
   Fixed-point and IR codec v1 prove deterministic IR equality/verification on
   the same source, not standalone bootstrapping. Selfhost still lacks full
   builtins/GC/weak tables/coroutines/io/os/debug/ffi/bit/jit/load, has partial
-  error/debug metadata, only a v3-syntax slice, and at this base no guest TCO
-  or complete host re-entry stack budget (separate branch in progress).
+  error/debug metadata/traceback, and only a v3-syntax slice. Proper tail calls
+  and a global host-reentry budget (`max_reentry=256`, error recovery without
+  internal path leaks) are implemented and covered by `19_stack_tco.lua`;
+  standalone bootstrap/VM2 performance still limits the prototype.
 - **Cross-architecture runtime**: non-x64 code is implemented/static-generated;
   only x64 (default/GC64/no-FFI) and a reported x86-32 multilib run are runtime
   validated. ARM/ARM64/PPC/MIPS/MIPS64 full cross/QEMU runtime semantics,
