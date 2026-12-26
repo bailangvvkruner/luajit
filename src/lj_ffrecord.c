@@ -415,9 +415,35 @@ static void LJ_FASTCALL recff_tonumber(jit_State *J, RecordFFData *rd)
   TRef tr = J->base[0];
   TRef base = J->base[1];
   if (tr && !tref_isnil(base)) {
+    int32_t baseval;
     base = lj_opt_narrow_toint(J, base);
-    if (!tref_isk(base) || IR(tref_ref(base))->i != 10) {
-      recff_nyiu(J, rd);
+    baseval = argv2int(J, &rd->argv[1]);
+    if (baseval == 10) {
+      if (!tref_isk(base) || IR(tref_ref(base))->i != 10) {
+	recff_nyiu(J, rd);
+	return;
+      }
+    } else {
+      if (baseval < 2 || baseval > 36) {
+	recff_nyiu(J, rd);  /* Interpreter throws base out of range. */
+	return;
+      }
+      if (tref_isstr(tr)) {
+	TValue out;
+	int ok = lj_strscan_base(strV(&rd->argv[0]), baseval, &out);
+	TRef tmp, trr;
+	if (!tref_isk(base)) {
+	  emitir(IRTGI(IR_GE), base, lj_ir_kint(J, 2));
+	  emitir(IRTGI(IR_LE), base, lj_ir_kint(J, 36));
+	  emitir(IRTGI(IR_NE), base, lj_ir_kint(J, 10));
+	}
+	tmp = recff_tmpref(J, TREF_NIL, IRTMPREF_OUT1);
+	trr = lj_ir_call(J, IRCALL_lj_strscan_base, tr, base, tmp);
+	emitir(IRTG(IR_EQ, IRT_INT), trr, lj_ir_kint(J, ok));
+	J->base[0] = lj_record_vload(J, tmp, 0, itype2irt(&out));
+	return;
+      }
+      recff_nyiu(J, rd);  /* Non-string first arg: interpreter converts/errs. */
       return;
     }
   }
