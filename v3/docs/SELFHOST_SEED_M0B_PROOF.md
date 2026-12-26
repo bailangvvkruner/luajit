@@ -1,10 +1,10 @@
 # Selfhost Standalone Seed M0b — Independent Verification Plan and Proof (H-T1–H-T8)
 
-**Status: PREPARED — NOT RUN (awaiting M0b implementation candidate).**
+**Status: PASS — RUN ON FROZEN CANDIDATE `4da1ff7` (independent verification).**
 This document contains the independent verifier protocol, falsifiable
 hypotheses H-T1–H-T8, independent guest/oracle/audit design, and the execution
-record to be filled only after building and running a frozen candidate snapshot
-in the allowed remote workspace. Proof results are never inferred from
+record filled only from building and running a frozen committed candidate
+snapshot in the allowed remote workspace. Proof results are never inferred from
 implementation docs, implementation tests, or local builds.
 
 Core essential claim under test (M0b, extends M0a): a **single generic
@@ -208,16 +208,21 @@ Verifier-owned harness under `v3/seed/verify_m0b/`:
   isolated `env -i PATH=/nonexistent` run from empty temp dir, optional strace
   child/open/network audit.
 * `oracle_ref.lua` — independent stock-LuaJIT oracle; loads verifier guest and
-  calls it with numeric input(s), printing deterministic result(s) without
+  calls it with numeric input(s), printing all results with stock `print`
+  formatting (tabs between scalar results; zero-result empty line), without
   implementation expected constants.
 * `guests/*.lua` — independently authored M0b custom guests not present in
-  implementation tests, covering arith/control/PHIs, calls/recursion,
-  multi-return/nil, strings/tables/GC, deep recursion and stress.
-* `audit_genericity.sh` — genericity/source/data audit: checks engine dispatch
-  is generic over serialized data, generator emits data not per-guest C body,
-  no hardcoded outputs/lookup tables/guest-name dispatch, same engine code run
-  across custom guest data, distinct data/behavior; checks docs boundary.
-* `verify_m0b.sh` — master remote runner (clean host build, direct generator
+  implementation tests, covering arith/control/PHIs, calls/argument counts/
+  recursion, nested multi-return/zero-return, top-level 0/2/3/4 multi-return
+  with nil/boolean/string/number, tables/strings/GC, frames/GC and deep
+  recursion.
+* `audit_linkage_m0b.sh` — per-binary standalone linkage/isolated/strace audit
+  also run for every custom binary.
+* `verify_m0b.sh` — master remote runner including genericity/source/data
+  audit (engine dispatch generic over serialized data, generator emits data not
+  per-guest C body, no hardcoded outputs/lookup tables/guest-name dispatch,
+  normalized same engine code across custom guest data, distinct data/behavior,
+  docs boundary), clean host build, direct generator
   determinism/custom generation, documented engine build, repro/C-only/failure
   hygiene, linkage audit/isolated/strace, differential vectors default+custom
   vs stock `-joff` and JIT check, call/multi-return/recursion/deep-limit tests,
@@ -269,6 +274,254 @@ are committed and status reported PREPARED / NOT RUN for main to resume.
 
 ---
 
-## 4. Execution record (to be appended after candidate run)
+## 4. Execution record (independent remote run on frozen candidate)
 
-_Not yet run. Status: PREPARED / NOT RUN._
+### 4.1 Frozen candidate and verifier overlay
+
+- Implementation worktree `/workspace/luajit3/wt_seed_m0b`: frozen committed
+  HEAD `4da1ff7fc6e98f6deb259d9ac93fd63b0f7e406a` (`v3/docs: document M0b generic
+  seed VM architecture, subset and validation`; parent `2793a38`), commit epoch
+  `1798317468`; tree clean at freeze time. Base `e6e9477`.
+- Source code (`v3/kernel`, non-verify `v3/seed`, scripts) is identical to the
+  implementation validation snapshot `2793a38`; `4da1ff7` adds only
+  `v3/docs/SELFHOST_SEED_M0B.md`.
+- Frozen snapshot created with
+  `git -C /workspace/luajit3/wt_seed_m0b archive HEAD | tar -x -C /tmp/seed_m0b_candidate`
+  (no writes to `wt_seed_m0b`). Verifier-owned files were overlaid from
+  `wt_seed_m0b_verify` only. Inside the container numeric `.relver` was
+  materialized as `1798317468` (verified `^[0-9]+$`); the exported archive
+  placeholder was not used.
+- Verifier branch `v3/core-seed-m0b-verify`; final verifier code commit
+  `bbec7b9bd53a48dd55b09e279cf25a69bc8a4e88` (base `e6e9477`).
+- All remote commands used `flock /workspace/luajit3/run.lock timeout N ...`
+  with only workspace `luajit3_verify_seed_m0b`; no CNB, no credentials printed.
+
+### 4.2 Remote build, provenance, reproducibility and hygiene (H-T3)
+
+- Host prerequisite built from the frozen snapshot in the container with
+  `make clean && make -j8`: rc=0, 0 warning/error lines; version
+  `LuaJIT 2.1.1798317468`; binary SHA-256
+  `2895f4bd607b2288f5f652b53c200ab3bbe42afd0ddcbc317011e0010678ff30`.
+- Direct generator: deterministic repeated runs, deterministic `--meta`, path
+  independent, no repo/input path embedded. Default data: 13046 bytes,
+  SHA-256
+  `6c301830daca998dfd68dda21c22548cf88a8b55a42ccdeec24de4c877aec2f5`;
+  metadata counts
+  `protos=6 blocks=29 instrs=85 phis=7 phiargs=15 terms=29 consts=21 params=9
+  callargs=14 retvals=12 srcs=3 strdata=30 childids=5 max_phis=2` matched
+  independent generator output and implementation doc. Built generated data
+  is immutable `VmProgram`/`VmInstr`/opcode tables with no C functions, labels/
+  gotos, printf/output, host headers or direct kernel calls.
+- Documented `seed_build.sh` clean build rc=0, 0 warning/error lines; ELF
+  SHA-256
+  `b45403e345393c9b921d39c9908733af37058c0f43b5d73d320e167a6275182f`,
+  65536 bytes; `.text` size `0x6f1f`, raw `.text` SHA-256
+  `4edacc666ea9a3450fb4cecff31f0e3fe91e70991deddc4de4d5cdb50f856fb1`,
+  normalized disassembly SHA-256
+  `da2420927c40215f3a23acbfbe2aa3b7252df2455c84e7236f1df82db02dcc6d`.
+- Clean rebuild with `SOURCE_DATE_EPOCH=1700000000`: byte-identical data and
+  ELF. Temp-path copy build: byte-identical data and ELF. `SEED_REGEN=0`
+  C-only build with `LUAJIT=/nonexistent/luajit`: rc=0, byte-identical ELF.
+  Direct `v3/seed/Makefile` route: identical data/ELF. Failure hygiene passed
+  (failed builds remove stale binary/data/meta).
+- Generator negative corpus: 14 malformed/unsupported categories
+  (`bad_syntax`, `unsupported_global`, `unsupported_for`, `unsupported_vararg`,
+  `unsupported_tailcall`, `unsupported_pow`, `unsupported_idiv`,
+  `unsupported_bitwise`, `unsupported_tablelist`, `top_side_effect`,
+  `two_entry_protos`, `wrong_arity`, `nonfunction`, `empty`) plus missing
+  source, zero/extra args and missing output dir: all rejected nonzero with
+  `ssa2c:` diagnostics, no traceback, stale `.c`/meta removed, no `.tmp` left;
+  `--help` works.
+
+### 4.3 Standalone linkage/isolation (H-T2)
+
+- `file`/`readelf`: ELF 64-bit LSB pie executable x86-64, ET_DYN, PT_INTERP
+  `/lib64/ld-linux-x86-64.so.2`, BuildID
+  `e33c2d91744f1c123bf8440ef86ec31ead8de3a9`.
+- `ldd`: `linux-vdso.so.1`, `libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6`,
+  `/lib64/ld-linux-x86-64.so.2`; `readelf -d` NEEDED only `libc.so.6`; no
+  RPATH/RUNPATH. No `lua_*`/`luaL_*`/`luaJIT_*`/`lj_*`/libluajit symbols or
+  strings; no `dlopen`/`dlsym`/`system`/`popen`/`exec*`/`fork`/`posix_spawn`
+  dynamic imports; no embedded repo/build path strings.
+- Isolated copy in empty `/tmp` under `env -i PATH=/nonexistent`: rc=0,
+  stdout `3224\n` (5 bytes, SHA-256
+  `09ebd0ce5dc2dfb2728e93d69ef19cacabfcc47c697ca5c9a15a6dcd882385f7`),
+  stderr empty. `strace -f` (`execve,execveat,openat,connect`): 2 execve lines
+  (`env` -> `./seed`) and 32 openat lines, no child/interpreter exec, no
+  network connect, no repo/LuaJIT file opens. All 9 custom binaries passed the
+  same linkage/isolated/strace audit.
+
+### 4.4 Genericity and independent custom guests (H-T1)
+
+Independently authored verifier guests (under `v3/seed/verify_m0b/guests/`,
+not implementation tests) were compiled through `ssa2c.lua` + `seed_build.sh`
+and audited. All 10 programs (default + 9 custom) produced distinct serialized
+data; all 9 custom full binaries are distinct while all share the same
+normalized engine+CLI disassembly SHA `da2420...` and `.text` size `0x6f1f`
+(raw linked `.text` bytes shift only in RIP-relative displacement operands
+because generated rodata sizes shift compiler-merged string-literal addresses;
+normalizing RIP displacements and objdump comments gives identical code).
+Generic engine/kernel source aggregate SHA before/after all custom builds:
+`bce3f0ba16f5a9c6f6fae3bef43c53f2d762ea6ef3dbb9dc7aa3f2215dac92da`
+(unchanged). Each custom generated `.c` was data-only with expected opcode
+kinds; each built meta matched direct generator output. A literal mutation of
+`calls_args.lua` (`acc = acc + 2` -> `acc = acc + 4`) changed generated data
+and oracle-matched output while normalized engine code/size stayed identical.
+
+| guest | generated data SHA-256 (bytes) | binary SHA-256 | binary `.text` size / normalized code SHA |
+|---|---|---|---|
+| `arith_phi` | `3cb28533fecb9c0f8fc4afb7985a8e30dd130a1beec85bb271521a8ae2149f49` (6513) | `b32a72e611739af4d64df48f14e6b535855d219968d5b31e6f6c597b5719d3e5` | `006f1f` / `da2420927c40215f3a23acbfbe2aa3b7252df2455c84e7236f1df82db02dcc6d` |
+| `calls_recursion` | `8b85947a4c169ed612a3daf10d334a3bb8734bdd1bc4408bd9d31a5763e6010a` (7413) | `2d0449421240abb444e1ccc53ebaee2bea03f44a9691faf175fb23d8923adae7` | same |
+| `calls_args` | `0c7a0bc371dec75d23f039e7402f8aa71214a7d265c6c3c6266fba259e6a72d6` (9699) | `eecd4282a084f4fa1e7d7da0a2d3bd2bb370dcc9e837d68f284aa7c37a529300` | same |
+| `multiret` | `24b4b888ea1898d80b53cbc60c76f63406a9f50c0dd8b5a1125cde515ad11aab` (12590) | `a073012e8ade337cb2c3b42eef53f0634561a58b751fc25efac9984516cfa432` | same |
+| `tables_gc` | `c2c19029721154d523a87554ed8a6d2283d76e79e7f0af2e9d82176b539e9f96` (12246) | `810a94c5e50baf80176f9910d6bbf652e7d2ca7ff5ae0abbd65f5c1b8f2dd224` | same |
+| `recursion` | `df86a3d404282ab4c7e4d10c92c3de93d440828d50dbe2b99698c3a11c485f47` (6635) | `7218c3561864c1b3805e3b381dda09ef291f7e743307858797b28d1174f41d87` | same |
+| `frames_gc` | `f5872b08bb7e3c0a5208fa526f512da9917cd153576c1fa26e3afb8c92fbd87f` (10230) | `08ead7135475eec51b64cf8c4d3986f03d2a5c8b9de49b2eb776af0f2eec0237` | same |
+| `deep_recursion` | `557be125ce885aa0d184e2c4c91d810cd52d2e918eb9367193ec38f3bfaa9420` (3528) | `5ade37597e7699be441094e27cdc8b9a6ce46aa07a7169f5cb3f60e825aa9bc5` | same |
+| `toplevel_multi` | `315e00a32188a9294e86453ed4ba22ecda5ffb447645f537420f592abb07ec9d` (3032) | `3cfccd95e8157edcf5598a6025946a547d46948fc5eed5c6cab9cb9f7a12b2f1` | same |
+
+Full per-guest raw/normalized `.text` evidence is also recorded in
+`seed_m0b_logs/custom_gen_hashes.txt`, `custom_bin_hashes.txt`,
+`custom_code_evidence.txt` (remote workspace).
+
+### 4.5 Differential semantics and CLI/runtime contract (H-T4, H-T5, H-T7)
+
+- Default guest: all 35 vectors matched stock `src/luajit -joff` byte-for-byte
+  (including negative/fractional/zero/unseen values); large `n=10000` ->
+  `710740668`, `n=100000` -> `71007406668` matched; stock JIT == `-joff` ==
+  engine at `n=2,17,123,999`.
+- Custom guest isolated `env -i PATH=/nonexistent` vectors vs stock `-joff` all
+  matched: `arith_phi` 15, `calls_recursion` 15, `calls_args` 15, `multiret`
+  15, `tables_gc` 14, `recursion` 15, `frames_gc` 13, `deep_recursion` 9,
+  `toplevel_multi` 10 (121 total). Representative stock JIT == `-joff` ==
+  engine for every custom guest. `--dump-ir` deterministic, path-free, shows
+  expected IR ops for every custom guest.
+- Call/multi-return/frames: `toplevel_multi` CLI prints 0/2/3/4 scalar returns
+  including `nil`/`false`/string/number as tab-separated Lua-`print`-identical
+  output; `two.lua` returns 2 values rc=0 matching stock; table result rejected
+  cleanly rc=3 no stdout. `multiret`/`frames_gc`/`toplevel_multi` VM stats show
+  zero-return and multi-return execution (`max_return_values` 3/4).
+- Negative CLI: 18 invalid forms rejected nonzero with stderr/no stdout
+  (noargs, nonnumeric, nan/inf/neginf/overflow/hex, extra arg, unknown option,
+  missing/zero/negative/too-big/alpha repeat, `--stress`/`--gc-stats` without
+  n, `--dump-ir` with n/stress); `--help`/`-h` rc=0; valid decimal forms
+  `+5 .5 1e2 -0 2.` match stock; option ordering before/after n matches stock;
+  repeats deterministic. Runtime kernel/engine source audit: no host LuaJIT
+  headers/symbols, no spawn/dlopen APIs; generic `switch(op)` dispatch markers
+  present, no per-guest CFG markers; kernel has `KFrame` roots/mark-sweep and
+  cell/closure/tuple tracing markers.
+
+### 4.6 GC stress/live-zero, root/frame stats and recursion limit (H-T5, H-T6)
+
+- Normal `--gc-stats 17`: stdout `3224` matches stock; `live_objects=0`,
+  `live_bytes=0`, `root_frames=0`, `temp_roots=0`, `gc_stress=0`,
+  `alloc/free/freed=175/175/175`, `gc_collections=1`;
+  `vm_frames_pushed=170 vm_calls=169 vm_returns=170 vm_instrs=1495
+  vm_blocks=506 vm_phi_exec=123 vm_return_values=271 vm_zero_returns=34
+  vm_multi_returns=118 vm_max_return_values=3 vm_max_depth=7`.
+- Stress `n=0,1,2,17,50,100`: all matched stock with `gc_stress=1`,
+  live/bytes/roots=0, alloc=free=freed; e.g. n=17 `alloc=2800 gc=2816
+  vm_frames_pushed=2720 vm_calls=2704 vm_returns=2720 vm_instrs=23920
+  vm_blocks=8096 vm_phi_exec=1968 vm_return_values=4336 vm_zero_returns=544
+  vm_multi_returns=1888 vm_max_return_values=3 vm_max_depth=7`; n=100
+  `alloc=15216 gc=15232 live=0 roots=0`.
+- Repeats: `n=33 x4` and `n=1000 x2` matched stock, live/bytes/roots=0,
+  `gc_stress=0`, alloc=free=freed (1304/1304/1304 and 18702/18702/18702).
+- Custom GC stress/repeat (all matched stock, forced collect live=0 bytes=0
+  roots=0/0): `frames_gc` 17x4,50x2; `tables_gc` 17x4,50x2; `multiret` 17x4;
+  `calls_recursion` 17x4; `calls_args` 17x4; `recursion` 17x4;
+  `toplevel_multi` -2x2,2x4. Stats examples: `frames_gc` n=17 depth=8
+  multi=260 maxret=3; `multiret` zero=68 multi=544 maxret=3;
+  `toplevel_multi` n=-2 zero=2, n=2 multi=4 maxret=4.
+- Deep recursion boundary (documented `LJ3_VM_MAX_FRAMES = 256`):
+  `n=254` rc=0 matches stock, `live=0 roots=0`, `vm_max_depth=256`,
+  `vm_frames_pushed=256`; `n=255`, `1000`, `20000` rc=2, stdout empty, stderr
+  exactly `lj3_seed: runtime error: guest call depth exceeded (limit 256)`,
+  no crash/assert/sanitizer; `recursion` custom n=255 same rc=2 exact error.
+  Stock `deep_recursion` n=1000 succeeds (`501500`), documenting the intended
+  fixed-frame-limit divergence rather than a wrong computation.
+- ASan+UBSan/LSan build (flags `-fsanitize=address,undefined
+  -fno-omit-frame-pointer`, no libluajit/liblua): default vectors `0,1,17,50,100`
+  matched stock clean; stress `17,50` and repeat `33x3` clean live=0 roots=0;
+  ASan custom `frames_gc`, `multiret`, `tables_gc`, `calls_args`,
+  `deep_recursion` stress `17x4` matched stock clean live=0 roots=0; ASan
+  `deep_recursion` error path n=255 rc=2 with exact engine error line and no
+  sanitizer/leak/UB diagnostic. Sanitizer audit explicitly distinguishes the
+  CLI's own documented `lj3_seed: runtime error: ...` line from UBSan
+  `runtime error:` diagnostics.
+
+### 4.7 Scope/docs/docs-consistency audit (H-T8)
+
+- `v3/docs/SELFHOST_SEED_M0B.md` is 325 lines and honestly describes: generic
+  serialized-data VM boundary, build-time-only host LuaJIT generator
+  prerequisite, schema/engine semantics, supported subset and rejected
+  constructs, kernel closure/cell/tuple GC/root additions, CLI and multi-return
+  scalar printing, 256-frame limit/exact error, and explicit non-goals (not
+  official LuaJIT bytecode/VM, not full selfhost pure-Lua runtime, no TCO/
+  numeric for/varargs/globals/table-list expansion/metatables/iteration/etc.).
+- Independent measurements match doc validation record: default generated data
+  SHA/size (`6c3018...`, 13046 bytes), metadata counts, standalone binary SHA
+  `b45403...`/65536 bytes, default stats values, 256-frame limit/error. Doc
+  mentions build-time host prerequisite, limits/non-goals, calls/multi-return/
+  recursion. No overclaim of official bytecode VM/bootstrap/JIT/full Lua was
+  found. Minor wording note only: CLI synopsis lists `<n>` with `--dump-ir`
+  while implementation/docs bullet require `--dump-ir` alone; observed
+  behavior is documented and tested, not a scope overclaim.
+- Snapshot hygiene: no prebuilt generated C/binary/tmp artifacts in archive;
+  clean archive build works; sanitizer/C-only/temp builds do not pollute
+  default hash; stock host build/oracle unaffected.
+
+### 4.8 Final verdicts and defects
+
+Remote final run log (workspace `luajit3_verify_seed_m0b`, file
+`seed_m0b_verify_run.log`, 438 lines) recorded
+`REMOTE_VERIFY_RC=0`, **`checks=366 failures=0`**, and
+`SEED M0b INDEPENDENT VERIFICATION PASSED` (executed 2026-12-26T20:44:32Z).
+
+| Hypothesis | Verdict | Evidence |
+|---|---|---|
+| H-T1 generic data-driven engine / genericity | **PASS** | data-only generator, switch dispatch audit; 10 distinct guest data sets, 9 distinct binaries, identical normalized engine code+`0x6f1f` `.text`, unchanged engine sources, mutation/oracle change (4.4) |
+| H-T2 standalone ELF no host LuaJIT | **PASS** | PIE, libc-only NEEDED, no forbidden symbols/strings/imports, isolated env run, strace no child/network/repo, all custom binaries audited (4.3) |
+| H-T3 repro/C-only/failure hygiene | **PASS** | clean host build, deterministic data/meta, epoch/temp byte-identical rebuild, C-only without host, Makefile route, stale cleanup, generator negatives (4.2) |
+| H-T4 differential semantics + JIT/CLI | **PASS** | 35 default + large n + 121 custom isolated vectors match stock `-joff`; JIT reps match; CLI/multi-return/table rejection/negative options (4.5) |
+| H-T5 call frames/multi-return/recursion | **PASS** | call args/zero/multi/top-level 4-return stats; stress/repeat preserving semantics; boundary n=254/256 frames, n>=255 exact clean limit error matching docs (4.5–4.6) |
+| H-T6 kernel GC/roots/memory safety | **PASS** | kernel root/GC markers; live=0/bytes=0/roots=0 under normal/stress/repeat/custom/error paths; ASan+UBSan+LSan clean incl deep error path (4.6) |
+| H-T7 negative/integrity/no external processes | **PASS** | 14 generator rejects + arg/missing/outdir cleanup; 18 CLI rejects; runtime non-scalar exit 3; source/strace no spawn/dlopen/network/repo; data is build-time trusted compiled-in input with no external data-loading surface (4.2, 4.3, 4.5) |
+| H-T8 honest scope/docs/artifact hygiene | **PASS** | 325-line doc claims match measurements; explicit non-goals/limits/build-time host role; no prebuilt artifact; stock host/oracle unaffected; only minor `<n>` synopsis wording note (4.7) |
+
+**Implementation defects found: none.** Earlier exploratory verification before
+the final run exposed only verifier-side assumptions/false positives, all
+corrected in verifier commit `bbec7b9`: path-qualified loader `ldd` entry
+normalization; raw linked `.text` hash vs normalized RIP-displacement-aware
+disassembly (linked code symmetric; rodata address shifts only); non-stress
+repeat stats should expect `gc_stress=0`; UBSan grep must not match the CLI's
+own `lj3_seed: runtime error:`; M0b entry multi-return is a supported
+contract (tab-separated print), not an error. Candidate commit `4da1ff7` also
+supplied the implementation doc that was still absent at exploratory snapshot
+`2793a38`.
+
+### 4.9 Remaining risks / gaps (explicit)
+
+- Verification environment was x86-64 Linux with the remote builder C compiler
+  only; other architectures/compilers/static toolchains/cross-builds untested.
+- M0b is a generic serialized-data VM for the documented seed subset, not an
+  official LuaJIT bytecode VM or full selfhost pure-Lua runtime; unsupported
+  IR/guest features remain rejected by design, and recursion is deliberately
+  capped at 256 guest frames (stock LuaJIT reaches deeper at n=1000).
+- Serialized guest data is compiled-in trusted build-time input; malformed
+  in-memory data fuzzing is not part of the CLI exposure (generator malformed
+  inputs and CLI/runtime errors were fully exercised).
+- Kernel OOM/type violations remain process-fatal via documented `k_panic`
+  rather than resumable Lua errors; GC is stop-the-world mark-sweep with no
+  incremental/weak/finalizer support; no write barrier is needed under the
+  documented no-allocation-between-store-and-root invariant.
+- Minor docs synopsis wording: CLI usage line includes `<n>` alongside
+  `--dump-ir` even though `--dump-ir` is required to be alone; implementation
+  diagnostics/tests and docs prose agree on alone-mode behavior.
+- Authoritative remote logs/evidence: `/workspace/seed_m0b_verify_run.log` and
+  `/workspace/seed_m0b_logs/` in workspace `luajit3_verify_seed_m0b` (including
+  `host_build.log`, `audit_main.log`, `custom_code_evidence.txt`,
+  `custom_bin_hashes.txt`, `custom_gen_hashes.txt`, `stress_stats.txt`,
+  `asan/build.log`). Local fetched copies were used only to transcribe this
+  record; all builds/runs happened remotely.
+
