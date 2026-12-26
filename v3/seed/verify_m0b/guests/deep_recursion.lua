@@ -1,5 +1,6 @@
 -- Independent M0b guest: unbounded non-tail recursion depth for call-frame
--- limit tests. Only integer n expected (negative returns 0).
+-- limit tests. Top-level uses a non-tail result expression so there is no
+-- TAILCALL at the entry frame. Only integer n expected (negative returns 0).
 return function(n)
   local function down(k, acc)
     if k <= 0 then
@@ -11,5 +12,6 @@ return function(n)
   if n < 0 then
     return 0
   end
-  return down(n, 0)
+  local res = down(n, 0)
+  return res + 0
 end
