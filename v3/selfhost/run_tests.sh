@@ -26,7 +26,7 @@ else
     done
   fi
 fi
-TIMEOUT="${TIMEOUT:-120}"
+TIMEOUT="${TIMEOUT:-180}"
 
 if [ ! -x "$LUAJIT" ]; then
   echo "missing luajit binary: $LUAJIT (build with make -j2 first)" >&2
@@ -66,7 +66,9 @@ HOST_TESTS="$TMPDIR_RUN/host_tests"
 for f in "$BASE"/tests/*.lua; do
   [ -f "$f" ] || continue
   case "${f##*/}" in
-    14_*|15_*)
+    14_*|15_*|17_*|18_*)
+      # Host-only harness tests: verifier/compiler negative, IR codec,
+      # fixed-point mutation checks. Never compiled as guest tests.
       printf '%s\n' "$f" >> "$HOST_TESTS"
       ;;
     *)
@@ -191,10 +193,57 @@ run_stage() {
     cat "$err" >&2
     exit 1
   fi
-  if [ "$stage" = "3" ] && ! grep -q "nested VM2 built" "$err"; then
-    echo "FAIL: stage=3 did not report nested VM2 construction" >&2
-    cat "$err" >&2
-    exit 1
+  if [ "$stage" = "2" ] || [ "$stage" = "3" ]; then
+    if ! grep -q "all-module fixed point ok" "$err"; then
+      echo "FAIL: stage=$stage did not report all-module fixed point" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+    for mod in opcodes.lua ir.lua lib.lua vm.lua compiler.lua; do
+      if ! grep -q "fixedpoint $mod ok" "$err"; then
+        echo "FAIL: stage=$stage missing per-module fixedpoint status for $mod" >&2
+        cat "$err" >&2
+        exit 1
+      fi
+    done
+    if ! grep -q "opcode map O1==O0 ok" "$err"; then
+      echo "FAIL: stage=$stage missing guest O1/names opcode map check" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+  fi
+  if [ "$stage" = "3" ]; then
+    if ! grep -q "nested VM2 built" "$err"; then
+      echo "FAIL: stage=3 did not report nested VM2 construction" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+    if ! grep -q "C2-compiled lib.lua+vm.lua IR" "$err"; then
+      echo "FAIL: stage=3 did not report C2-compiled nested VM inputs" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+    if ! grep -q "guest C2/VM0 ir_codec smoke ok" "$err"; then
+      echo "FAIL: stage=3 did not report guest C2/VM0 codec smoke" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+    if ! grep -q "compiler=C2+nestedVM" "$err"; then
+      echo "FAIL: stage=3 did not report C2+nestedVM compiler kind" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+    if grep -q "compiler0" "$err"; then
+      echo "FAIL: stage=3 log mentions host compiler0 path" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+    if [ "$selfcheck" = "1" ] &&
+       ! grep -q "selfcheck: C0==C1p==C2p fixed point ok" "$err"; then
+      echo "FAIL: stage=3 --selfcheck did not report C0==C1p==C2p check" >&2
+      cat "$err" >&2
+      exit 1
+    fi
   fi
   echo "PASS stage=$stage flag='${flag:-default}' output matches host" >&2
   tr '\n' ' ' < "$err" | sed 's/  */ /g' >&2
@@ -208,8 +257,8 @@ run_stage 1 ""     stage1_jit 0
 run_stage 1 "-joff" stage1_off 0
 run_stage 2 ""     stage2_jit 1
 run_stage 2 "-joff" stage2_off 1
-run_stage 3 ""     stage3_jit 0
-run_stage 3 "-joff" stage3_off 0
+run_stage 3 ""     stage3_jit 1
+run_stage 3 "-joff" stage3_off 1
 
 # Negative compiler cases must fail cleanly (non-zero, stderr diagnostic,
 # no guest stdout, no host compiler path/stack traceback leakage).
@@ -284,6 +333,8 @@ expect_compile_fail 1 "-joff" neg_stage1_vararg_off "$NEG_VARARG" ":2: cannot us
 expect_compile_fail 1 ""     neg_stage1_trail "$NEG_TRAIL" ":1: '<eof>' expected near 'print'"
 expect_compile_fail 2 ""     neg_stage2_vararg_jit "$NEG_VARARG" ":2: cannot use '...' outside a vararg function"
 expect_compile_fail 2 "-joff" neg_stage2_trail_off "$NEG_TRAIL" ":1: '<eof>' expected near 'print'"
+expect_compile_fail 3 ""     neg_stage3_vararg_jit "$NEG_VARARG" ":2: cannot use '...' outside a vararg function"
+expect_compile_fail 3 "-joff" neg_stage3_vararg_off "$NEG_VARARG" ":2: cannot use '...' outside a vararg function"
 
 # Bootstrap argument/error-path validation.
 expect_bootstrap_error() {
@@ -318,6 +369,47 @@ expect_bootstrap_error missing_dump "$LUAJIT" "$BASE/bootstrap.lua" --dump
 expect_bootstrap_error unknown_flag "$LUAJIT" "$BASE/bootstrap.lua" --bogus
 expect_bootstrap_error selfcheck_stage0 "$LUAJIT" "$BASE/bootstrap.lua" --selfcheck --stage 0
 expect_bootstrap_error missing_file "$LUAJIT" "$BASE/bootstrap.lua" --stage 0 --quiet --run "$TMPDIR_RUN/no_such_file.lua"
+
+# Fixed-point negative/injection self-test: deliberate module-source and
+# instruction-line mutations must be detected by the fixed-point comparison.
+run_fixedpoint_selftest() {
+  flag="$1"
+  tag="$2"
+  out="$TMPDIR_RUN/${tag}.out"
+  err="$TMPDIR_RUN/${tag}.err"
+  : > "$out"
+  : > "$err"
+  if [ -n "$flag" ]; then
+    if ! timeout "$TIMEOUT" "$LUAJIT" "$flag" "$BASE/bootstrap.lua" \
+         --fixedpoint-selftest --quiet > "$out" 2> "$err"; then
+      echo "FAIL: fixedpoint selftest $tag exited non-zero" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+  else
+    if ! timeout "$TIMEOUT" "$LUAJIT" "$BASE/bootstrap.lua" \
+         --fixedpoint-selftest --quiet > "$out" 2> "$err"; then
+      echo "FAIL: fixedpoint selftest $tag exited non-zero" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+  fi
+  if [ -s "$out" ]; then
+    echo "FAIL: fixedpoint selftest $tag wrote stdout" >&2
+    cat "$out" >&2
+    exit 1
+  fi
+  if ! grep -q "fixedpoint negative module mutation detected ok" "$err" ||
+     ! grep -q "fixedpoint negative line mutation detected ok" "$err" ||
+     ! grep -q "fixedpoint negative selftest ok" "$err"; then
+    echo "FAIL: fixedpoint selftest $tag missing detection diagnostics" >&2
+    cat "$err" >&2
+    exit 1
+  fi
+  echo "PASS fixedpoint negative selftest $tag (module+line mutation rejected)" >&2
+}
+run_fixedpoint_selftest "" selftest_jit
+run_fixedpoint_selftest "-joff" selftest_off
 
 # Standalone --selfcheck default stage (fixed point + opmap checks).
 if ! timeout "$TIMEOUT" "$LUAJIT" "$BASE/bootstrap.lua" --selfcheck --quiet \
