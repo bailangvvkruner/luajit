@@ -87,6 +87,25 @@ do
   eq(wid(f), f, "function identity")
 end
 
+-- 1b. General TValue flow through logical and/or and PHI.
+local function logic_or(a, b) return a or b end
+local function logic_and(a, b) return a and b end
+do
+  local wo = compiled(logic_or)
+  local wa = compiled(logic_and)
+  local vals = {nil, false, true, 0, -0.0, 1, "x", "", {}, function() end}
+  for i = 1, #vals do
+    for j = 1, #vals do
+      call_same(logic_or, wo, vals[i], vals[j])
+      call_same(logic_and, wa, vals[i], vals[j])
+    end
+  end
+  call_same(logic_or, wo)
+  call_same(logic_and, wa, nil)
+  call_same(logic_or, wo, false, "fallback-value")
+  call_same(logic_and, wa, true, "kept-value")
+end
+
 -- 2. String constants, equality and local flow.
 local function strret() return "hello" end
 local function streq(a) return a == "hello" end
@@ -137,10 +156,55 @@ do
   local wval = compiled(mkfield)
   eq(wval("abc"), "abc")
   local wgetv = compiled(tgetv_local)
-  for _, k in ipairs{1, 2, 3, "zero", "other"} do
-    for _, v in ipairs{0, 5, -2, "x", true, false} do
-      call_same(tgetv_local, wgetv, k, v)
+  local keys = {1, 2, 3, 0, -2, 1.5, 1.0, "zero", "other", true, false}
+  local vals = {0, 5, -2, "x", true, false, {}}
+  for ki = 1, #keys do
+    for vi = 1, #vals do
+      local r1 = pack(tgetv_local(keys[ki], vals[vi]))
+      local r2 = pack(wgetv(keys[ki], vals[vi]))
+      eq(r2.n, r1.n)
+      if type(vals[vi]) == "table" then
+        eq(r2[1], vals[vi], "table key/value identity")
+        eq(r1[1], vals[vi], "original table key/value identity")
+      else
+        call_same(tgetv_local, wgetv, keys[ki], vals[vi])
+      end
     end
+  end
+  -- nil and NaN keys are unsupported by the key guard -> exact fallback.
+  pcall_same(tgetv_local, wgetv, nil, 5)
+  pcall_same(tgetv_local, wgetv, 0/0, 5)
+  local fkey = function() end
+  call_same(tgetv_local, wgetv, fkey, 9)
+
+  -- Nested local tables, TDUP templates with strings/nil markers, returns.
+  local function nested()
+    local t = {{1, 4}, {2, 5}}
+    return t[2][1] + t[1][2]
+  end
+  local wn = compiled(nested)
+  call_same(nested, wn)
+  local function constmix()
+    local t = {nil, 2, x = "str", [4] = true, ["k"] = 7}
+    return (t[2] or 0) + t["k"] + (t.x == "str" and 1 or 0) + (t[4] and 1 or 0)
+  end
+  -- constmix itself uses and/or with values; exact compare.
+  local wcm = compiled(constmix)
+  call_same(constmix, wcm)
+  local function makeret(a, k)
+    local t = {}
+    t[k] = a
+    t.x = "pad"
+    return t
+  end
+  local wmr = compiled(makeret)
+  for _, kv in ipairs{{1, 10}, {"x", "s"}, {true, false}, {"k", {id = 1}}} do
+    local r1 = makeret(kv[2], kv[1])
+    local r2 = wmr(kv[2], kv[1])
+    eq(type(r2), "table")
+    eq(r2[1], r1[1], "returned table array slot")
+    eq(r2.x, "pad", "returned table string slot")
+    if type(kv[2]) == "table" then eq(r2[kv[1]], kv[2]) end
   end
   -- twoval has multiple returns: M1 rejects multi-return functions.
   local w2, e2 = xi.compile(twoval)
@@ -228,6 +292,71 @@ do
   pcall_same(in_get, wg, plain, false)
 end
 
+-- 5b. Equality guard fallback, metatable __eq, nested table read guards.
+local function eq_any(a, b) return a == b end
+local function eq_loaded(a, b)
+  local t = {}
+  t[1] = a
+  return t[1] == b
+end
+local function read_loaded(a, k)
+  local t = {}
+  t.x = a
+  return t.x[k]
+end
+do
+  local we = compiled(eq_any)
+  local wel = compiled(eq_loaded)
+  local wrl = compiled(read_loaded)
+  local same1, same2 = {}, {}
+  for _, pair in ipairs{{1, 1}, {1, "1"}, {nil, false}, {"a", "a"},
+			{true, true}, {same1, same1}, {same1, same2}} do
+    pcall_same(eq_any, we, pair[1], pair[2])
+  end
+  -- Tables with matching __eq metamethod must execute it via fallback.
+  local mt = { __eq = function(x, y) return x.v == y.v end }
+  local ta = setmetatable({v = 1, name = "ta"}, mt)
+  local tb = setmetatable({v = 2, name = "tb"}, mt)
+  eq(eq_any(ta, tb), false)
+  eq(we(ta, tb), false)
+  eq(we(ta, ta), true)
+  eq(wel(ta, tb), false)
+  -- Non-primitive equality goes through mid-run guard fallback.
+  local before = xi.stats()
+  local ok, res = pcall(we, ta, tb)
+  eq(ok, true); eq(res, false)
+  local after = xi.stats()
+  eq(after.midfallbacks > before.midfallbacks, true)
+  eq(after.executed, before.executed)
+
+  -- Input table with metatable: direct read entry guard falls back before XI.
+  local meta = setmetatable({x = 11, [2] = 22}, {
+    __index = function(t, k) return 99 end
+  })
+  local wt = compiled(in_gets)
+  before = xi.stats()
+  eq(wt(meta), 11)
+  local mid = xi.stats()
+  eq(mid.executed, before.executed)
+  eq(mid.fallbacks, before.fallbacks + 1)
+  eq(mid.xi_insns, before.xi_insns)
+
+  -- Local table read yielding an input table: runtime guard sees metatable
+  -- only after XI has executed; fallback must reproduce raw/metamethod result.
+  local plain = {7, 8}
+  eq(wrl(plain, 2), 8)
+  call_same(read_loaded, wrl, meta, "x")
+  call_same(read_loaded, wrl, plain, 1)
+  call_same(read_loaded, wrl, meta, nil)
+  call_same(read_loaded, wrl, plain, 0/0)
+  call_same(read_loaded, wrl, {}, 1)
+  before = xi.stats()
+  local okm, resm = pcall(wrl, meta, "missing")
+  eq(okm, true); eq(resm, 99)
+  local afterm = xi.stats()
+  eq(afterm.midfallbacks, before.midfallbacks + 1)
+end
+
 -- 6. Entry and mid-run guard fallback + stats.
 do
   xi.statsreset()
@@ -296,7 +425,7 @@ eq(bad_global(1), 6)
 eq(bad_upval(1), 2)
 eq(bad_set_param({}, 3), 3)
 
--- 8. Dump compatibility and GC/lifetime stress.
+-- 8. Dump compatibility (including TDUP/string constants) and GC stress.
 do
   local function dumpme(t, k) return t[k] .. "!" end  -- concat rejected
   local before = string.dump(dumpme)
@@ -313,25 +442,98 @@ do
   local wr = compiled(r)
   eq(wr({a = "ok"}, "a"), "ok")
   eq(string.dump(r), d0, "dump changed after reload compile")
+
+  -- Function with constant table template (TDUP) and string constants.
+  local function dumpconst(a)
+    local t = {1, 2, x = "str", [4] = true, ["k"] = nil}
+    t.x = a
+    return t.x == a and t.x or nil
+  end
+  local dc0 = string.dump(dumpconst, "d")
+  local wc = compiled(dumpconst)
+  eq(string.dump(dumpconst, "d"), dc0, "dump changed after TDUP compile")
+  eq(wc("z"), "z")
+  local lc = assert(loadstring(dc0))
+  eq(lc("q"), "q")
+  local wlc = compiled(lc)
+  eq(string.dump(lc, "d"), dc0, "dump changed after TDUP reload compile")
+  eq(wlc("r"), "r")
+  local argt = {}
+  eq(lc(argt), argt)
+  eq(wlc(argt), argt)
 end
 
+-- 9. String constant index above 255 exercises KSTR/wide constant paths.
+do
+  local parts = {"return function(a)"}
+  for i = 1, 300 do
+    parts[#parts + 1] = string.format("do local x = %q end",
+      "wide_const_" .. string.rep("z", i % 7) .. "_" .. i)
+  end
+  parts[#parts + 1] = [[
+    local s = "wide_const_zzzzzzz_299"
+    local t = {}
+    t[s] = a
+    return t[s]
+  ]]
+  parts[#parts + 1] = "end"
+  local src = table.concat(parts, "\n")
+  local factory, lerr = loadstring(src)
+  assert(factory, lerr)
+  local f = factory()
+  local w, cerr = xi.compile(f)
+  -- It must at least not crash; reject is acceptable only if clearly reported.
+  assert(w, cerr)
+  for _, v in ipairs{0, 1, "v", true, false, {}} do
+    local r1 = f(v)
+    local r2 = w(v)
+    if type(v) == "table" then eq(r2, v); eq(r1, v)
+    else sameval(r2, r1); eq(r2, r1) end
+  end
+end
+
+-- 10. GC/write-barrier stress: values stored into black tables, incremental GC.
 do
   collectgarbage("collect")
-  local function stress_ok(a, k)
+  local oldpause = collectgarbage("setpause", 100)
+  local oldstep = collectgarbage("setstepmul", 1000)
+  local function barrier_keep(a, k)
     local t = {}
+    local u = {}
     t[k] = a
-    t.y = "pad"
-    return t[k]
+    local v = {}
+    return t
   end
-  local w = compiled(stress_ok)
-  for i = 1, 300 do
-    local v = (i % 3 == 0) and ("s" .. i) or i
-    eq(w(v, (i % 2 == 0) and 1 or "x"), v)
-    if i % 50 == 0 then collectgarbage("collect") end
+  local w = compiled(barrier_keep)
+  for i = 1, 400 do
+    local s = string.rep("s", 1 + (i % 5)) .. i
+    local val = (i % 3 == 0) and s or ("str_" .. i .. "_" .. string.rep("q", i % 11))
+    local kept = w(val, (i % 2 == 0) and 1 or "key")
+    if (i % 2 == 0) then
+      eq(kept[1], val, "barrier array slot")
+    else
+      eq(kept.key, val, "barrier hash slot")
+    end
+    if i % 25 == 0 then
+      collectgarbage("step")
+      collectgarbage("step")
+    end
+  end
+  collectgarbage("setstepmul", oldstep)
+  collectgarbage("setpause", oldpause)
+  collectgarbage("collect")
+
+  -- Wrapper lifetime stress with reloaded functions and mixed tables/strings.
+  for i = 1, 120 do
+    local f = assert(loadstring(
+      "return function(t, k) local x = {a = 1}; x[k] = t[k]; return x[k] end"))()
+    local wf = compiled(f)
+    local arg = {[1] = "v" .. i, z = i}
+    local k = (i % 2 == 0) and 1 or "z"
+    eq(wf(arg, k), f(arg, k))
+    if i % 30 == 0 then collectgarbage("collect") end
   end
   collectgarbage("collect")
-  eq(w(42, 7), 42)
-  eq(w("z", "k"), "z")
 end
 
 print("PASS xi_ssa_m1")
