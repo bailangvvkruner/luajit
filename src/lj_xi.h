@@ -1,10 +1,11 @@
 /*
-** XI-SSA: per-function CFG-SSA IR for LuaJIT v3 (M0 subset).
+** XI-SSA: per-function CFG-SSA IR for LuaJIT v3 (M1 subset).
 ** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 **
 ** Sidecar immutable IR attached to a GCproto. The IR contains no GC
-** pointers; scalar constants only. Runtime values live in GC-visible Lua
-** stack TValue slots.
+** pointers; string/table-template constants are referenced by integer
+** index into the owning prototype's GC constant table. Runtime values
+** live in GC-visible Lua stack TValue slots.
 */
 
 #ifndef _LJ_XI_H
@@ -13,7 +14,7 @@
 #include "lj_obj.h"
 
 #define LXIR_MAGIC		0x58495231u	/* "XIR1" */
-#define LXIR_VERSION		1u
+#define LXIR_VERSION		2u
 
 /* Conservative M0 limits. */
 #define LXIR_MAX_BLOCKS		2048u
@@ -28,19 +29,42 @@
 #define XI_NODEF		0xffffffffu
 #define XI_NOSLOT		0xffffu
 
-/* Scalar value tags embedded in constants. No GC values are permitted. */
+/* Constant tags embedded in constants. XI_C_STR references a GCstr by
+** its integer index in the owning prototype's GC constant table (no GC
+** pointers are stored in the IR).
+*/
 enum {
   XI_C_NIL = 0,
   XI_C_FALSE = 1,
   XI_C_TRUE = 2,
-  XI_C_NUM = 3
+  XI_C_NUM = 3,
+  XI_C_STR = 4
 };
+
+/* BC_TNEW D field: hbits << 11 | asize. asize 0x7ff encodes 0x801. */
+#define XI_TNEW_ASIZE(d)	\
+  ((((d) & 0x7ffu) == 0x7ffu) ? 0x801u : ((d) & 0x7ffu))
+#define XI_TNEW_HBITS(d)	((d) >> 11)
+
+/* Non-negative KGc index -> GC object rooted by the owning prototype. */
+static LJ_AINLINE GCobj *xi_kgc(GCproto *pt, uint32_t idx)
+{
+  return proto_kgc(pt, ~(ptrdiff_t)idx);
+}
 
 /* SSA instruction opcodes. */
 typedef enum {
   XI_OP_PARAM = 0,	/* entry parameter, imm = slot index */
-  XI_OP_CONST,		/* scalar constant, imm = constant index */
+  XI_OP_CONST,		/* scalar/string constant, imm = constant index */
   XI_OP_MOV,		/* a = src */
+  XI_OP_TNEW,		/* local table, imm = BC_TNEW D encoding */
+  XI_OP_TDUP,		/* local table copy, imm = proto KGc table index */
+  XI_OP_TGETV,		/* a = rawget(a, b) */
+  XI_OP_TGETS,		/* a = rawget(a, string const imm) */
+  XI_OP_TGETB,		/* a = rawget(a, byte key imm) */
+  XI_OP_TSETV,		/* rawset(a, b, value imm); no def */
+  XI_OP_TSETS,		/* rawset(a, string const imm, b); no def */
+  XI_OP_TSETB,		/* rawset(a, byte key imm, b); no def */
   XI_OP_ADD,		/* a = a + b */
   XI_OP_SUB,
   XI_OP_MUL,
@@ -64,7 +88,8 @@ typedef enum {
 
 typedef struct XIConst {
   uint8_t tag;
-  uint8_t pad[7];
+  uint8_t pad[3];
+  uint32_t idx;		/* XI_C_STR: proto KGc index; else 0 */
   lua_Number num;
 } XIConst;
 
@@ -105,6 +130,7 @@ typedef struct LXIR {
   uint32_t numparams;
   uint32_t framesize;
   uint32_t proto_sizebc;
+  uint32_t proto_sizekgc;	/* owning proto KGc count (for IR checks) */
   uint32_t entry;	/* entry block (0) */
   uint32_t nblocks;
   uint32_t ninsns;
@@ -119,7 +145,12 @@ typedef struct LXIR {
   uint32_t off_phiargs;
   uint32_t off_preds;
   uint32_t off_consts;
+  uint32_t off_paramreq;	/* uint8_t[numparams] entry guard bits */
 } LXIR;
+
+/* Entry parameter guard bits. */
+#define XI_PREQ_NUM	1u	/* parameter must be a Lua number */
+#define XI_PREQ_TAB	2u	/* parameter must be table with no metatable */
 
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
 {
@@ -145,6 +176,14 @@ static LJ_AINLINE const XIConst *xi_consts(const LXIR *xi)
 {
   return (const XIConst *)((const char *)xi + xi->off_consts);
 }
+static LJ_AINLINE const uint8_t *xi_paramreq(const LXIR *xi)
+{
+  return (const uint8_t *)((const char *)xi + xi->off_paramreq);
+}
+static LJ_AINLINE uint8_t *xi_paramreq_mut(LXIR *xi)
+{
+  return (uint8_t *)((char *)xi + xi->off_paramreq);
+}
 
 #define proto_xi(pt)		mref((pt)->xi, LXIR)
 
@@ -152,7 +191,7 @@ LJ_FUNC void lj_xi_initproto(GCproto *pt);
 LJ_FUNC void lj_xi_free(global_State *g, GCproto *pt);
 LJ_FUNC int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 				char *err, size_t errsz);
-LJ_FUNC int lj_xi_verify(lua_State *L, const LXIR *xi,
+LJ_FUNC int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			 char *err, size_t errsz);
 LJ_FUNC int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz);
 LJ_FUNC void lj_xi_reg(lua_State *L);

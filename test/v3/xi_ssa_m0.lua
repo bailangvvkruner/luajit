@@ -254,7 +254,7 @@ end
 XI_TEST_GLOBAL = 7
 local up = 3
 local function reject_call(a) return math.abs(a) end
-local function reject_table(a) local t = {1, 2}; return a + t[1] end
+local function reject_table(a) local t = {1, 2}; return a + #t end
 local function reject_string(a) local s = "xy"; return a + #s end
 local function reject_global(a) return a + XI_TEST_GLOBAL end
 local function reject_upval(a) return a + up end
@@ -276,7 +276,7 @@ expect_reject(reject_multi, "multiple returns")
 expect_reject(reject_for, "for loop")
 expect_reject(reject_upclosure, "child/closure")
 eq(reject_call(-2), 2)
-eq(reject_table(4), 5)
+eq(reject_table(4), 6)
 eq(reject_string(3), 5)
 eq(reject_global(1), 8)
 eq(reject_upval(1), 4)
