@@ -107,7 +107,7 @@
   per-module + all-module fixedpoint 一致，`--selfcheck` 报 `C0==C1p==C2p fixed point ok`，
   stage3 报 `nested VM2 built`/`guest C2/VM0 ir_codec smoke ok`/`compiler=C2+nestedVM` 且无
   `compiler0`；17 个测试文件（14 guest 差分 + 3 host-only：verifier 60 检查、compiler 负例、
-  codec 47 检查）+ 负例，完整 `run_tests.sh` 约 4 分钟串行通过。
+  codec 47 检查）+ 负例，完整 `run_tests.sh` 实测约 245s 串行通过（预算 300s 内）。
 - “SSA 稍慢”量化仍适用（此前测量，本轮未重跑基准，性能 relmeasure 待办）：
   `numloop(100k)` 每迭代 5 IR 指令 + 7 PHI 槽 + 3 块进入，PHI 占动态微操作约 **58%**；
   纯 Lua 解释器整体相对 host `-joff` 33–140x、相对 JIT 92–439x，不应外推为成熟 SSA

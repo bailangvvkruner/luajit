@@ -237,9 +237,10 @@ guest GC/builtins/TCO。全模块固定点范围是 IR 生成确定性（C0/C1/C
 - 负例：stage0/1/2/3 编译失败（非 vararg `...`、trailing、break 等）非零/无 stdout/
   诊断正确/无宿主 traceback/compiler 路径；bootstrap 参数负例；fixedpoint
   module+line mutation selftest（default/-joff）；standalone `--selfcheck --quiet`。
-- 一轮完整 `run_tests.sh` 实测约 **4 分钟**（含 stage3 codec smoke；stage0
-  ~0.1–0.3s，stage1 ~2.6/3.9s，stage2 ~26/42s，stage3 ~35/58s default/-joff，具体
-  以每次 stderr elapsed 为准），全部通过。测试剩余预算仍建议保持在 300s 内串行。
+- 一轮完整 `run_tests.sh` 实测总耗时 **245s**（含 stage3 codec smoke；stage0
+  0.356/0.137s，stage1 2.595/3.855s，stage2 26.024/41.708s，stage3 35.529/59.194s，
+  按 default/`-joff`，具体以每次 stderr elapsed 为准），全部通过；测试预算保持在
+  300s 内串行。
 - 语料：`16_v3_syntax.lua` 覆盖 `//`/位运算/复合赋值/元方法第三参/命名 vararg/短
   lambda；`17_ir_codec.lua` 覆盖 5 模块生成 proto、edge constants、复杂 CFG/PHI/
   closures/多返回/vararg roundtrip+执行、截断/bitflip/oversize/bad tag/坏 opcode/
