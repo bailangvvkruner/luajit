@@ -1187,6 +1187,32 @@ ok:
   return 0;  /* No result yet. */
 }
 
+/* Record call to compound arithmetic/bitop metamethod with 3rd arg true. */
+static TRef rec_mm_arith3(jit_State *J, RecordIndex *ix, MMS mm)
+{
+  BCReg func = rec_mm_prep(J, lj_cont_ra);
+  TRef *base = J->base + func;
+  TValue *basev = J->L->base + func;
+  base[1+LJ_FR2] = ix->tab; base[2+LJ_FR2] = ix->key;
+  base[3+LJ_FR2] = TREF_TRUE;
+  copyTV(J->L, basev+1+LJ_FR2, &ix->tabv);
+  copyTV(J->L, basev+2+LJ_FR2, &ix->keyv);
+  setboolV(basev+3+LJ_FR2, 1);
+  if (!lj_record_mm_lookup(J, ix, mm)) {  /* Lookup mm on 1st operand. */
+    ix->tab = ix->key;
+    copyTV(J->L, &ix->tabv, &ix->keyv);
+    if (!lj_record_mm_lookup(J, ix, mm))  /* Lookup mm on 2nd operand. */
+      lj_trace_err(J, LJ_TRERR_NOMM);
+  }
+  base[0] = ix->mobj;
+#if LJ_FR2
+  base[1] = 0;
+#endif
+  copyTV(J->L, basev+0, &ix->mobjv);
+  lj_record_call(J, func, 3);
+  return 0;  /* No result yet. */
+}
+
 /* Record call to __len metamethod. */
 static TRef rec_mm_len(jit_State *J, TRef tr, TValue *tv)
 {
@@ -2187,6 +2213,30 @@ static TRef rec_cat(jit_State *J, BCReg baseslot, BCReg topslot)
 
 /* -- Record bytecode ops ------------------------------------------------- */
 
+/* Record floor division: floor(a / b), matching lj_vm_idiv(). */
+static TRef rec_idiv(jit_State *J, TRef rb, TRef rc, TValue *rbv, TValue *rcv)
+{
+  TRef tr = lj_opt_narrow_arith(J, rb, rc, rbv, rcv, IR_DIV);
+  return emitir(IRTN(IR_FPMATH), tr, IRFPM_FLOOR);
+}
+
+/* Map a compound sub-op to its metamethod. */
+static MMS rec_compound_mm(BCOp op)
+{
+  switch (op) {
+  case BC_IDIV: return MM_idiv;
+  case BC_CAT: return MM_concat;
+  case BC_BNOT: return MM_bnot;
+  case BC_BAND: return MM_band;
+  case BC_BOR: return MM_bor;
+  case BC_BXOR: return MM_bxor;
+  case BC_BSHL: return MM_shl;
+  case BC_BSHR: return MM_shr;
+  case BC_BSAR: return MM_sar;
+  default: return bcmode_mm(op);
+  }
+}
+
 /* Prepare for comparison. */
 static void rec_comp_prep(jit_State *J)
 {
@@ -2501,6 +2551,58 @@ void lj_record_ins(jit_State *J)
     else
       rc = rec_mm_arith(J, &ix, MM_pow);
     break;
+
+  case BC_IDIV:
+    if (tref_isnumber_str(rb) && tref_isnumber_str(rc))
+      rc = rec_idiv(J, rb, rc, rbv, rcv);
+    else
+      rc = rec_mm_arith(J, &ix, MM_idiv);
+    break;
+
+  case BC_COMPOUND: {
+    BCOp subop = (BCOp)rc;
+    TRef lhs = getslot(J, ra);
+    TValue lval;
+    RecordIndex mix;
+    copyTV(J->L, &lval, &lbase[ra]);
+    if (subop == BC_IDIV || (subop >= BC_ADDVV && subop <= BC_MODVV)) {
+      if (tref_isnumber_str(lhs) && tref_isnumber_str(rb)) {
+	if (subop == BC_IDIV)
+	  rc = rec_idiv(J, lhs, rb, &lval, rbv);
+	else if (subop == BC_MODVV)
+	  rc = lj_opt_narrow_mod(J, lhs, rb, &lval, rbv);
+	else
+	  rc = lj_opt_narrow_arith(J, lhs, rb, &lval, rbv,
+		(int)subop - (int)BC_ADDVV + (int)IR_ADD);
+      } else {
+	mix.tab = lhs; copyTV(J->L, &mix.tabv, &lval);
+	mix.key = rb; copyTV(J->L, &mix.keyv, rbv);
+	rc = rec_mm_arith3(J, &mix, rec_compound_mm(subop));
+      }
+    } else if (subop >= BC_BAND && subop <= BC_BSAR) {
+      if (tref_isnumber(lhs) && tref_isnumber(rb)) {
+	TRef xl = lj_opt_narrow_tobit(J, lhs);
+	TRef xr = lj_opt_narrow_tobit(J, rb);
+	rc = emitir(IRTI((int)subop - (int)BC_BAND + (int)IR_BAND), xl, xr);
+      } else {
+#if LJ_HASFFI
+	if (tref_iscdata(lhs) || tref_iscdata(rb)) {
+	  setintV(&J->errinfo, (int32_t)op);
+	  lj_trace_err_info(J, LJ_TRERR_NYIBC);
+	  break;
+	}
+#endif
+	mix.tab = lhs; copyTV(J->L, &mix.tabv, &lval);
+	mix.key = rb; copyTV(J->L, &mix.keyv, rbv);
+	rc = rec_mm_arith3(J, &mix, rec_compound_mm(subop));
+      }
+    } else {
+      /* ..= and any future sub-op: keep interpreter fallback for now. */
+      setintV(&J->errinfo, (int32_t)op);
+      lj_trace_err_info(J, LJ_TRERR_NYIBC);
+    }
+    break;
+    }
 
   /* -- Bit operators ----------------------------------------------------- */
 

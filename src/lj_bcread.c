@@ -294,14 +294,27 @@ static void bcread_bytecode(LexState *ls, GCproto *pt, MSize sizebc)
     MSize i;
     for (i = 1; i < sizebc; i++) bc[i] = lj_bswap(bc[i]);
   }
-  /* Disable JIT for prototypes using appended opcodes (not persisted). */
-  if (bcread_flags(ls) & BCDUMP_F_EXT) {
+  /* Validate and mark extended opcodes (extension use is flag-gated). */
+  {
     MSize i;
+    uint32_t flags = bcread_flags(ls);
     for (i = 1; i < sizebc; i++) {
       BCOp bop = bc_op(bc[i]);
       if (bop == BC_IDIV || bop == BC_COMPOUND || bop == BC_VARGT) {
-	pt->flags |= PROTO_NOJIT;
-	break;
+	if (!(flags & BCDUMP_F_EXT))
+	  bcread_error(ls, LJ_ERR_BCBAD);
+	if (bop == BC_COMPOUND) {
+	  BCOp subop = (BCOp)bc_c(bc[i]);
+	  if (subop != BC_CAT && subop != BC_IDIV &&
+	      !(subop >= BC_ADDVV && subop <= BC_MODVV) &&
+	      !(subop >= BC_BAND && subop <= BC_BSAR))
+	    bcread_error(ls, LJ_ERR_BCBAD);
+	  if (subop == BC_CAT) pt->flags |= PROTO_NOJIT;  /* ..= fallback. */
+	} else if (bop == BC_VARGT) {
+	  if (!(pt->flags & PROTO_VARARG))
+	    bcread_error(ls, LJ_ERR_BCBAD);
+	  pt->flags |= PROTO_NOJIT;
+	}
       }
     }
   }
@@ -368,7 +381,7 @@ GCproto *lj_bcread_proto(LexState *ls)
   pt->sizekn = sizekn;
   pt->sizept = sizept;
   pt->sizeuv = (uint8_t)sizeuv;
-  pt->flags = (uint8_t)flags;
+  pt->flags = (uint8_t)(flags & (PROTO_CHILD|PROTO_VARARG|PROTO_FFI));
   pt->trace = 0;
   setgcref(pt->chunkname, obj2gco(ls->chunkname));
 

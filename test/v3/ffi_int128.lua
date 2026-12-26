@@ -333,4 +333,31 @@ do -- JIT fallback: 128 bit arithmetic/field accesses must stay interpreter-corr
   end
 end
 
+do -- 128-bit // and bitwise/compound error paths (no crash/hang).
+  local a, b = I(10), I(2)
+  expect_err("attempt to perform arithmetic", function() return a // b end, "floor div")
+  local function top_direct() return a // 2 end
+  expect_err("attempt to perform arithmetic", top_direct, "floor div fn")
+  local function compound_idiv() local x = a; x //= 2 end
+  expect_err("attempt to perform arithmetic", compound_idiv, "compound idiv")
+  local function compound_bit() local x = a; x &= b end
+  expect_err("64 bit integer", compound_bit, "compound bit")
+  local function bit_arg(x) return x & 1 end
+  local ok, err = pcall(bit_arg, a)
+  eq(ok, false, "bit arg pcall")
+  assert(tostring(err):find("64 bit integer", 1, true), "bit arg error")
+  local up = a
+  local function upfun(x) return up | x end
+  ok, err = pcall(upfun, b)
+  eq(ok, false, "upvalue bit pcall")
+  assert(tostring(err):find("64 bit integer", 1, true), "upvalue bit error")
+  local function errstr(x) return tostring(x & 1) end
+  ok, err = pcall(errstr, a)
+  eq(ok, false, "tostring bit pcall")
+  assert(tostring(err):find("64 bit integer", 1, true), "tostring bit error")
+  local ok2, err2 = pcall(function() return bit.band(a, 1) end)
+  eq(ok2, false, "bit.band pcall")
+  assert(tostring(err2):find("64 bit integer", 1, true), "bit.band error")
+end
+
 print("ffi_int128: OK")

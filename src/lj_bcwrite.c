@@ -374,7 +374,7 @@ static void bcwrite_proto(BCWriteCtx *ctx, GCproto *pt)
   p += 5;  /* Leave room for final size. */
 
   /* Write prototype header. */
-  *p++ = (pt->flags & (PROTO_CHILD|PROTO_VARARG|PROTO_FFI|PROTO_BITOP));
+  *p++ = (pt->flags & (PROTO_CHILD|PROTO_VARARG|PROTO_FFI));
   *p++ = pt->numparams;
   *p++ = pt->framesize;
   *p++ = pt->sizeuv;
@@ -418,26 +418,29 @@ static void bcwrite_proto(BCWriteCtx *ctx, GCproto *pt)
   }
 }
 
-/* Check whether a prototype (or children) uses appended opcodes. */
-static int bcwrite_has_ext(GCproto *pt)
+/* Scan bytecode (including children) for dump compatibility flags. */
+static uint32_t bcwrite_scan_flags(GCproto *pt)
 {
   MSize i, n = pt->sizebc;
   BCIns *bc = proto_bc(pt);
+  uint32_t flags = 0;
   for (i = 0; i < n; i++) {
     BCOp op = bc_op(bc[i]);
     if (op == BC_IDIV || op == BC_COMPOUND || op == BC_VARGT)
-      return 1;
+      flags |= BCDUMP_F_EXT;
+    if (op >= BC_BNOT && op <= BC_BSAR)
+      flags |= BCDUMP_F_BITOP;
   }
   if (pt->flags & PROTO_CHILD) {
     ptrdiff_t j, nk = pt->sizekgc;
     GCRef *kr = mref(pt->k, GCRef) - 1;
     for (j = 0; j < nk; j++, kr--) {
       GCobj *o = gcref(*kr);
-      if (o->gch.gct == ~LJ_TPROTO && bcwrite_has_ext(gco2pt(o)))
-	return 1;
+      if (o->gch.gct == ~LJ_TPROTO)
+	flags |= bcwrite_scan_flags(gco2pt(o));
     }
   }
-  return 0;
+  return flags;
 }
 
 /* Write header of bytecode dump. */
@@ -451,11 +454,13 @@ static void bcwrite_header(BCWriteCtx *ctx)
   *p++ = BCDUMP_HEAD2;
   *p++ = BCDUMP_HEAD3;
   *p++ = BCDUMP_VERSION;
-  *p++ = (ctx->flags & (BCDUMP_F_STRIP | BCDUMP_F_FR2)) +
-	 LJ_BE*BCDUMP_F_BE +
-	 ((ctx->pt->flags & PROTO_FFI) ? BCDUMP_F_FFI : 0) +
-	 ((ctx->pt->flags & PROTO_BITOP) ? BCDUMP_F_BITOP : 0) +
-	 (bcwrite_has_ext(ctx->pt) ? BCDUMP_F_EXT : 0);
+  {
+    uint32_t sflags = bcwrite_scan_flags(ctx->pt);
+    *p++ = (ctx->flags & (BCDUMP_F_STRIP | BCDUMP_F_FR2)) +
+	   LJ_BE*BCDUMP_F_BE +
+	   ((ctx->pt->flags & PROTO_FFI) ? BCDUMP_F_FFI : 0) +
+	   (sflags & (BCDUMP_F_BITOP | BCDUMP_F_EXT));
+  }
   if (!(ctx->flags & BCDUMP_F_STRIP)) {
     p = lj_strfmt_wuleb128(p, len);
     p = lj_buf_wmem(p, name, len);
