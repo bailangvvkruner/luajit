@@ -1,0 +1,1183 @@
+-- Independent differential/corpus harness for LuaJIT v3 XI-SSA M0.
+-- Pure Lua 5.1/LuaJIT compatible (uses loadstring/unpack/string.dump).
+-- Does NOT rely on the implementation's own tests. Deterministic output; no
+-- timings; must pass under default JIT and -joff with identical output.
+-- Protocol/provenance: v3/docs/XI_SSA_PROOF.md.
+
+local unpack_fn = unpack or table.unpack
+local loadstring_fn = loadstring or function(s, n) return load(s, n) end
+
+-- ---------------------------------------------------------------------------
+-- Deterministic check runner
+-- ---------------------------------------------------------------------------
+local checks, failures = 0, 0
+local printed_failures = 0
+local MAX_FAILURES = 40
+
+local function fmt(v)
+  local tv = type(v)
+  if tv == "number" then
+    if v ~= v then return "nan" end
+    if v == math.huge then return "inf" end
+    if v == -math.huge then return "-inf" end
+    if v == 0 and 1 / v < 0 then return "-0" end
+    return string.format("%.17g", v)
+  elseif tv == "string" then
+    return string.format("%q", v)
+  elseif tv == "nil" or tv == "boolean" then
+    return tostring(v)
+  elseif tv == "function" then
+    return "<function>"
+  elseif tv == "table" then
+    return "<table>"
+  end
+  return "<" .. tv .. ">"
+end
+
+-- Value equality with LuaJIT numeric semantics: all NaNs compare equal, and
+-- +0/-0 are distinguished by sign (1/x). Recursive for table values though the
+-- supported M0 subset only produces numbers, booleans and nil.
+local function value_eq(a, b, depth)
+  if type(a) ~= type(b) then return false end
+  local t = type(a)
+  if t == "number" then
+    if a ~= a then return b ~= b end
+    if b ~= b then return false end
+    if a == 0 and b == 0 then return (1 / a) == (1 / b) end
+    return a == b
+  elseif t == "table" then
+    if a == b then return true end
+    depth = (depth or 0) + 1
+    if depth > 8 then return false end
+    for k, v in pairs(a) do
+      if not value_eq(v, b[k], depth) then return false end
+    end
+    for k in pairs(b) do
+      if a[k] == nil then return false end
+    end
+    return true
+  end
+  return a == b
+end
+
+local function pack(...)
+  return { n = select("#", ...), ... }
+end
+
+-- Capture success/error and all return values (including count and trailing nil).
+local function run(f, args)
+  args = args or { n = 0 }
+  local p = pack(pcall(f, unpack_fn(args, 1, args.n)))
+  if p[1] then
+    local res = { n = p.n - 1 }
+    for i = 2, p.n do res[i - 1] = p[i] end
+    return { ok = true, res = res }
+  end
+  return { ok = false, err = p[2] }
+end
+
+local function results_equal(a, b)
+  if a.ok ~= b.ok then
+    return false, "ok " .. tostring(a.ok) .. " vs " .. tostring(b.ok)
+  end
+  if not a.ok then
+    if value_eq(a.err, b.err) then return true end
+    return false, "error " .. fmt(a.err) .. " vs " .. fmt(b.err)
+  end
+  if a.res.n ~= b.res.n then
+    return false, "result count " .. a.res.n .. " vs " .. b.res.n
+  end
+  for i = 1, a.res.n do
+    if not value_eq(a.res[i], b.res[i]) then
+      return false, "result[" .. i .. "] " .. fmt(a.res[i]) ..
+                       " vs " .. fmt(b.res[i])
+    end
+  end
+  return true
+end
+
+local function check(cond, label)
+  checks = checks + 1
+  if not cond then
+    failures = failures + 1
+    if printed_failures < MAX_FAILURES then
+      printed_failures = printed_failures + 1
+      print("FAIL " .. label)
+    elseif printed_failures == MAX_FAILURES then
+      printed_failures = printed_failures + 1
+      print("FAIL ... additional failures suppressed")
+    end
+  end
+  return cond
+end
+
+local function check_results(label, expected, actual)
+  local ok, why = results_equal(expected, actual)
+  return check(ok, label .. (why and (": " .. why) or ""))
+end
+
+local function A(...)
+  return { n = select("#", ...), ... }
+end
+
+local function U(vals)
+  local out = {}
+  for i = 1, #vals do out[i] = A(vals[i]) end
+  return out
+end
+
+local function C2(xs, ys)
+  local out = {}
+  local k = 0
+  for i = 1, #xs do
+    for j = 1, #ys do
+      k = k + 1
+      out[k] = A(xs[i], ys[j])
+    end
+  end
+  return out
+end
+
+-- ---------------------------------------------------------------------------
+-- Module/API availability (clean hard failure if jit.xi is absent)
+-- ---------------------------------------------------------------------------
+local ok_mod, xi = pcall(require, "jit.xi")
+if not ok_mod or type(xi) ~= "table" then
+  print("FAIL xi_ssa_diff: require('jit.xi') unavailable: " .. fmt(xi))
+  print("FAIL xi_ssa_diff checks=1 failures=1")
+  os.exit(1)
+end
+
+check(type(xi.compile) == "function", "API: xi.compile is a function")
+check(type(xi.stats) == "function", "API: xi.stats is a function")
+check(type(xi.statsreset) == "function", "API: xi.statsreset is a function")
+check(type(xi._verify_selftest) == "function",
+      "API: xi._verify_selftest is a function")
+
+local STAT_FIELDS = { "compiled", "rejected", "fallbacks", "executed", "xi_insns" }
+
+local function stats_reset(label)
+  local ok, err = pcall(xi.statsreset)
+  check(ok, label .. ": xi.statsreset() did not throw (" .. fmt(err) .. ")")
+end
+
+local function stats_get(label)
+  local ok, s = pcall(xi.stats)
+  if not check(ok and type(s) == "table",
+               label .. ": xi.stats() returns a table (" .. fmt(s) .. ")") then
+    return { compiled = 0, rejected = 0, fallbacks = 0, executed = 0,
+             xi_insns = 0 }
+  end
+  -- Snapshot fields in case an implementation returns a live internal table.
+  return {
+    compiled = s.compiled,
+    rejected = s.rejected,
+    fallbacks = s.fallbacks,
+    executed = s.executed,
+    xi_insns = s.xi_insns,
+  }
+end
+
+local function stats_shape(s, label)
+  for _, k in ipairs(STAT_FIELDS) do
+    local v = s[k]
+    check(type(v) == "number", label .. ": stats." .. k .. " is number")
+    if type(v) == "number" then
+      check(v == v and v ~= math.huge and v >= 0 and v == math.floor(v),
+            label .. ": stats." .. k .. " is nonnegative finite integer")
+    end
+  end
+end
+
+local function stats_zero(s, label)
+  for _, k in ipairs(STAT_FIELDS) do
+    check(s[k] == 0,
+          label .. ": stats." .. k .. " reset to 0 (got " .. fmt(s[k]) .. ")")
+  end
+end
+
+local function expect_stat(s, field, expected, label)
+  check(s[field] == expected,
+        label .. ": stats." .. field .. " expected " .. fmt(expected) ..
+        " got " .. fmt(s[field]))
+end
+
+local function load_expr(name, src)
+  local chunk, err = loadstring_fn("return " .. src, "=xi_" .. name)
+  if not chunk then
+    check(false, "harness load " .. name .. ": " .. fmt(err))
+    return nil
+  end
+  local ok, fn = pcall(chunk)
+  if not ok or type(fn) ~= "function" then
+    check(false, "harness load " .. name .. " callable: " .. fmt(fn))
+    return nil
+  end
+  return fn
+end
+
+local function load_chunk(name, code)
+  local chunk, err = loadstring_fn(code, "=xi_" .. name)
+  if not chunk then
+    check(false, "harness load chunk " .. name .. ": " .. fmt(err))
+    return nil
+  end
+  local ok, fn = pcall(chunk)
+  if not ok or type(fn) ~= "function" then
+    check(false, "harness load chunk " .. name .. " callable: " .. fmt(fn))
+    return nil
+  end
+  return fn
+end
+
+local function safe_dump(fn, label)
+  local ok, d = pcall(string.dump, fn)
+  if not check(ok and type(d) == "string" and #d > 0,
+               label .. ": string.dump succeeded") then
+    return nil
+  end
+  return d
+end
+
+local function compile_supported(fn, label)
+  local ok, w, err = pcall(xi.compile, fn)
+  if not check(ok, label .. ": xi.compile did not throw (" .. fmt(w) .. ")") then
+    return nil
+  end
+  if not check(type(w) == "function",
+               label .. ": xi.compile returns wrapper (err=" .. fmt(err) .. ")") then
+    return nil
+  end
+  return w
+end
+
+-- ---------------------------------------------------------------------------
+-- Selftest + stats reset baseline
+-- ---------------------------------------------------------------------------
+do
+  local ok, res = pcall(xi._verify_selftest)
+  check(ok and res == true,
+        "selftest: xi._verify_selftest() returns true (ok=" .. tostring(ok) ..
+        ", res=" .. fmt(res) .. ")")
+end
+
+stats_reset("baseline")
+local base_stats = stats_get("baseline")
+stats_shape(base_stats, "baseline")
+stats_zero(base_stats, "baseline")
+
+-- ---------------------------------------------------------------------------
+-- Numeric edge anchors (explicit semantics independent of wrapper/original
+-- both being wrong; differential oracle checks everything else).
+-- ---------------------------------------------------------------------------
+local NAN = 0 / 0
+local NEG_ZERO = -1 / math.huge
+local POS_ZERO = 0
+local INF = math.huge
+local NEG_INF = -math.huge
+check(NAN ~= NAN, "harness: 0/0 is NaN")
+check(1 / NEG_ZERO == NEG_INF, "harness: generated -0")
+check(1 / POS_ZERO == INF, "harness: positive zero")
+
+local function known_fn(name, src)
+  local fn = load_expr(name, src)
+  if not fn then return nil end
+  return compile_supported(fn, name)
+end
+
+local function known_check(label, w, a, expected)
+  if not w then return end
+  local r = run(w, a)
+  if check(r.ok, label .. ": call ok") and
+     check(r.res.n == 1, label .. ": single result") then
+    check(value_eq(r.res[1], expected),
+          label .. ": expected " .. fmt(expected) .. " got " .. fmt(r.res[1]))
+  end
+end
+
+stats_reset("known semantics start")
+do
+  local w_mod = known_fn("known_mod", "function(a, b) return a % b end")
+  known_check("known mod -7 % 3", w_mod, A(-7, 3), 2)
+  known_check("known mod 7 % -3", w_mod, A(7, -3), -2)
+  known_check("known mod -7 % -3", w_mod, A(-7, -3), -1)
+  known_check("known mod 7 % 3", w_mod, A(7, 3), 1)
+
+  local w_div = known_fn("known_div", "function(a, b) return a / b end")
+  known_check("known div 1/0", w_div, A(1, 0), INF)
+  known_check("known div -1/0", w_div, A(-1, 0), NEG_INF)
+  known_check("known div 1/-0", w_div, A(1, NEG_ZERO), NEG_INF)
+  known_check("known div 0/0", w_div, A(0, 0), NAN)
+
+  local w_unm = known_fn("known_unm", "function(a) return -a end")
+  known_check("known unm(0) is -0", w_unm, A(0), NEG_ZERO)
+  known_check("known unm(-0) is +0", w_unm, A(NEG_ZERO), POS_ZERO)
+  known_check("known unm(-7)", w_unm, A(-7), 7)
+
+  local w_add = known_fn("known_add", "function(a, b) return a + b end")
+  known_check("known add inf + -inf is nan", w_add, A(INF, NEG_INF), NAN)
+  known_check("known add -0 + -0 is -0", w_add, A(NEG_ZERO, NEG_ZERO), NEG_ZERO)
+  known_check("known add -0 + 0 is +0", w_add, A(NEG_ZERO, POS_ZERO), POS_ZERO)
+
+  local w_lt = known_fn("known_lt", "function(a, b) return a < b end")
+  known_check("known lt nan < 1 false", w_lt, A(NAN, 1), false)
+  known_check("known lt nan < nan false", w_lt, A(NAN, NAN), false)
+  known_check("known lt -0 < 0 false", w_lt, A(NEG_ZERO, POS_ZERO), false)
+  known_check("known lt -1 < 1 true", w_lt, A(-1, 1), true)
+
+  local w_eq = known_fn("known_eq", "function(a, b) return a == b end")
+  known_check("known eq -0 == 0 true", w_eq, A(NEG_ZERO, POS_ZERO), true)
+  known_check("known eq nan == nan false", w_eq, A(NAN, NAN), false)
+
+  local w_ne = known_fn("known_ne", "function(a, b) return a ~= b end")
+  known_check("known ne nan ~= nan true", w_ne, A(NAN, NAN), true)
+end
+
+-- ---------------------------------------------------------------------------
+-- Basic instrumentation assertions
+-- ---------------------------------------------------------------------------
+do
+  stats_reset("basic stats start")
+  local fn = load_expr("basic_stats", "function(x) return x + 1 end")
+  if fn then
+    local d0 = safe_dump(fn, "basic_stats original")
+    local before_compile = stats_get("basic pre-compile")
+    local w = compile_supported(fn, "basic_stats")
+    if w then
+      local after_compile = stats_get("basic post-compile")
+      expect_stat(after_compile, "compiled", before_compile.compiled + 1,
+                  "basic compile increments compiled")
+      expect_stat(after_compile, "rejected", before_compile.rejected,
+                  "basic compile leaves rejected")
+      expect_stat(after_compile, "fallbacks", before_compile.fallbacks,
+                  "basic compile leaves fallbacks")
+      expect_stat(after_compile, "executed", before_compile.executed,
+                  "basic compile leaves executed")
+      check(after_compile.xi_insns >= before_compile.xi_insns,
+            "basic compile: xi_insns nondecreasing")
+
+      local r1 = run(w, A(41))
+      check_results("basic accepted call 41", run(fn, A(41)), r1)
+      local after_call1 = stats_get("basic post-call1")
+      expect_stat(after_call1, "executed", after_compile.executed + 1,
+                  "accepted call increments executed")
+      expect_stat(after_call1, "fallbacks", after_compile.fallbacks,
+                  "accepted call does not increment fallbacks")
+      expect_stat(after_call1, "compiled", after_compile.compiled,
+                  "accepted call does not increment compiled")
+      expect_stat(after_call1, "rejected", after_compile.rejected,
+                  "accepted call does not increment rejected")
+      check(after_call1.xi_insns > before_compile.xi_insns,
+            "compile+accepted call strictly increases xi_insns (" ..
+            fmt(before_compile.xi_insns) .. " -> " .. fmt(after_call1.xi_insns) .. ")")
+
+      local r2 = run(w, A(1.5))
+      check_results("basic accepted call 1.5", run(fn, A(1.5)), r2)
+      local after_call2 = stats_get("basic post-call2")
+      expect_stat(after_call2, "executed", after_call1.executed + 1,
+                  "second accepted call increments executed")
+      check(after_call2.xi_insns >= after_call1.xi_insns,
+            "second accepted call: xi_insns nondecreasing")
+
+      local r3 = run(w, A("7"))
+      check_results("basic fallback numeric string", run(fn, A("7")), r3)
+      local after_fb = stats_get("basic post-fallback")
+      expect_stat(after_fb, "fallbacks", after_call2.fallbacks + 1,
+                  "non-number fixed arg increments fallbacks")
+      expect_stat(after_fb, "executed", after_call2.executed,
+                  "fallback does not increment executed")
+      expect_stat(after_fb, "compiled", after_call2.compiled,
+                  "fallback does not increment compiled")
+      expect_stat(after_fb, "rejected", after_call2.rejected,
+                  "fallback does not increment rejected")
+      expect_stat(after_fb, "xi_insns", after_call2.xi_insns,
+                  "fallback executes zero XI instructions")
+
+      if d0 then
+        local d1 = safe_dump(fn, "basic_stats after compile/calls")
+        check(d0 == d1, "basic_stats: dump unchanged after compile/calls")
+      end
+    end
+  end
+
+  stats_reset("basic stats end reset")
+  local z = stats_get("basic postreset")
+  stats_shape(z, "basic postreset")
+  stats_zero(z, "basic postreset")
+end
+
+-- ---------------------------------------------------------------------------
+-- Positive differential corpus: arithmetic, comparisons, if/while, RET0/RET1
+-- ---------------------------------------------------------------------------
+local EDGE_NUMS = {
+  0, NEG_ZERO, 1, -1, 2, -2, 0.5, -0.5, 3.5, -3.5, 7, -7,
+  1e300, -1e300, 1.5e308, -1.5e308, 1e-300, -1e-300,
+  INF, NEG_INF, NAN,
+}
+local U_EDGE = U(EDGE_NUMS)
+local C2_EDGE = C2(EDGE_NUMS, EDGE_NUMS)
+
+local TRIPLES = {
+  A(0, 0, 0), A(1, 2, 3), A(-7, 3, 2), A(NAN, 1, 2), A(INF, 1, 2),
+  A(NEG_INF, -1, 0), A(NEG_ZERO, 0, -1), A(1e300, 1e300, 1),
+  A(0.5, -0.5, 2.5), A(-3.5, 7, -2), A(-2, -3, -4), A(1.5, 0, NAN),
+  A(INF, NEG_INF, NAN), A(7, -7, 3.5), A(1e-300, 1e300, -1e300),
+}
+
+local QUADS = {
+  A(0, 0, 0, 0), A(1, 2, 3, 4), A(-7, 3, 2, -1), A(NAN, 1, 2, 3),
+  A(INF, 1, 2, 3), A(1e300, -1e300, 1, -1), A(NEG_ZERO, 0, 0, 1),
+  A(0.5, -0.5, 2.5, -3), A(3.5, -3.5, 0, 0),
+}
+
+local LOOP_N = { -5, -1, NEG_ZERO, 0, 0.5, 1, 2, 2.5, 3, 5, 10, NAN }
+local LOOP_SUM_NS = { -3, 0, 1, 2, 3, 5, 10, 2.5 }
+
+local pos_compiled_expected = 0
+local pos_exec_expected = 0
+
+local function diff_case(name, src, arg_list)
+  local fn = load_expr(name, src)
+  if not fn then return end
+
+  local d0 = safe_dump(fn, name .. " original")
+  pos_compiled_expected = pos_compiled_expected + 1
+  local w = compile_supported(fn, name)
+  if not w then return end
+
+  if d0 then
+    local d1 = safe_dump(fn, name .. " after compile")
+    check(d0 == d1, name .. ": dump identical before/after accepted compile")
+  end
+
+  local loaded, w2
+  if d0 then
+    local ok_ld, f2 = pcall(loadstring_fn, d0)
+    if check(ok_ld and type(f2) == "function",
+             name .. ": loadstring(dump) returns function") then
+      loaded = f2
+      local d2 = safe_dump(loaded, name .. " reloaded")
+      if d2 then check(d2 == d0, name .. ": dump after reload identical") end
+      pos_compiled_expected = pos_compiled_expected + 1
+      w2 = compile_supported(loaded, name .. " reloaded")
+      if w2 then
+        local d3 = safe_dump(loaded, name .. " reloaded after compile")
+        if d3 then
+          check(d3 == d0, name .. ": dump unchanged after recompile")
+        end
+      end
+    end
+  end
+
+  for i, a in ipairs(arg_list) do
+    local ro = run(fn, a)
+    local rw = run(w, a)
+    check_results(name .. " wrapper #" .. i, ro, rw)
+    if loaded and i == 1 then
+      check_results(name .. " reloaded original #1", ro, run(loaded, a))
+    end
+    if w2 and i == 1 then
+      check_results(name .. " reloaded wrapper #1", ro, run(w2, a))
+      pos_exec_expected = pos_exec_expected + 1
+    end
+    pos_exec_expected = pos_exec_expected + 1
+  end
+end
+
+stats_reset("positive corpus start")
+
+-- Arithmetic on full edge Cartesian product.
+diff_case("add", "function(a, b) return a + b end", C2_EDGE)
+diff_case("sub", "function(a, b) return a - b end", C2_EDGE)
+diff_case("mul", "function(a, b) return a * b end", C2_EDGE)
+diff_case("div", "function(a, b) return a / b end", C2_EDGE)
+diff_case("mod", "function(a, b) return a % b end", C2_EDGE)
+diff_case("unm", "function(a) return -a end", U_EDGE)
+
+diff_case("mixed_expr",
+  "function(a, b) local d = -a local e = a % b " ..
+  "return (a + b) * d - e / (b + 0.25) end", C2_EDGE)
+diff_case("mov_chain",
+  "function(a, b) local x = a local y = x local z = b " ..
+  "local tmp = y y = z z = tmp return (y - z) + (z * 3) - y / 2 end",
+  C2_EDGE)
+diff_case("swap",
+  "function(a, b) local x, y = a, b x, y = y, x " ..
+  "return x * 2 - y end", C2_EDGE)
+diff_case("nested_arith",
+  "function(a, b, c) return -(a + b) * (a - c) / (b % (c + 1)) end", TRIPLES)
+diff_case("four_params",
+  "function(a, b, c, d) return ((a + b) * (c - d)) / (a % c + b) end", QUADS)
+
+-- Numeric comparisons (including NaN and +/-0).
+diff_case("cmp_lt", "function(a, b) return a < b end", C2_EDGE)
+diff_case("cmp_le", "function(a, b) return a <= b end", C2_EDGE)
+diff_case("cmp_gt", "function(a, b) return a > b end", C2_EDGE)
+diff_case("cmp_ge", "function(a, b) return a >= b end", C2_EDGE)
+diff_case("cmp_eq", "function(a, b) return a == b end", C2_EDGE)
+diff_case("cmp_ne", "function(a, b) return a ~= b end", C2_EDGE)
+
+-- Boolean locals/constants/NOT/TEST.
+diff_case("not_num", "function(a) return not a end", U_EDGE)
+diff_case("not_cmp", "function(a, b) return not (a < b) end", C2_EDGE)
+diff_case("bool_local", "function(a) local b = a > 0 local z = not b return z end",
+  U_EDGE)
+diff_case("bool_consts",
+  "function(a) local t = true local f = false " ..
+  "if a < 0 then return t else return f end end", U_EDGE)
+diff_case("bool_branch_test",
+  "function(a, b) local c = a < b if not c then return a else return b end end",
+  C2_EDGE)
+
+-- Nested if/else and PHI merges.
+diff_case("nested_if",
+  "function(a, b) if a < b then if a == 0 then return 1 else return 2 end " ..
+  "else if b == 0 then return 3 else return 4 end end end", C2_EDGE)
+diff_case("nested_if_phi",
+  "function(a, b) local r = 0 if a < 0 then r = a + b " ..
+  "else if a == 0 then r = b else r = a - b end end return r end", C2_EDGE)
+diff_case("if_return_bool",
+  "function(a, b) if a <= b then return true else return false end end",
+  C2_EDGE)
+diff_case("deep_nested_if",
+  "function(a, b, c) local r = 0 " ..
+  "if a < 0 then if b < 0 then if c < 0 then r = 1 else r = 2 end " ..
+  "else r = 3 end elseif b == 0 then r = 4 " ..
+  "elseif c > 0 then r = 5 else r = 6 end return r end", TRIPLES)
+
+-- While loops: zero-trip, loop-carried PHIs, nested if in while, early return.
+diff_case("while_sum",
+  "function(n) local i = 0 local s = 0 while i < n do " ..
+  "s = s + i i = i + 1 end return s end", U(LOOP_N))
+diff_case("while_product",
+  "function(n, a) local i = 1 local p = a while i <= n do " ..
+  "p = p * i i = i + 1 end return p end",
+  C2({ -1, 0, 1, 2, 2.5, 5, 10 }, { 0, NEG_ZERO, 1, -1, 0.5, NAN, INF, NEG_INF }))
+diff_case("while_if_nested",
+  "function(n) local i = 0 local s = 0 while i < n do " ..
+  "if i % 2 == 0 then s = s + i else s = s - i end " ..
+  "i = i + 1 end return s end", U(LOOP_SUM_NS))
+diff_case("while_phi_bool",
+  "function(n, a) local i = 0 local neg = false local s = a " ..
+  "while i < n do if a < 0 then neg = true else neg = false end " ..
+  "s = s + i i = i + 1 end if neg then return -s else return s end end",
+  C2({ 0, 1, 3, 5 }, { -2, 0, 2.5, NAN }))
+diff_case("while_early_return",
+  "function(n, a) local i = 0 while i < n do " ..
+  "if i == a then return i * 2 end i = i + 1 end return -1 end",
+  C2({ 0, 1, 5, 10 }, { -1, 0, 2, 4, 7, 2.5 }))
+diff_case("while_zero_trip",
+  "function(n, a) local s = a while n < 0 do " ..
+  "s = s + 1 n = n + 1 end return s end",
+  C2({ -5, -1, NEG_ZERO, 0, 1 }, { 0, 1, -1, NAN }))
+diff_case("while_not_cond",
+  "function(n) local i = 0 local s = 0 while not (i >= n) do " ..
+  "s = s + i i = i + 1 end return s end",
+  U({ -5, -1, NEG_ZERO, 0, 0.5, 1, 2, 2.5, 3, 5, 10 }))
+diff_case("nested_while",
+  "function(n, m) local i = 0 local s = 0 while i < n do " ..
+  "local j = 0 while j < m do s = s + 1 j = j + 1 end " ..
+  "i = i + 1 end return s end",
+  C2({ 0, 1, 2, 3 }, { 0, 1, 2, 3 }))
+
+-- RET0/RET1, booleans/nil, identity, zero-arg functions (extra args ignored).
+diff_case("identity", "function(a) return a end", U_EDGE)
+diff_case("ret0", "function(a) return end", U_EDGE)
+diff_case("ret0_implicit", "function(a) if a > 0 then return a end end", U_EDGE)
+diff_case("ret_nil", "function(a) return nil end", U_EDGE)
+diff_case("ret_nil_cond",
+  "function(a) if a < 0 then return nil end return a end", U_EDGE)
+diff_case("ret_true", "function(a) return true end", U_EDGE)
+diff_case("ret_false", "function(a) return false end", U_EDGE)
+diff_case("zero_param", "function() return 42 end",
+  { A(), A(1), A("ignored"), A(nil, {}) })
+
+do
+  local st = stats_get("positive corpus end")
+  stats_shape(st, "positive corpus end")
+  expect_stat(st, "compiled", pos_compiled_expected,
+              "positive corpus compiled count")
+  expect_stat(st, "rejected", 0, "positive corpus rejected count")
+  expect_stat(st, "fallbacks", 0, "positive corpus fallback count")
+  expect_stat(st, "executed", pos_exec_expected,
+              "positive corpus executed count")
+  check(st.xi_insns > 0, "positive corpus: xi_insns > 0")
+end
+
+-- ---------------------------------------------------------------------------
+-- Type fallback / coercion paths (success and error message differential)
+-- ---------------------------------------------------------------------------
+local bad_table = { 1, 2, 3 }
+local bad_func = function() end
+
+local function fallback_case(name, src, arity, vectors)
+  local fn = load_expr(name, src)
+  if not fn then return end
+  local d0 = safe_dump(fn, name .. " original")
+  local w = compile_supported(fn, name)
+  if not w then return end
+  if d0 then
+    local d1 = safe_dump(fn, name .. " after compile")
+    check(d0 == d1, name .. ": dump unchanged after accepted compile")
+  end
+
+  for i, a in ipairs(vectors) do
+    local cls = "acc"
+    for j = 1, arity do
+      if type(a[j]) ~= "number" then
+        cls = "fb"
+        break
+      end
+    end
+    local s_before = stats_get(name .. " vector " .. i .. " before")
+    local ro = run(fn, a)
+    local rw = run(w, a)
+    check_results(name .. " vector " .. i .. " [" .. cls .. "]", ro, rw)
+    local s_after = stats_get(name .. " vector " .. i .. " after")
+    local lbl = name .. " vector " .. i
+    if cls == "acc" then
+      expect_stat(s_after, "executed", s_before.executed + 1, lbl)
+      expect_stat(s_after, "fallbacks", s_before.fallbacks, lbl)
+      expect_stat(s_after, "compiled", s_before.compiled, lbl)
+      expect_stat(s_after, "rejected", s_before.rejected, lbl)
+    else
+      expect_stat(s_after, "fallbacks", s_before.fallbacks + 1, lbl)
+      expect_stat(s_after, "executed", s_before.executed, lbl)
+      expect_stat(s_after, "compiled", s_before.compiled, lbl)
+      expect_stat(s_after, "rejected", s_before.rejected, lbl)
+      expect_stat(s_after, "xi_insns", s_before.xi_insns,
+                  lbl .. " fallback must not execute XI")
+    end
+  end
+end
+
+stats_reset("fallback corpus start")
+
+fallback_case("fb_add1", "function(x) return x + 1 end", 1, {
+  A(0), A(NEG_ZERO), A(NAN), A(INF), A(-7), A(3.5),
+  A(5, "ignored"), A(5, nil, bad_table),
+  A("7"), A("-2.5"), A("5", "ignored"), A(" 3 "),
+  A(nil), A(), A(true), A(false), A("abc"), A(""), A(bad_table), A(bad_func),
+})
+
+fallback_case("fb_mul2", "function(x, y) return x * y end", 2, {
+  A(3, 4), A(NEG_ZERO, 5), A(NAN, 2), A(INF, 0), A(1e300, 1e300),
+  A(2.5, -4),
+  A(3, 4, "ignored"), A(3, 4, nil, bad_table),
+  A("3", 4), A(3, "4"), A("3", "4"), A("x", 4),
+  A(3), A(nil, 4), A(), A(3, true), A(false, 2), A(3, nil, "extra"),
+  A(3, bad_table), A(bad_table, 3),
+})
+
+fallback_case("fb_cond",
+  "function(x) if x < 0 then return -x end return x * 2 end", 1, {
+  A(-5), A(NEG_ZERO), A(0), A(2.5), A(NAN), A(INF), A(NEG_INF),
+  A("5"), A("-5"), A("abc"), A(nil), A(true), A(false), A(bad_table),
+  A(3, "extra"),
+})
+
+fallback_case("fb_not", "function(x) return not x end", 1, {
+  A(0), A(NEG_ZERO), A(1), A(NAN), A(INF), A(-1),
+  A(""), A("x"), A(nil), A(true), A(false), A(bad_table), A(5, "extra"),
+})
+
+fallback_case("fb_bool",
+  "function(x) local b = x > 0 return b end", 1, {
+  A(-1), A(0), A(1), A(NAN), A(INF), A(NEG_INF),
+  A("5"), A(nil), A(true), A(bad_table), A(2, "extra"),
+})
+
+fallback_case("fb_modcond",
+  "function(a, b) if a % b < 0 then return -1 else return 1 end end", 2, {
+  A(7, 3), A(-7, 3), A(7, 0), A(NAN, 1),
+  A("7", 3), A(7, "3"), A("x", 3), A(7, nil), A(true, 2), A(7, 3, "extra"),
+})
+
+-- Zero fixed params: extra non-number args must NOT trigger fallback.
+fallback_case("fb_zero", "function() return 42 end", 0, {
+  A(), A(1), A("x"), A(nil), A(bad_table), A(1, 2, 3),
+})
+
+fallback_case("fb_identity", "function(x) return x end", 1, {
+  A(0), A(NEG_ZERO), A(NAN), A(INF), A("x"), A(true), A(false), A(nil),
+  A(bad_table), A(), A(7, "extra"), A("7", "extra"),
+})
+
+-- ---------------------------------------------------------------------------
+-- Whitelist negative corpus: clean rejection, original works, dump unchanged
+-- ---------------------------------------------------------------------------
+local function negative_case(name, code, probe_args, cleanup)
+  local fn = load_chunk(name, code)
+  if not fn then return end
+  local d0 = safe_dump(fn, "neg " .. name)
+  local before = run(fn, probe_args)
+  check(before.ok, "neg " .. name .. ": original works before reject (" ..
+        fmt(before.err) .. ")")
+
+  local s0 = stats_get("neg " .. name .. " before")
+  local ok, w, err = pcall(xi.compile, fn)
+  check(ok, "neg " .. name .. ": xi.compile did not throw (" .. fmt(w) .. ")")
+  if ok then
+    check(w == nil, "neg " .. name .. ": reject returns nil (got " .. fmt(w) .. ")")
+    check(type(err) == "string" and #err > 0,
+          "neg " .. name .. ": reject returns non-empty error string")
+  end
+  local s1 = stats_get("neg " .. name .. " after")
+  expect_stat(s1, "rejected", s0.rejected + 1, "neg " .. name)
+  expect_stat(s1, "compiled", s0.compiled, "neg " .. name)
+  expect_stat(s1, "fallbacks", s0.fallbacks, "neg " .. name)
+  expect_stat(s1, "executed", s0.executed, "neg " .. name)
+
+  if d0 then
+    local d1 = safe_dump(fn, "neg " .. name .. " after")
+    check(d1 == d0, "neg " .. name .. ": dump unchanged after rejected compile")
+    local ok_ld, loaded = pcall(loadstring_fn, d0)
+    if check(ok_ld and type(loaded) == "function",
+             "neg " .. name .. ": reload dump returns function") then
+      local d2 = safe_dump(loaded, "neg " .. name .. " loaded")
+      if d2 then check(d2 == d0, "neg " .. name .. ": loaded dump identical") end
+      check_results("neg " .. name .. ": loaded original works", before,
+                    run(loaded, probe_args))
+    end
+  end
+  local after = run(fn, probe_args)
+  check_results("neg " .. name .. ": original works after reject", before, after)
+  if cleanup then pcall(cleanup) end
+end
+
+stats_reset("negative corpus start")
+
+negative_case("call_global", "return function(x) return math.abs(x) end", A(-5))
+negative_case("call_local",
+  "return function(x) local function h(y) return y + 1 end return h(x) end",
+  A(5))
+negative_case("global_read",
+  "return function(x) if xi_verify_missing_global then return x end " ..
+  "return -x end", A(5))
+negative_case("global_write",
+  "return function(x) XI_VERIFY_GLOBAL_PROBE = x return x end", A(5),
+  function() XI_VERIFY_GLOBAL_PROBE = nil end)
+negative_case("table_ctor",
+  "return function(x) local t = {x} return t[1] end", A(5))
+negative_case("table_param",
+  "return function(x, t) return t[x] end", A(1, { 10 }))
+negative_case("string_const",
+  "return function(x) return \"abc\" end", A(5))
+negative_case("string_concat",
+  "return function(x) return x .. \"!\" end", A(5))
+negative_case("string_cmp",
+  "return function(x) if x == \"0\" then return 1 else return 2 end end", A(0))
+negative_case("upvalue_add",
+  "local up = 3 return function(x) return x + up end", A(5))
+negative_case("upvalue_bool",
+  "local up = true return function(x) if up then return x else return -x end end",
+  A(5))
+negative_case("vararg_only", "return function(...) return 1 end", A(5))
+negative_case("vararg_fixed", "return function(x, ...) return x end", A(5))
+negative_case("multi_ret", "return function(x) return x, x end", A(5))
+negative_case("multi_ret_nil",
+  "return function(x) return x, nil end", A(5))
+negative_case("closure_inline",
+  "return function(x) local h = function(y) return y end " ..
+  "if x < 0 then return h(x) end return x end", A(5))
+negative_case("closure_nested_proto",
+  "return function(x) local h = function(y) return y + 1 end " ..
+  "if x < 0 then return h(x) end return x end", A(5))
+negative_case("tailcall_string",
+  "return function(x) return tostring(x) end", A(5))
+negative_case("metamethod_table",
+  "return function(x) local t = setmetatable({}, { __add = function() " ..
+  "return x end }) return t + 1 end", A(5))
+negative_case("numeric_for",
+  "return function(x) local s = 0 for i = 1, 3 do s = s + i end " ..
+  "return s + x end", A(5))
+negative_case("repeat_loop",
+  "return function(x) local i = 0 repeat i = i + 1 until i >= x " ..
+  "return i end", A(3))
+negative_case("pow_op", "return function(x) return x ^ 2 end", A(3))
+negative_case("idiv_op", "return function(x) return x // 2 end", A(7))
+negative_case("bitop_op", "return function(x) return x & 1 end", A(7))
+
+do
+  local st = stats_get("negative corpus end")
+  stats_shape(st, "negative corpus end")
+  expect_stat(st, "compiled", 0, "negative corpus compiled")
+  expect_stat(st, "fallbacks", 0, "negative corpus fallbacks")
+  expect_stat(st, "executed", 0, "negative corpus executed")
+  expect_stat(st, "rejected", 24, "negative corpus rejected count")
+end
+
+-- Repeated rejection of the same function must remain stable.
+stats_reset("repeat reject start")
+do
+  local fn = load_chunk("repeat_reject",
+    "return function(x) local t = {x} return t[1] end")
+  if fn then
+    local d0 = safe_dump(fn, "repeat_reject")
+    for i = 1, 3 do
+      local ok, w, err = pcall(xi.compile, fn)
+      check(ok, "repeat reject #" .. i .. ": no throw (" .. fmt(w) .. ")")
+      if ok then
+        check(w == nil and type(err) == "string" and #err > 0,
+              "repeat reject #" .. i .. ": nil,err")
+      end
+      if d0 then
+        local d = safe_dump(fn, "repeat_reject #" .. i)
+        check(d == d0, "repeat reject #" .. i .. ": dump unchanged")
+      end
+    end
+    local st = stats_get("repeat reject end")
+    expect_stat(st, "rejected", 3, "repeat reject rejected")
+    expect_stat(st, "compiled", 0, "repeat reject compiled")
+    expect_stat(st, "executed", 0, "repeat reject executed")
+  end
+end
+
+-- Non-function compile must reject cleanly, not raise.
+do
+  local bad = A(nil, true, false, 0, "function", {}, math.floor)
+  for i = 1, bad.n do
+    local ok, w, err = pcall(xi.compile, bad[i])
+    if check(ok, "non-function compile #" .. i .. ": no throw (" ..
+             fmt(w) .. ")") then
+      check(w == nil, "non-function compile #" .. i .. ": returns nil")
+      check(type(err) == "string" and #err > 0,
+            "non-function compile #" .. i .. ": error string")
+    end
+  end
+  local ok, w, err = pcall(xi.compile)
+  check(ok, "non-function compile missing arg: no throw (" .. fmt(w) .. ")")
+  if ok then
+    check(w == nil and type(err) == "string" and #err > 0,
+          "non-function compile missing arg: nil,err")
+  end
+
+  -- Module remains usable after invalid compile calls.
+  local fn = load_expr("after_bad_compile", "function(x) return x + 2 end")
+  if fn then
+    local w2 = compile_supported(fn, "after_bad_compile")
+    if w2 then
+      check_results("after_bad_compile works", run(fn, A(3)), run(w2, A(3)))
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- GC / lifetime / compile-drop stress
+-- ---------------------------------------------------------------------------
+local function compile_keep_wrapper()
+  local f = load_expr("gc_keep_inner", "function(x) return x * 3 - 1 end")
+  if not f then return nil end
+  return compile_supported(f, "gc_keep_inner")
+end
+
+stats_reset("gc stress start")
+collectgarbage("collect")
+do
+  -- Dropping original while keeping wrapper must keep fallback functional.
+  local kept_w = compile_keep_wrapper()
+  collectgarbage("collect")
+  collectgarbage("collect")
+  if kept_w then
+    local r1 = run(kept_w, A(7))
+    check(r1.ok and value_eq(r1.res[1], 20),
+          "GC: kept wrapper accepted call after full GC")
+    local r2 = run(kept_w, A("7"))
+    check(r2.ok and value_eq(r2.res[1], 20),
+          "GC: kept wrapper fallback coercion after full GC")
+    local r3 = run(kept_w, A("bad"))
+    check(not r3.ok and type(r3.err) == "string",
+          "GC: kept wrapper fallback still errors after full GC")
+  end
+
+  -- Dynamic supported functions: compile, execute, fallback occasionally, drop.
+  for i = 1, 120 do
+    local src = "function(x) return x * " .. ((i % 5) + 2) ..
+                " + " .. (i % 3) .. " end"
+    local f = load_expr("gc_gen_" .. i, src)
+    if f then
+      local d0 = safe_dump(f, "gc_gen_" .. i)
+      local w = compile_supported(f, "gc_gen_" .. i)
+      if w then
+        local x = (i % 17) - 8 + 0.25
+        check_results("GC gen accepted #" .. i, run(f, A(x)), run(w, A(x)))
+        if i % 37 == 0 then
+          local xs = tostring(i)
+          check_results("GC gen fallback #" .. i, run(f, A(xs)),
+                        run(w, A(xs)))
+        end
+      end
+      if d0 then
+        local d1 = safe_dump(f, "gc_gen_" .. i .. " after")
+        check(d1 == d0, "GC gen #" .. i .. ": dump unchanged")
+      end
+    end
+    if i % 12 == 0 then collectgarbage("collect") end
+  end
+  collectgarbage("collect")
+
+  -- Unsupported functions: reject, drop, GC, original still works.
+  for i = 1, 60 do
+    local chunk = loadstring_fn(
+      "return function(x) local t = {x} return t[1] end",
+      "=xi_gc_neg_" .. i)
+    local okc, f = pcall(chunk)
+    if check(okc and type(f) == "function",
+             "GC neg load #" .. i .. " (" .. fmt(f) .. ")") then
+      local d0 = safe_dump(f, "gc_neg_" .. i)
+      local ok, w, err = pcall(xi.compile, f)
+      check(ok and w == nil and type(err) == "string" and #err > 0,
+            "GC neg reject #" .. i .. " (" .. fmt(err) .. ")")
+      if d0 then
+        local d1 = safe_dump(f, "gc_neg_" .. i .. " after")
+        check(d1 == d0, "GC neg #" .. i .. ": dump unchanged")
+      end
+      local r = run(f, A(i))
+      check(r.ok and r.res.n == 1 and r.res[1] == i,
+            "GC neg original works #" .. i)
+    end
+    if i % 15 == 0 then collectgarbage("collect") end
+  end
+  collectgarbage("collect")
+
+  -- Dropping wrapper while keeping original: original/dump/recompile still work.
+  local f_orig = load_expr("gc_drop_orig", "function(x) return x + 5 end")
+  if f_orig then
+    local d0 = safe_dump(f_orig, "gc_drop_orig")
+    local expected = run(f_orig, A(2))
+    local function make_and_drop(f)
+      local w = compile_supported(f, "gc_drop_wrapper")
+      if w then
+        check_results("GC drop wrapper call", expected, run(w, A(2)))
+      end
+    end
+    make_and_drop(f_orig)
+    collectgarbage("collect")
+    collectgarbage("collect")
+    check_results("GC original works after wrapper dropped", expected,
+                  run(f_orig, A(2)))
+    if d0 then
+      local d1 = safe_dump(f_orig, "gc_drop_orig after")
+      check(d1 == d0, "GC original dump unchanged after wrapper dropped")
+    end
+    local w2 = compile_supported(f_orig, "gc_drop_orig recompile")
+    if w2 then
+      check_results("GC original recompiles after wrapper dropped", expected,
+                    run(w2, A(2)))
+    end
+  end
+
+  -- Compiling the same function many times, keeping wrappers alive across GC.
+  local f_dup = load_expr("gc_dup", "function(x) return x + 7 end")
+  if f_dup then
+    local expected = run(f_dup, A(1))
+    local ws = {}
+    for i = 1, 48 do
+      local w = compile_supported(f_dup, "gc_dup #" .. i)
+      if w then ws[#ws + 1] = w end
+      if i % 12 == 0 then collectgarbage("collect") end
+    end
+    if ws[1] then
+      check_results("GC dup first wrapper", expected, run(ws[1], A(1)))
+    end
+    if ws[#ws] then
+      check_results("GC dup last wrapper", expected, run(ws[#ws], A(1)))
+    end
+    ws = nil
+    collectgarbage("collect")
+    collectgarbage("collect")
+    check_results("GC dup original after wrappers dropped", expected,
+                  run(f_dup, A(1)))
+    local w_after = compile_supported(f_dup, "gc_dup after")
+    if w_after then
+      check_results("GC dup recompile after GC", expected, run(w_after, A(1)))
+    end
+  end
+  collectgarbage("collect")
+end
+
+-- ---------------------------------------------------------------------------
+-- Hot trace loop safety and exact accepted/fallback counters
+-- ---------------------------------------------------------------------------
+local function hotcall(n, f)
+  local s = 0
+  for i = 1, n do
+    s = s + f(i * 0.5)
+  end
+  return s
+end
+
+local function hotmix(n, f)
+  local s = 0
+  for i = 1, n do
+    if i % 4 == 0 then
+      s = s + f("5")
+    else
+      s = s + f(i)
+    end
+  end
+  return s
+end
+
+stats_reset("hot loop start")
+do
+  local fn = load_expr("hot_loop", "function(x) return x + 1 end")
+  if fn then
+    local ok, w, err = pcall(xi.compile, fn)
+    if check(ok and type(w) == "function",
+             "hot loop compile (" .. fmt(err) .. ")") then
+      local s0 = stats_get("hot loop post-compile")
+
+      local orig_hot = hotcall(20000, fn)
+      local wrap_hot = hotcall(20000, w)
+      check(value_eq(orig_hot, wrap_hot),
+            "hot loop: wrapper matches original (got " .. fmt(wrap_hot) ..
+            " vs " .. fmt(orig_hot) .. ")")
+      local expected_hot = 100025000
+      check(value_eq(wrap_hot, expected_hot),
+            "hot loop: explicit expected sum " .. fmt(expected_hot) ..
+            " got " .. fmt(wrap_hot))
+      local s1 = stats_get("hot loop post-hotcall")
+      expect_stat(s1, "executed", s0.executed + 20000,
+                  "hot loop accepted executed count")
+      expect_stat(s1, "fallbacks", s0.fallbacks, "hot loop accepted fallbacks")
+      expect_stat(s1, "compiled", s0.compiled, "hot loop accepted compiled")
+      -- xi_insns may be a static lowered-instruction count (increases on
+      -- compile) or a dynamic executed-instruction count (increases on calls).
+      -- Accept either, but require consistency and non-zero compiled code.
+      local dynamic_insns = s1.xi_insns > s0.xi_insns
+      check(s1.xi_insns >= s0.xi_insns and s1.xi_insns > 0,
+            "hot loop accepted calls: xi_insns nondecreasing and > 0 (" ..
+            fmt(s0.xi_insns) .. " -> " .. fmt(s1.xi_insns) .. ")")
+
+      local orig_mix = hotmix(4000, fn)
+      local wrap_mix = hotmix(4000, w)
+      check(value_eq(orig_mix, wrap_mix),
+            "hot mix: wrapper matches original (got " .. fmt(wrap_mix) ..
+            " vs " .. fmt(orig_mix) .. ")")
+      check(value_eq(wrap_mix, 6009000),
+            "hot mix: explicit expected sum 6009000 got " .. fmt(wrap_mix))
+      local s2 = stats_get("hot loop post-hotmix")
+      expect_stat(s2, "executed", s1.executed + 3000,
+                  "hot mix accepted executed count")
+      expect_stat(s2, "fallbacks", s1.fallbacks + 1000,
+                  "hot mix fallback count")
+      expect_stat(s2, "compiled", s1.compiled, "hot mix compiled")
+      if dynamic_insns then
+        check(s2.xi_insns > s1.xi_insns,
+              "hot mix: execution-counted xi_insns increases on accepted calls (" ..
+              fmt(s1.xi_insns) .. " -> " .. fmt(s2.xi_insns) .. ")")
+      else
+        check(s2.xi_insns == s1.xi_insns,
+              "hot mix: static xi_insns stays constant across calls (" ..
+              fmt(s1.xi_insns) .. " -> " .. fmt(s2.xi_insns) .. ")")
+      end
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Hook probe: accepted path must execute zero original Lua bytecode, while
+-- fallback must execute the original bytecode. Uses line hooks with JIT off.
+-- ---------------------------------------------------------------------------
+stats_reset("hook probe start")
+do
+  local src_name = "=xi_hook_probe"
+  local chunk, err = loadstring_fn("return function(a, b) return a + b end",
+                                   src_name)
+  if check(type(chunk) == "function", "hook probe: load chunk (" ..
+           fmt(err) .. ")") then
+    local fn = chunk()
+    local w = compile_supported(fn, "hook probe")
+    if w then
+      local target = debug.getinfo(fn, "S").source
+      local hits = 0
+      local function line_hook()
+        for lvl = 1, 4 do
+          local info = debug.getinfo(lvl, "S")
+          if info and info.source == target then
+            hits = hits + 1
+            break
+          end
+        end
+      end
+
+      local jit_ok, jitmod = pcall(require, "jit")
+      local was_on = false
+      if jit_ok and type(jitmod) == "table" and type(jitmod.status) == "function" then
+        was_on = jitmod.status() and true or false
+        if was_on and type(jitmod.off) == "function" then jitmod.off() end
+      end
+
+      local s_before = stats_get("hook probe pre-calls")
+      local hook_ok, hook_err = pcall(debug.sethook, line_hook, "l")
+      check(hook_ok, "hook probe: debug.sethook enabled (" .. fmt(hook_err) .. ")")
+      local r_acc, r_fb, r_bad
+      if hook_ok then
+        local ok_block, block_err = pcall(function()
+          hits = 0
+          r_acc = run(w, A(2, 3))
+          local acc_hits = hits
+          hits = 0
+          r_fb = run(w, A("2", 3))
+          local fb_hits = hits
+          hits = 0
+          r_bad = run(w, A("bad", 3))
+          local bad_hits = hits
+          check(acc_hits == 0,
+                "hook probe: accepted numeric call executes no original " ..
+                "bytecode (hits=" .. acc_hits .. ")")
+          check(fb_hits > 0,
+                "hook probe: string fallback executes original bytecode " ..
+                "(hits=" .. fb_hits .. ")")
+          check(bad_hits > 0,
+                "hook probe: erroring fallback executes original bytecode " ..
+                "(hits=" .. bad_hits .. ")")
+        end)
+        pcall(debug.sethook)
+        check(ok_block, "hook probe: block completed (" .. fmt(block_err) .. ")")
+      end
+
+      if was_on and jitmod and type(jitmod.on) == "function" then jitmod.on() end
+
+      if r_acc then
+        check_results("hook probe accepted result", run(fn, A(2, 3)), r_acc)
+      end
+      if r_fb then
+        check_results("hook probe fallback result", run(fn, A("2", 3)), r_fb)
+      end
+      if r_bad then
+        check(not r_bad.ok and type(r_bad.err) == "string",
+              "hook probe: invalid fallback errors")
+      end
+
+      local s_after = stats_get("hook probe post-calls")
+      expect_stat(s_after, "compiled", s_before.compiled, "hook probe compiled")
+      expect_stat(s_after, "executed", s_before.executed + 1,
+                  "hook probe executed count")
+      expect_stat(s_after, "fallbacks", s_before.fallbacks + 2,
+                  "hook probe fallbacks count")
+      expect_stat(s_after, "rejected", s_before.rejected, "hook probe rejected")
+      check(s_after.xi_insns >= s_before.xi_insns and s_after.xi_insns > 0,
+            "hook probe: xi_insns nondecreasing and > 0")
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Final selftest + PASS/FAIL summary
+-- ---------------------------------------------------------------------------
+do
+  local ok, res = pcall(xi._verify_selftest)
+  check(ok and res == true,
+        "final selftest: xi._verify_selftest() returns true (ok=" ..
+        tostring(ok) .. ", res=" .. fmt(res) .. ")")
+end
+
+if failures == 0 then
+  print("PASS xi_ssa_diff checks=" .. checks .. " failures=0")
+  os.exit(0)
+else
+  print("FAIL xi_ssa_diff checks=" .. checks .. " failures=" .. failures)
+  os.exit(1)
+end
