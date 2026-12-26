@@ -1022,14 +1022,19 @@ static const char *info_getstr(lua_State *L, int idx, const char *key,
 			       char *buf, size_t sz)
 {
   const char *s;
-  size_t l;
+  size_t l, n = 0;
   lua_getfield(L, idx, key);
   s = lua_tolstring(L, -1, &l);
-  if (s && l < sz) {
-    memcpy(buf, s, l);
-    buf[l] = '\0';
-  } else {
-    if (sz) buf[0] = '\0';
+  if (sz) {
+    if (s) {
+      n = l < sz ? l : sz-1;
+      if (n) memcpy(buf, s, n);
+      if (l >= sz && sz >= 4) {
+	buf[sz-4] = '.'; buf[sz-3] = '.'; buf[sz-2] = '.';
+	n = sz-1;
+      }
+    }
+    buf[n] = '\0';
   }
   lua_pop(L, 1);
   return buf;

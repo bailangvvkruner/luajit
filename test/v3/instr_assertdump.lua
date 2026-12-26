@@ -182,8 +182,7 @@ local function fail_trunc()
 end
 ok, e = pcall(fail_trunc)
 assert(not ok)
-assert(trunc_captured.frame_count == debug.getinfo(fail_trunc, "S").linedefined or
-       trunc_captured.frame_count >= 1)
+assert(trunc_captured.frame_count >= 1)
 -- The second config below exercises maxvalue on a string.
 debug.setassertdump({hook = function(i) trunc_captured = i end, stream = "none",
   maxframes = 4, maxlocals = 4, maxupvalues = 4, maxvalue = 8})
@@ -250,12 +249,6 @@ local function shq(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 local tmp = os.tmpname()
-local fh = assert(io.open(tmp, "w"))
-fh:write([[
-local ok, e = pcall(function() assert(false, "fmt-msg") end)
-io.write("RESULT:" .. tostring(ok) .. ":" .. tostring(e) .. "\n")
-]])
-fh:close()
 local function run_child(envprefix, script_text)
   local wf = assert(io.open(tmp, "w"))
   wf:write(script_text)
