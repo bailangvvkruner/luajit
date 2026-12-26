@@ -1424,10 +1424,10 @@ static void mi_addobj(global_State *g, MemInfo *mi, GCobj *o)
       if (cts != NULL) {
 	CType *ct = ctype_raw(cts, cd->ctypeid);
 	sz = sizeof(GCcdata) +
-	     (ctype_hassize(ct->info) ? (GCSize)ct->size : (GCSize)CTSIZE_PTR);
+	     (ctype_hassize(ct->info) ? (GCSize)ct->size : (GCSize)sizeof(void *));
       } else
 #endif
-      sz = sizeof(GCcdata) + CTSIZE_PTR;
+      sz = sizeof(GCcdata) + sizeof(void *);
     }
     mi->counts[MI_TCDATA]++;
     mi->bytes[MI_TCDATA] += sz;
