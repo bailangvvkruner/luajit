@@ -5,6 +5,30 @@ hypotheses and provenance *before* the XI-SSA M0 implementation lands. It
 contains no measured pass/fail results; every statement below is a prediction
 that the independent harness must falsify or confirm at execution time.
 
+**M1 expansion amendment (verifier branch `v3/core-xi-m1-verify`):**
+
+* `test/v3/xi_ssa_diff.lua` is adapted for the M1-expanded accepted subset while
+  preserving all M0 numeric, fallback, dump/reload, hook and verifier checks:
+  `table_ctor` (`{x}` local TNEW), `table_param` (metatable-free input table
+  read), `string_const` and `string_cmp` were M0 rejects but are now verified as
+  required accepted M1 shapes (with dump invariance, reload, differential
+  results and no-fallback counters). They were removed from the mandatory M0
+  negative corpus, and M1 store-to-input/store-to-loaded/template-table reject
+  probes were added (the rejected count is computed dynamically instead of the
+  historical 23).
+* `fb_not` and `fb_identity` now use general-TValue expectations (non-numbers
+  execute on the XI path with no fallback); numeric-required functions
+  (`fb_add1`, `fb_mul2`, `fb_cond`, `fb_bool`, `fb_modcond`) retain strict entry
+  fallback with unchanged `executed`/`xi_insns`.
+* GC/repeat rejection probes that used `local t = {x}` were changed to a
+  still-rejected template-table function (`{1,2}`) so they remain rejected
+  under M1.
+* The full independent M1 harness is `test/v3/xi_ssa_m1_diff.lua` with the
+  falsifiable M1 protocol in `v3/docs/XI_SSA_M1_PROOF.md` (H11–H18), covering
+  general TValue params/returns, string constants, local TNEW tables/hints, raw
+  table ops, external-effect rejection, entry/metatable/runtime guards,
+  effect safety, GC/rooting, stats/reuse/selftest and regression.
+
 Independent harness: `test/v3/xi_ssa_diff.lua` (pure Lua 5.1/LuaJIT syntax,
 deterministic output, no timings). It is authored from the public API contract
 only and does **not** import or copy the implementation agent's tests.

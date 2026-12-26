@@ -623,7 +623,8 @@ end
 local bad_table = { 1, 2, 3 }
 local bad_func = function() end
 
-local function fallback_case(name, src, arity, vectors)
+local function fallback_case(name, src, arity, vectors, numeric_required)
+  if numeric_required == nil then numeric_required = true end
   local fn = load_expr(name, src)
   if not fn then return end
   local d0 = safe_dump(fn, name .. " original")
@@ -636,10 +637,12 @@ local function fallback_case(name, src, arity, vectors)
 
   for i, a in ipairs(vectors) do
     local cls = "acc"
-    for j = 1, arity do
-      if type(a[j]) ~= "number" then
-        cls = "fb"
-        break
+    if numeric_required then
+      for j = 1, arity do
+        if type(a[j]) ~= "number" then
+          cls = "fb"
+          break
+        end
       end
     end
     local s_before = stats_get(name .. " vector " .. i .. " before")
@@ -689,10 +692,12 @@ fallback_case("fb_cond",
   A(3, "extra"),
 })
 
+-- M1: NOT/identity accept general TValue params on the XI path.
 fallback_case("fb_not", "function(x) return not x end", 1, {
   A(0), A(NEG_ZERO), A(1), A(NAN), A(INF), A(-1),
-  A(""), A("x"), A(nil), A(true), A(false), A(bad_table), A(5, "extra"),
-})
+  A(""), A("x"), A(nil), A(true), A(false), A(bad_table), A(bad_func),
+  A(5, "extra"), A(),
+}, false)
 
 fallback_case("fb_bool",
   "function(x) local b = x > 0 return b end", 1, {
@@ -713,8 +718,8 @@ fallback_case("fb_zero", "function() return 42 end", 0, {
 
 fallback_case("fb_identity", "function(x) return x end", 1, {
   A(0), A(NEG_ZERO), A(NAN), A(INF), A("x"), A(true), A(false), A(nil),
-  A(bad_table), A(), A(7, "extra"), A("7", "extra"),
-})
+  A(bad_table), A(bad_func), A(), A(7, "extra"), A("7", "extra"),
+}, false)
 
 -- ---------------------------------------------------------------------------
 -- Whitelist negative corpus: clean rejection, original works, dump unchanged
@@ -764,54 +769,58 @@ local function negative_case(name, code, probe_args, cleanup, no_reload_call)
 end
 
 stats_reset("negative corpus start")
+local neg_expected_rejected = 0
+local function negative_case_required(name, code, probe_args, cleanup, no_reload_call)
+  neg_expected_rejected = neg_expected_rejected + 1
+  negative_case(name, code, probe_args, cleanup, no_reload_call)
+end
 
-negative_case("call_global", "return function(x) return math.abs(x) end", A(-5))
-negative_case("call_local",
+negative_case_required("call_global", "return function(x) return math.abs(x) end", A(-5))
+negative_case_required("call_local",
   "return function(x) local function h(y) return y + 1 end return h(x) end",
   A(5))
-negative_case("global_read",
+negative_case_required("global_read",
   "return function(x) if xi_verify_missing_global then return x end " ..
   "return -x end", A(5))
-negative_case("global_write",
+negative_case_required("global_write",
   "return function(x) XI_VERIFY_GLOBAL_PROBE = x return x end", A(5),
   function() XI_VERIFY_GLOBAL_PROBE = nil end)
-negative_case("table_ctor",
-  "return function(x) local t = {x} return t[1] end", A(5))
-negative_case("table_param",
-  "return function(x, t) return t[x] end", A(1, { 10 }))
-negative_case("string_const",
-  "return function(x) return \"abc\" end", A(5))
-negative_case("string_concat",
+negative_case_required("string_concat",
+negative_case_required("store_input_table",
+  "return function(t, v) t.x = v return v end", A({ a = 1 }, 9))
+negative_case_required("store_loaded_table",
+  "return function(t, v) local u = t.inner u.x = v return v end",
+  A({ inner = {} }, 9))
+negative_case_required("template_table",
+  "return function(x) local t = {1, 2} return t[1] + x end", A(5))
   "return function(x) return x .. \"!\" end", A(5))
-negative_case("string_cmp",
-  "return function(x) if x == \"0\" then return 1 else return 2 end end", A(0))
-negative_case("upvalue_add",
+negative_case_required("upvalue_add",
   "local up = 3 return function(x) return x + up end", A(5), nil, true)
-negative_case("upvalue_bool",
+negative_case_required("upvalue_bool",
   "local up = true return function(x) if up then return x else return -x end end",
   A(5), nil, true)
-negative_case("vararg_only", "return function(...) return 1 end", A(5))
-negative_case("vararg_fixed", "return function(x, ...) return x end", A(5))
-negative_case("multi_ret", "return function(x) return x, x end", A(5))
-negative_case("multi_ret_nil",
+negative_case_required("vararg_only", "return function(...) return 1 end", A(5))
+negative_case_required("vararg_fixed", "return function(x, ...) return x end", A(5))
+negative_case_required("multi_ret", "return function(x) return x, x end", A(5))
+negative_case_required("multi_ret_nil",
   "return function(x) return x, nil end", A(5))
-negative_case("closure_inline",
+negative_case_required("closure_inline",
   "return function(x) local h = function(y) return y end " ..
   "if x < 0 then return h(x) end return x end", A(5))
-negative_case("closure_nested_proto",
+negative_case_required("closure_nested_proto",
   "return function(x) local h = function(y) return y + 1 end " ..
   "if x < 0 then return h(x) end return x end", A(5))
-negative_case("tailcall_string",
+negative_case_required("tailcall_string",
   "return function(x) return tostring(x) end", A(5))
-negative_case("metamethod_table",
+negative_case_required("metamethod_table",
   "return function(x) local t = setmetatable({}, { __add = function() " ..
   "return x end }) return t + 1 end", A(5))
-negative_case("numeric_for",
+negative_case_required("numeric_for",
   "return function(x) local s = 0 for i = 1, 3 do s = s + i end " ..
   "return s + x end", A(5))
-negative_case("pow_op", "return function(x) return x ^ 2 end", A(3))
-negative_case("idiv_op", "return function(x) return x // 2 end", A(7))
-negative_case("bitop_op", "return function(x) return x & 1 end", A(7))
+negative_case_required("pow_op", "return function(x) return x ^ 2 end", A(3))
+negative_case_required("idiv_op", "return function(x) return x // 2 end", A(7))
+negative_case_required("bitop_op", "return function(x) return x & 1 end", A(7))
 
 do
   local st = stats_get("negative corpus end")
@@ -819,8 +828,137 @@ do
   expect_stat(st, "compiled", 0, "negative corpus compiled")
   expect_stat(st, "fallbacks", 0, "negative corpus fallbacks")
   expect_stat(st, "executed", 0, "negative corpus executed")
-  expect_stat(st, "rejected", 23, "negative corpus rejected count")
+  expect_stat(st, "rejected", neg_expected_rejected,
+              "negative corpus rejected count")
 end
+
+-- ---------------------------------------------------------------------------
+-- M1 expanded accepted shapes: string constants, local TNEW table, metatable-
+-- free input table reads, general TValue identity/NOT. These were M0 rejects
+-- (or implicitly numeric-only) and are required accepted M1 shapes.
+-- ---------------------------------------------------------------------------
+stats_reset("m1 expanded start")
+local function m1_snapshot(t)
+  local keys, vals = {}, {}
+  for k, v in pairs(t) do
+    keys[#keys + 1] = k
+    vals[#vals + 1] = v
+  end
+  return { keys = keys, vals = vals, mt = getmetatable(t) }
+end
+
+local function m1_unchanged(t, snap)
+  local n = 0
+  if getmetatable(t) ~= snap.mt then return false end
+  for k, v in pairs(t) do
+    n = n + 1
+    if t[k] ~= v then return false end
+  end
+  if n ~= #snap.keys then return false end
+  for i = 1, #snap.keys do
+    local k = snap.keys[i]
+    if t[k] ~= snap.vals[i] then return false end
+  end
+  return true
+end
+
+local function m1_expanded_case(name, src, arg_list, input_arg_idx)
+  local fn = load_expr(name, src)
+  if not fn then return end
+  local d0 = safe_dump(fn, name .. " original")
+  local s0 = stats_get(name .. " before compile")
+  local w = compile_supported(fn, name)
+  if not w then return end
+  local s1 = stats_get(name .. " after compile")
+  expect_stat(s1, "compiled", s0.compiled + 1, name .. " compile")
+  expect_stat(s1, "rejected", s0.rejected, name .. " compile")
+  expect_stat(s1, "fallbacks", s0.fallbacks, name .. " compile")
+  expect_stat(s1, "executed", s0.executed, name .. " compile")
+  if d0 then
+    local d1 = safe_dump(fn, name .. " after compile")
+    check(d1 == d0, name .. ": dump identical after accepted compile")
+  end
+  local loaded, w2
+  if d0 then
+    local ok_ld, f2 = pcall(loadstring_fn, d0)
+    if check(ok_ld and type(f2) == "function",
+             name .. ": loadstring(dump) returns function") then
+      loaded = f2
+      local d2 = safe_dump(loaded, name .. " reloaded")
+      if d2 then check(d2 == d0, name .. ": dump after reload identical") end
+      w2 = compile_supported(loaded, name .. " reloaded")
+      if w2 then
+        local d3 = safe_dump(loaded, name .. " reloaded after compile")
+        if d3 then check(d3 == d0, name .. ": dump unchanged after recompile") end
+      end
+    end
+  end
+  for i, a in ipairs(arg_list) do
+    local snap = nil
+    if input_arg_idx and type(a[input_arg_idx]) == "table" then
+      snap = m1_snapshot(a[input_arg_idx])
+    end
+    local before = stats_get(name .. " vector " .. i .. " before")
+    local ro = run(fn, a)
+    local rw = run(w, a)
+    check_results(name .. " vector #" .. i, ro, rw)
+    local after = stats_get(name .. " vector " .. i .. " after")
+    expect_stat(after, "executed", before.executed + 1,
+                name .. " vector #" .. i)
+    expect_stat(after, "fallbacks", before.fallbacks,
+                name .. " vector #" .. i)
+    expect_stat(after, "compiled", before.compiled,
+                name .. " vector #" .. i)
+    expect_stat(after, "rejected", before.rejected,
+                name .. " vector #" .. i)
+    if snap then
+      check(m1_unchanged(a[input_arg_idx], snap),
+            name .. " vector #" .. i .. ": input table unchanged")
+    end
+    if loaded and i == 1 then
+      check_results(name .. " reloaded original #1", ro, run(loaded, a))
+    end
+    if w2 and i == 1 then
+      local b2 = stats_get(name .. " reloaded wrapper before")
+      local rw2 = run(w2, a)
+      check_results(name .. " reloaded wrapper #1", ro, rw2)
+      local a2 = stats_get(name .. " reloaded wrapper after")
+      expect_stat(a2, "executed", b2.executed + 1,
+                  name .. " reloaded wrapper #1")
+      expect_stat(a2, "fallbacks", b2.fallbacks,
+                  name .. " reloaded wrapper #1")
+    end
+  end
+end
+
+m1_expanded_case("m1_string_const",
+  "function(x) return \"abc\" end",
+  { A(5), A("s"), A({}), A(nil), A(true) })
+m1_expanded_case("m1_string_cmp",
+  "function(x) if x == \"0\" then return 1 else return 2 end end",
+  { A(0), A("0"), A(1), A(nil), A(true), A(false), A("x") })
+m1_expanded_case("m1_table_ctor",
+  "function(x) local t = {x} return t[1] end",
+  { A(5), A("s"), A(nil), A(true), A({}) })
+m1_expanded_case("m1_table_param",
+  "function(x, t) return t[x] end",
+  { A(1, { 10, 20 }), A("k", { k = "v" }), A("miss", {}),
+    A(2, { [2] = "two" }) }, 2)
+m1_expanded_case("m1_identity_any",
+  "function(x) return x end",
+  { A("str"), A({}), A(nil), A(true), A(false), A(function() end) })
+m1_expanded_case("m1_not_any",
+  "function(x) return not x end",
+  { A(""), A("x"), A(nil), A(true), A(false), A({}), A(0), A(1) })
+m1_expanded_case("m1_local_table_mixed",
+  "function(x) local t = {} t.a = x t[1] = \"s\" t[true] = false " ..
+  "return t end",
+  { A(5), A("str"), A(nil), A(true), A({ a = 1 }) })
+m1_expanded_case("m1_read_input_plain",
+  "function(t, k) return t[k] end",
+  { A({ a = 1 }, "a"), A({ [2] = "two", [1] = 10 }, 2),
+    A({}, "miss"), A({ a = false }, "a") }, 1)
+stats_reset("m1 expanded end")
 
 -- Optional extension: repeat/until falls out of the generic CFG/PHI lowering
 -- even though the strict M0 subset names only if/while. Either clean rejection
@@ -867,7 +1005,7 @@ optional_extension_case("repeat_if",
 stats_reset("repeat reject start")
 do
   local fn = load_chunk("repeat_reject",
-    "return function(x) local t = {x} return t[1] end")
+    "return function(x) local t = {1, 2} return t[1] + x end")
   if fn then
     local d0 = safe_dump(fn, "repeat_reject")
     for i = 1, 3 do
@@ -975,7 +1113,7 @@ do
   -- Unsupported functions: reject, drop, GC, original still works.
   for i = 1, 60 do
     local chunk = loadstring_fn(
-      "return function(x) local t = {x} return t[1] end",
+      "return function(x) local t = {1, 2} return t[1] + x end",
       "=xi_gc_neg_" .. i)
     local okc, f = pcall(chunk)
     if check(okc and type(f) == "function",
@@ -989,7 +1127,7 @@ do
         check(d1 == d0, "GC neg #" .. i .. ": dump unchanged")
       end
       local r = run(f, A(i))
-      check(r.ok and r.res.n == 1 and r.res[1] == i,
+      check(r.ok and r.res.n == 1 and r.res[1] == i + 1,
             "GC neg original works #" .. i)
     end
     if i % 15 == 0 then collectgarbage("collect") end
