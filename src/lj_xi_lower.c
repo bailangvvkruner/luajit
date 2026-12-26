@@ -258,7 +258,30 @@ static uint32_t xi_emit_const(LowerCtx *c, uint32_t b, uint8_t tag,
   if (!k) { c->failed = 1; return XI_NODEF; }
   idx = c->consts.n - 1;
   k->tag = tag;
+  k->pad[0] = k->pad[1] = k->pad[2] = 0;
+  k->idx = 0;
   k->num = num;
+  def = xi_new_def(c);
+  if (def == XI_NODEF) return XI_NODEF;
+  if (!xi_emit(c, b, XI_OP_CONST, def, XI_NODEF, XI_NODEF, idx, srcpc))
+    return XI_NODEF;
+  return def;
+}
+
+static uint32_t xi_emit_const_str(LowerCtx *c, uint32_t b, uint32_t kgc,
+				  uint32_t srcpc)
+{
+  XIConst *k;
+  uint32_t idx, def;
+  if (c->failed) return XI_NODEF;
+  k = (XIConst *)xivec_push(c->L, &c->consts, LXIR_MAX_CONSTS,
+			    c->err, c->errsz);
+  if (!k) { c->failed = 1; return XI_NODEF; }
+  idx = c->consts.n - 1;
+  k->tag = XI_C_STR;
+  k->pad[0] = k->pad[1] = k->pad[2] = 0;
+  k->idx = kgc;
+  k->num = (lua_Number)0;
   def = xi_new_def(c);
   if (def == XI_NODEF) return XI_NODEF;
   if (!xi_emit(c, b, XI_OP_CONST, def, XI_NODEF, XI_NODEF, idx, srcpc))
@@ -287,11 +310,53 @@ static int xi_knum(GCproto *pt, uint32_t idx, lua_Number *out,
   return 0;
 }
 
+static int xi_kstr(GCproto *pt, uint32_t idx, char *err, size_t errsz)
+{
+  GCobj *o;
+  if (idx >= pt->sizekgc) {
+    xierr(err, errsz, "string constant index out of range");
+    return 0;
+  }
+  o = xi_kgc(pt, idx);
+  if (o->gch.gct != ~LJ_TSTR) {
+    xierr(err, errsz, "constant is not a string");
+    return 0;
+  }
+  return 1;
+}
+
+static int xi_ktab(GCproto *pt, uint32_t idx, char *err, size_t errsz)
+{
+  GCobj *o;
+  if (idx >= pt->sizekgc) {
+    xierr(err, errsz, "table constant index out of range");
+    return 0;
+  }
+  o = xi_kgc(pt, idx);
+  if (o->gch.gct != ~LJ_TTAB) {
+    xierr(err, errsz, "constant is not a table template");
+    return 0;
+  }
+  return 1;
+}
+
+static int xi_check_tnew(uint32_t d, char *err, size_t errsz)
+{
+  uint32_t asize = XI_TNEW_ASIZE(d);
+  uint32_t hbits = XI_TNEW_HBITS(d);
+  if (asize > LJ_MAX_ASIZE || hbits > LJ_MAX_HBITS) {
+    xierr(err, errsz, "bad TNEW size encoding");
+    return 0;
+  }
+  return 1;
+}
+
 static int xi_is_compare(BCOp op)
 {
   switch (op) {
   case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
-  case BC_ISEQV: case BC_ISNEV: case BC_ISEQN: case BC_ISNEN:
+  case BC_ISEQV: case BC_ISNEV: case BC_ISEQS: case BC_ISNES:
+  case BC_ISEQN: case BC_ISNEN:
   case BC_ISEQP: case BC_ISNEP:
     return 1;
   default:
@@ -309,6 +374,10 @@ static int xi_op_supported(BCOp op)
   switch (op) {
   case BC_MOV: case BC_NOT: case BC_UNM:
   case BC_KSHORT: case BC_KNUM: case BC_KPRI: case BC_KNIL:
+  case BC_KSTR:
+  case BC_TNEW: case BC_TDUP:
+  case BC_TGETV: case BC_TGETS: case BC_TGETB:
+  case BC_TSETV: case BC_TSETS: case BC_TSETB:
   case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN:
   case BC_MODVN:
   case BC_ADDNV: case BC_SUBNV: case BC_MULNV: case BC_DIVNV:
@@ -318,7 +387,7 @@ static int xi_op_supported(BCOp op)
   case BC_LOOP: case BC_JMP:
   case BC_RET0: case BC_RET1:
   case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
-  case BC_ISEQV: case BC_ISNEV:
+  case BC_ISEQV: case BC_ISNEV: case BC_ISEQS: case BC_ISNES:
   case BC_ISEQN: case BC_ISNEN:
   case BC_ISEQP: case BC_ISNEP:
   case BC_IST: case BC_ISF: case BC_ISTC: case BC_ISFC:
@@ -373,9 +442,34 @@ static int xi_validate_data(LowerCtx *c, uint32_t pc, BCIns ins)
   case BC_KNUM:
     return xi_check_slot(c, a) &&
 	   xi_knum(c->pt, d, &num, c->err, c->errsz);
+  case BC_KSTR:
+    return xi_check_slot(c, a) &&
+	   xi_kstr(c->pt, d, c->err, c->errsz);
   case BC_KPRI:
     if (d > 2) { xierr(c->err, c->errsz, "bad KPRI constant"); return 0; }
     return xi_check_slot(c, a);
+  case BC_TNEW:
+    return xi_check_slot(c, a) &&
+	   xi_check_tnew(d, c->err, c->errsz);
+  case BC_TDUP:
+    return xi_check_slot(c, a) &&
+	   xi_ktab(c->pt, d, c->err, c->errsz);
+  case BC_TGETV:
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_check_slot(c, cc);
+  case BC_TGETS:
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_kstr(c->pt, cc, c->err, c->errsz);
+  case BC_TGETB:
+    return xi_check_slot(c, a) && xi_check_slot(c, b);
+  case BC_TSETV:
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_check_slot(c, cc);
+  case BC_TSETS:
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_kstr(c->pt, cc, c->err, c->errsz);
+  case BC_TSETB:
+    return xi_check_slot(c, a) && xi_check_slot(c, b);
   case BC_KNIL:
     if (a > d || d >= c->nslots) {
       xierr(c->err, c->errsz, "bad KNIL range");
@@ -412,6 +506,8 @@ static int xi_validate_term(LowerCtx *c, uint32_t pc, BCIns ins,
     case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
     case BC_ISEQV: case BC_ISNEV:
       return xi_check_slot(c, d);
+    case BC_ISEQS: case BC_ISNES:
+      return xi_kstr(c->pt, d, c->err, c->errsz);
     case BC_ISEQN: case BC_ISNEN:
       return xi_knum(c->pt, d, &num, c->err, c->errsz);
     case BC_ISEQP: case BC_ISNEP:
@@ -512,6 +608,45 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
   case BC_KSHORT: case BC_KPRI: case BC_KNUM:
     xi_emit_const_insn(c, pc, b, NULL);
     return !c->failed;
+  case BC_KSTR:
+    def = xi_emit_const_str(c, b, df, pc);
+    if (def == XI_NODEF) return 0;
+    return xi_set_slot(c, a, def);
+  case BC_TNEW:
+    def = xi_new_def(c);
+    if (!xi_emit(c, b, XI_OP_TNEW, def, XI_NODEF, XI_NODEF, df, pc))
+      return 0;
+    return xi_set_slot(c, a, def);
+  case BC_TDUP:
+    def = xi_new_def(c);
+    if (!xi_emit(c, b, XI_OP_TDUP, def, XI_NODEF, XI_NODEF, df, pc))
+      return 0;
+    return xi_set_slot(c, a, def);
+  case BC_TGETV:
+    def = xi_new_def(c);
+    if (!xi_emit(c, b, XI_OP_TGETV, def, c->current_def[bf],
+		 c->current_def[cf], 0, pc)) return 0;
+    return xi_set_slot(c, a, def);
+  case BC_TGETS:
+    def = xi_new_def(c);
+    if (!xi_emit(c, b, XI_OP_TGETS, def, c->current_def[bf],
+		 XI_NODEF, cf, pc)) return 0;
+    return xi_set_slot(c, a, def);
+  case BC_TGETB:
+    def = xi_new_def(c);
+    if (!xi_emit(c, b, XI_OP_TGETB, def, c->current_def[bf],
+		 XI_NODEF, cf, pc)) return 0;
+    return xi_set_slot(c, a, def);
+  case BC_TSETV:
+    return xi_emit(c, b, XI_OP_TSETV, XI_NODEF,
+		   c->current_def[bf], c->current_def[cf],
+		   c->current_def[a], pc);
+  case BC_TSETS:
+    return xi_emit(c, b, XI_OP_TSETS, XI_NODEF,
+		   c->current_def[bf], c->current_def[a], cf, pc);
+  case BC_TSETB:
+    return xi_emit(c, b, XI_OP_TSETB, XI_NODEF,
+		   c->current_def[bf], c->current_def[a], cf, pc);
   case BC_KNIL: {
     uint32_t s;
     def = xi_emit_const(c, b, XI_C_NIL, (lua_Number)0, pc);
@@ -585,6 +720,12 @@ static int xi_lower_compare(LowerCtx *c, uint32_t b, uint32_t pc)
     if (cdef == XI_NODEF) return 0;
     right = cdef;
     xop = (op == BC_ISEQN) ? XI_OP_EQ : XI_OP_NE;
+    break;
+  case BC_ISEQS: case BC_ISNES:
+    cdef = xi_emit_const_str(c, b, d, pc);
+    if (cdef == XI_NODEF) return 0;
+    right = cdef;
+    xop = (op == BC_ISEQS) ? XI_OP_EQ : XI_OP_NE;
     break;
   case BC_ISEQP: case BC_ISNEP:
     cdef = xi_emit_const(c, b, (uint8_t)d, (lua_Number)0, pc);
@@ -807,6 +948,148 @@ done:
   return ok;
 }
 
+/* -- Parameter entry guard analysis ------------------------------------- */
+
+/* Compute per-parameter entry guard requirements from SSA use patterns.
+** Numeric guards cover parameters whose values flow (through MOV/PHI) to
+** arithmetic or ordered comparison operands. Table guards cover parameters
+** whose values flow to a raw table read base. The analysis is independent
+** of the entry guard metadata itself, so the verifier can cross-check it.
+*/
+static int xi_compute_param_reqs(lua_State *L, const LXIR *xi, uint8_t *preq,
+				 char *err, size_t errsz)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const XIPhi *phis = xi_phis(xi);
+  const uint32_t *phiargs = xi_phiargs(xi);
+  uint32_t ndefs = xi->ndefs, nparams = xi->numparams, i, j;
+  uint8_t *kind = NULL, *dreq = NULL, *inq = NULL;
+  uint32_t *u = NULL, *q = NULL;
+  uint32_t qh = 0, qt = 0, qcap;
+  int ok = 0;
+  if (nparams) memset(preq, 0, nparams);
+  kind = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  dreq = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  inq = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  u = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  qcap = ndefs * 2 + 8;
+  q = lj_mem_newvec(L, qcap, uint32_t);
+  memset(kind, 0, ndefs ? ndefs : 1);
+  memset(dreq, 0, ndefs ? ndefs : 1);
+  memset(inq, 0, ndefs ? ndefs : 1);
+  memset(u, 0, (ndefs ? ndefs : 1) * sizeof(uint32_t));
+  for (i = 0; i < xi->nphis; i++) {
+    const XIPhi *p = &phis[i];
+    if (p->def >= ndefs) { xierr(err, errsz, "bad PHI def in guard analysis"); goto done; }
+    kind[p->def] = 1;
+    u[p->def] = i;
+  }
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t op = in->op;
+      if (in->def == XI_NODEF) continue;
+      if (in->def >= ndefs) {
+	xierr(err, errsz, "bad SSA def in guard analysis");
+	goto done;
+      }
+      if (op == XI_OP_MOV) {
+	kind[in->def] = 2;
+	u[in->def] = in->a;
+      } else if (op == XI_OP_PARAM) {
+	kind[in->def] = 3;
+	u[in->def] = in->imm;
+      } else {
+	kind[in->def] = 4;
+      }
+    }
+  }
+#define XI_ADDREQ(d, bits) do { \
+    uint32_t xd_ = (d); \
+    uint8_t nv_; \
+    if (xd_ >= ndefs) { \
+      xierr(err, errsz, "operand def out of range in guard analysis"); \
+      goto done; \
+    } \
+    nv_ = (uint8_t)(dreq[xd_] | (bits)); \
+    if (nv_ != dreq[xd_]) { \
+      dreq[xd_] = nv_; \
+      if (!inq[xd_]) { \
+	if (qt >= qcap) { \
+	  xierr(err, errsz, "guard worklist overflow"); \
+	  goto done; \
+	} \
+	inq[xd_] = 1; \
+	q[qt++] = xd_; \
+      } \
+    } \
+  } while (0)
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      switch (in->op) {
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	XI_ADDREQ(in->a, XI_PREQ_NUM);
+	XI_ADDREQ(in->b, XI_PREQ_NUM);
+	break;
+      case XI_OP_UNM:
+	XI_ADDREQ(in->a, XI_PREQ_NUM);
+	break;
+      case XI_OP_TGETV:
+	XI_ADDREQ(in->a, XI_PREQ_TAB);
+	XI_ADDREQ(in->b, 0);
+	break;
+      case XI_OP_TGETS: case XI_OP_TGETB:
+	XI_ADDREQ(in->a, XI_PREQ_TAB);
+	break;
+      default:
+	break;
+      }
+    }
+  }
+  while (qh < qt) {
+    uint32_t d = q[qh++];
+    uint8_t r = dreq[d];
+    inq[d] = 0;
+    if (kind[d] == 1) {
+      const XIPhi *p = &phis[u[d]];
+      uint32_t ai;
+      for (ai = 0; ai < p->nargs; ai++) {
+	uint32_t a = phiargs[p->arg_first + ai];
+	XI_ADDREQ(a, r);
+      }
+    } else if (kind[d] == 2) {
+      XI_ADDREQ(u[d], r);
+    } else if (kind[d] == 3) {
+      if (u[d] >= nparams) {
+	xierr(err, errsz, "PARAM slot out of range in guard analysis");
+	goto done;
+      }
+      preq[u[d]] |= r;
+    }
+  }
+#undef XI_ADDREQ
+  for (i = 0; i < nparams; i++) {
+    if (preq[i] == (XI_PREQ_NUM|XI_PREQ_TAB)) {
+      xierr(err, errsz, "conflicting parameter requirements");
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  if (kind) lj_mem_freevec(G(L), kind, ndefs ? ndefs : 1, uint8_t);
+  if (dreq) lj_mem_freevec(G(L), dreq, ndefs ? ndefs : 1, uint8_t);
+  if (inq) lj_mem_freevec(G(L), inq, ndefs ? ndefs : 1, uint8_t);
+  if (u) lj_mem_freevec(G(L), u, ndefs ? ndefs : 1, uint32_t);
+  if (q) lj_mem_freevec(G(L), q, qcap, uint32_t);
+  return ok;
+}
+
 /* -- Packing final LXIR -------------------------------------------------- */
 
 static int xi_pack(LowerCtx *c, LXIR **out)
@@ -815,7 +1098,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   uint32_t n = c->nblocks, i, j;
   size_t pos;
   uint32_t off_blocks, off_insns, off_phis, off_phiargs, off_preds;
-  uint32_t off_consts;
+  uint32_t off_consts, off_paramreq;
   LXIR *xi = NULL;
   XIBlock *xb;
   XIInsn *xins;
@@ -852,6 +1135,9 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   pos = xi_align_pos(pos);
   off_consts = (uint32_t)pos;
   pos += (size_t)c->consts.n * sizeof(XIConst);
+  pos = xi_align_pos(pos);
+  off_paramreq = (uint32_t)pos;
+  pos += (size_t)c->nparams;
   if (pos > (size_t)0xffffffffu || pos > (size_t)LJ_MAX_MEM) {
     lower_seterr(c, "XI allocation too large");
     return 0;
@@ -866,6 +1152,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xi->numparams = c->nparams;
   xi->framesize = c->nslots;
   xi->proto_sizebc = c->nbc;
+  xi->proto_sizekgc = c->pt->sizekgc;
   xi->entry = 0;
   xi->nblocks = n;
   xi->ninsns = c->total_insns;
@@ -880,6 +1167,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xi->off_phiargs = off_phiargs;
   xi->off_preds = off_preds;
   xi->off_consts = off_consts;
+  xi->off_paramreq = off_paramreq;
 
   xb = (XIBlock *)((char *)xi + off_blocks);
   xins = (XIInsn *)((char *)xi + off_insns);
@@ -925,7 +1213,16 @@ static int xi_pack(LowerCtx *c, LXIR **out)
     memcpy(xpr, c->preds, (size_t)c->npreds * sizeof(uint32_t));
   for (i = 0; i < c->consts.n; i++)
     xco[i] = ((XIConst *)c->consts.p)[i];
-  if (!lj_xi_verify(L, xi, verr, sizeof(verr))) {
+  {
+    char reqerr[128];
+    if (!xi_compute_param_reqs(L, xi, xi_paramreq_mut(xi),
+			       reqerr, sizeof(reqerr))) {
+      lj_mem_free(G(L), xi, total);
+      lower_seterr(c, reqerr[0] ? reqerr : "XI parameter guard analysis failed");
+      return 0;
+    }
+  }
+  if (!lj_xi_verify(L, c->pt, xi, verr, sizeof(verr))) {
     lj_mem_free(G(L), xi, total);
     {
       char msg[160];
@@ -979,9 +1276,15 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
     xierr(err, errsz, "upvalues are not supported");
     return 0;
   }
-  if (pt->sizekgc != 0) {
-    xierr(err, errsz, "GC constants are not supported");
-    return 0;
+  {
+    uint32_t gi;
+    for (gi = 0; gi < pt->sizekgc; gi++) {
+      GCobj *o = xi_kgc(pt, gi);
+      if (o->gch.gct != ~LJ_TSTR && o->gch.gct != ~LJ_TTAB) {
+	xierr(err, errsz, "unsupported GC constant type");
+	return 0;
+      }
+    }
   }
   if (pt->numparams > pt->framesize || pt->framesize > 255) {
     xierr(err, errsz, "bad prototype parameter/frame layout");
@@ -1313,8 +1616,12 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 	  uint32_t d = bc_d(ins), s;
 	  for (s = a; s <= d; s++)
 	    wmask[(size_t)i*wordslots + s/64] |= (uint64_t)1 << (s%64);
+	} else if (op == BC_TSETV || op == BC_TSETS || op == BC_TSETB) {
+	  /* Table store writes no register slot. */
 	} else if (op == BC_MOV || op == BC_NOT || op == BC_UNM ||
 		   op == BC_KSHORT || op == BC_KPRI || op == BC_KNUM ||
+		   op == BC_KSTR || op == BC_TNEW || op == BC_TDUP ||
+		   op == BC_TGETV || op == BC_TGETS || op == BC_TGETB ||
 		   (op >= BC_ADDVN && op <= BC_MODVV)) {
 	  if (a >= nslots) { xierr(err, errsz, "bad write slot"); goto done; }
 	  wmask[(size_t)i*wordslots + a/64] |= (uint64_t)1 << (a%64);
@@ -1487,6 +1794,7 @@ done:
 
 typedef struct VerifyCtx {
   lua_State *L;
+  GCproto *pt;
   const LXIR *xi;
   const XIBlock *blocks;
   const XIInsn *insns;
@@ -1504,10 +1812,25 @@ static int xi_vfail(VerifyCtx *v, const char *msg)
   return 0;
 }
 
-#define XI_BITS_NUM	1u
-#define XI_BITS_BOOL	2u
-#define XI_BITS_NIL	4u
-#define XI_BITS_SCALAR	7u
+#define XI_T_NIL	1u
+#define XI_T_BOOL	2u
+#define XI_T_NUM	4u
+#define XI_T_STR	8u
+#define XI_T_TAB	16u
+#define XI_T_OTH	32u
+#define XI_T_ANY	63u
+
+static int xi_vstr(VerifyCtx *v, uint32_t idx)
+{
+  if (idx >= v->pt->sizekgc) return 0;
+  return xi_kgc(v->pt, idx)->gch.gct == ~LJ_TSTR;
+}
+
+static int xi_vtab(VerifyCtx *v, uint32_t idx)
+{
+  if (idx >= v->pt->sizekgc) return 0;
+  return xi_kgc(v->pt, idx)->gch.gct == ~LJ_TTAB;
+}
 
 static int xi_v_layout(VerifyCtx *v)
 {
@@ -1515,6 +1838,7 @@ static int xi_v_layout(VerifyCtx *v)
   size_t pos;
   uint32_t off;
   if (!xi) return xi_vfail(v, "null XI IR");
+  if (!v->pt) return xi_vfail(v, "null prototype");
   if (xi->magic != LXIR_MAGIC) return xi_vfail(v, "bad XI magic");
   if (xi->version != LXIR_VERSION) return xi_vfail(v, "bad XI version");
   if (xi->size < sizeof(LXIR)) return xi_vfail(v, "XI size too small");
@@ -1536,9 +1860,12 @@ static int xi_v_layout(VerifyCtx *v)
     return xi_vfail(v, "bad frame/parameter layout");
   if (xi->proto_sizebc < 2)
     return xi_vfail(v, "bad proto bytecode size");
+  if (xi->proto_sizekgc != v->pt->sizekgc)
+    return xi_vfail(v, "proto GC constant count mismatch");
   if (xi->npreds > xi->nblocks*2)
     return xi_vfail(v, "predecessor count exceeds CFG edges");
-  pos = xi_align_pos(sizeof(LXIR));
+  pos = sizeof(LXIR);
+  pos = xi_align_pos(pos);
   off = (uint32_t)pos;
   if (xi->off_blocks != off) return xi_vfail(v, "bad block array offset");
   pos += (size_t)xi->nblocks * sizeof(XIBlock);
@@ -1562,6 +1889,10 @@ static int xi_v_layout(VerifyCtx *v)
   off = (uint32_t)pos;
   if (xi->off_consts != off) return xi_vfail(v, "bad consts offset");
   pos += (size_t)xi->nconsts * sizeof(XIConst);
+  pos = xi_align_pos(pos);
+  off = (uint32_t)pos;
+  if (xi->off_paramreq != off) return xi_vfail(v, "bad paramreq offset");
+  pos += (size_t)xi->numparams * sizeof(uint8_t);
   if (pos > 0xffffffffu || (uint32_t)pos != xi->size)
     return xi_vfail(v, "XI size does not match layout");
   return 1;
@@ -1660,7 +1991,8 @@ done:
   return ok;
 }
 
-int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
+int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
+		 char *err, size_t errsz)
 {
   VerifyCtx v;
   uint32_t n, ndefs, i, j;
@@ -1670,17 +2002,21 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
   uint32_t *da = NULL, *db = NULL, *dimm = NULL;
   uint32_t *idom = NULL;
   uint8_t *param_seen = NULL;
+  uint8_t *preq_calc = NULL;
   uint64_t *dom = NULL;
   uint8_t *dtype = NULL;
+  uint8_t *local = NULL;
   uint32_t *dephead = NULL, *depuser = NULL, *depnext = NULL;
   uint32_t *workq = NULL;
   uint8_t *inwork = NULL;
+  uint32_t *lqueue = NULL;
   uint64_t depcount = 0, depcur = 0;
   uint32_t words;
   int ok = 0;
   memset(&v, 0, sizeof(v));
-  v.L = L; v.xi = xi; v.err = err; v.errsz = errsz;
+  v.L = L; v.pt = pt; v.xi = xi; v.err = err; v.errsz = errsz;
   if (err && errsz) err[0] = '\0';
+  if (!pt) return xi_vfail(&v, "null prototype");
   if (!xi_v_layout(&v)) return 0;
   n = xi->nblocks;
   ndefs = xi->ndefs;
@@ -1690,6 +2026,19 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
   v.phiargs = xi_phiargs(xi);
   v.preds = xi_preds(xi);
   v.consts = xi_consts(xi);
+
+  /* Validate constant pool (string constants reference proto KGc strings). */
+  for (i = 0; i < xi->nconsts; i++) {
+    const XIConst *k = &v.consts[i];
+    if (k->tag > XI_C_STR)
+      return xi_vfail(&v, "bad CONST tag");
+    if (k->tag == XI_C_STR) {
+      if (!xi_vstr(&v, k->idx))
+	return xi_vfail(&v, "bad string constant index/tag");
+    } else if (k->idx != 0) {
+      return xi_vfail(&v, "bad non-string constant index");
+    }
+  }
 
   /* Structural CFG checks. */
   for (i = 0; i < n; i++) {
@@ -1711,7 +2060,7 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
       if (b->succ_pred[j] >= v.blocks[t].npreds)
 	return xi_vfail(&v, "successor pred index out of range");
       if (v.preds[v.blocks[t].first_pred + b->succ_pred[j]] != i)
-	return xi_vfail(&v, "CFG edge/predecessor mismatch");
+	return xi_vfail(&v, "CFG edge/pred mismatch");
     }
   }
   if (xi->entry >= n) return xi_vfail(&v, "entry out of range");
@@ -1743,12 +2092,16 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
   db = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
   dimm = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
   dtype = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  local = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
   param_seen = lj_mem_newvec(L, xi->numparams ? xi->numparams : 1, uint8_t);
+  preq_calc = lj_mem_newvec(L, xi->numparams ? xi->numparams : 1, uint8_t);
   for (i = 0; i < ndefs; i++) {
     owner[i] = -1; dkind[i] = 0; dop[i] = 0;
     da[i] = XI_NODEF; db[i] = XI_NODEF; dimm[i] = XI_NODEF; dtype[i] = 0;
+    local[i] = 0;
   }
   memset(param_seen, 0, xi->numparams ? xi->numparams : 1);
+  memset(preq_calc, 0, xi->numparams ? xi->numparams : 1);
 
   /* PHIs and instruction definitions/uses. */
   for (i = 0; i < n; i++) {
@@ -1758,8 +2111,10 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
     for (j = 0; j < b->nphis; j++) {
       const XIPhi *p = &v.phis[b->first_phi + j];
       uint32_t pj;
-      if (p->def >= ndefs) do { xi_vfail(&v, "PHI def out of range"); goto done; } while (0);
-      if (owner[p->def] != -1) do { xi_vfail(&v, "duplicate SSA def"); goto done; } while (0);
+      if (p->def >= ndefs)
+	do { xi_vfail(&v, "PHI def out of range"); goto done; } while (0);
+      if (owner[p->def] != -1)
+	do { xi_vfail(&v, "duplicate SSA def"); goto done; } while (0);
       owner[p->def] = (int32_t)i;
       dkind[p->def] = 1;
       dop[p->def] = 255; /* PHI marker */
@@ -1784,28 +2139,53 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
       int isterm = (op == XI_OP_BR || op == XI_OP_BRTRUE ||
 		    op == XI_OP_BRFALSE || op == XI_OP_RET0 ||
 		    op == XI_OP_RET1);
-      if (op >= XI_OP__MAX) do { xi_vfail(&v, "unknown XI opcode"); goto done; } while (0);
+      int isstore = (op == XI_OP_TSETV || op == XI_OP_TSETS ||
+		     op == XI_OP_TSETB);
+      if (op >= XI_OP__MAX)
+	do { xi_vfail(&v, "unknown XI opcode"); goto done; } while (0);
       if (in->srcpc >= xi->proto_sizebc)
 	do { xi_vfail(&v, "source map pc out of range"); goto done; } while (0);
       if (j+1 == b->ninsns) {
-	if (!isterm) do { xi_vfail(&v, "block does not end in terminator"); goto done; } while (0);
+	if (!isterm)
+	  do { xi_vfail(&v, "block does not end in terminator"); goto done; } while (0);
       } else {
-	if (isterm) do { xi_vfail(&v, "terminator before block end"); goto done; } while (0);
+	if (isterm)
+	  do { xi_vfail(&v, "terminator before block end"); goto done; } while (0);
       }
       if (op == XI_OP_BR) {
 	if (b->nsucc != 1) do { xi_vfail(&v, "BR successor count"); goto done; } while (0);
 	if (in->def != XI_NODEF) do { xi_vfail(&v, "BR has def"); goto done; } while (0);
       } else if (op == XI_OP_BRTRUE || op == XI_OP_BRFALSE) {
-	if (b->nsucc != 2) do { xi_vfail(&v, "conditional successor count"); goto done; } while (0);
+	if (b->nsucc != 2)
+	  do { xi_vfail(&v, "conditional successor count"); goto done; } while (0);
 	if (in->def != XI_NODEF) do { xi_vfail(&v, "branch has def"); goto done; } while (0);
-	if (in->a >= ndefs) do { xi_vfail(&v, "branch operand out of range"); goto done; } while (0);
+	if (in->a >= ndefs)
+	  do { xi_vfail(&v, "branch operand out of range"); goto done; } while (0);
       } else if (op == XI_OP_RET0) {
 	if (b->nsucc != 0) do { xi_vfail(&v, "RET0 successor count"); goto done; } while (0);
 	if (in->def != XI_NODEF) do { xi_vfail(&v, "RET0 has def"); goto done; } while (0);
       } else if (op == XI_OP_RET1) {
 	if (b->nsucc != 0) do { xi_vfail(&v, "RET1 successor count"); goto done; } while (0);
 	if (in->def != XI_NODEF) do { xi_vfail(&v, "RET1 has def"); goto done; } while (0);
-	if (in->a >= ndefs) do { xi_vfail(&v, "RET1 operand out of range"); goto done; } while (0);
+	if (in->a >= ndefs)
+	  do { xi_vfail(&v, "RET1 operand out of range"); goto done; } while (0);
+      } else if (isstore) {
+	if (in->def != XI_NODEF)
+	  do { xi_vfail(&v, "table store has def"); goto done; } while (0);
+	if (op == XI_OP_TSETV) {
+	  if (in->a >= ndefs || in->b >= ndefs || in->imm >= ndefs)
+	    do { xi_vfail(&v, "table store operand out of range"); goto done; } while (0);
+	} else if (op == XI_OP_TSETS) {
+	  if (in->a >= ndefs || in->b >= ndefs)
+	    do { xi_vfail(&v, "table store operand out of range"); goto done; } while (0);
+	  if (!xi_vstr(&v, in->imm))
+	    do { xi_vfail(&v, "bad table store string key"); goto done; } while (0);
+	} else { /* TSETB */
+	  if (in->a >= ndefs || in->b >= ndefs)
+	    do { xi_vfail(&v, "table store operand out of range"); goto done; } while (0);
+	  if (in->imm > 0xffu)
+	    do { xi_vfail(&v, "bad table store byte key"); goto done; } while (0);
+	}
       } else {
 	if (in->def == XI_NODEF || in->def >= ndefs)
 	  do { xi_vfail(&v, "non-terminator def out of range"); goto done; } while (0);
@@ -1827,8 +2207,6 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
 	case XI_OP_CONST:
 	  if (in->imm >= xi->nconsts)
 	    do { xi_vfail(&v, "CONST index out of range"); goto done; } while (0);
-	  if (v.consts[in->imm].tag > XI_C_NUM)
-	    do { xi_vfail(&v, "bad CONST tag"); goto done; } while (0);
 	  break;
 	case XI_OP_MOV: case XI_OP_UNM: case XI_OP_NOT:
 	  if (in->a >= ndefs) do { xi_vfail(&v, "operand out of range"); goto done; } while (0);
@@ -1839,6 +2217,32 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
 	case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
 	  if (in->a >= ndefs || in->b >= ndefs)
 	    do { xi_vfail(&v, "binary operand out of range"); goto done; } while (0);
+	  break;
+	case XI_OP_TNEW:
+	  if (in->imm > 0xffffu ||
+	      XI_TNEW_ASIZE(in->imm) > LJ_MAX_ASIZE ||
+	      XI_TNEW_HBITS(in->imm) > LJ_MAX_HBITS)
+	    do { xi_vfail(&v, "bad TNEW size encoding"); goto done; } while (0);
+	  break;
+	case XI_OP_TDUP:
+	  if (!xi_vtab(&v, in->imm))
+	    do { xi_vfail(&v, "bad TDUP table constant index/tag"); goto done; } while (0);
+	  break;
+	case XI_OP_TGETV:
+	  if (in->a >= ndefs || in->b >= ndefs)
+	    do { xi_vfail(&v, "table read operand out of range"); goto done; } while (0);
+	  break;
+	case XI_OP_TGETS:
+	  if (in->a >= ndefs)
+	    do { xi_vfail(&v, "table read operand out of range"); goto done; } while (0);
+	  if (!xi_vstr(&v, in->imm))
+	    do { xi_vfail(&v, "bad table read string key"); goto done; } while (0);
+	  break;
+	case XI_OP_TGETB:
+	  if (in->a >= ndefs)
+	    do { xi_vfail(&v, "table read operand out of range"); goto done; } while (0);
+	  if (in->imm > 0xffu)
+	    do { xi_vfail(&v, "bad table read byte key"); goto done; } while (0);
 	  break;
 	default:
 	  do { xi_vfail(&v, "unexpected non-terminator opcode"); goto done; } while (0);
@@ -1890,12 +2294,20 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
     for (j = 0; j < b->ninsns; j++) {
       const XIInsn *in = &v.insns[b->first_insn + j];
       uint32_t op = in->op;
-      uint32_t uses[2]; uint32_t nu = 0, k;
+      uint32_t uses[3]; uint32_t nu = 0, k;
       if (op == XI_OP_MOV || op == XI_OP_UNM || op == XI_OP_NOT ||
 	  op == XI_OP_BRTRUE || op == XI_OP_BRFALSE ||
 	  op == XI_OP_RET1) {
 	uses[nu++] = in->a;
-      } else if ((op >= XI_OP_ADD && op <= XI_OP_GE)) {
+      } else if (op >= XI_OP_ADD && op <= XI_OP_GE) {
+	uses[nu++] = in->a; uses[nu++] = in->b;
+      } else if (op == XI_OP_TGETV) {
+	uses[nu++] = in->a; uses[nu++] = in->b;
+      } else if (op == XI_OP_TGETS || op == XI_OP_TGETB) {
+	uses[nu++] = in->a;
+      } else if (op == XI_OP_TSETV) {
+	uses[nu++] = in->a; uses[nu++] = in->b; uses[nu++] = in->imm;
+      } else if (op == XI_OP_TSETS || op == XI_OP_TSETB) {
 	uses[nu++] = in->a; uses[nu++] = in->b;
       }
       for (k = 0; k < nu; k++) {
@@ -1907,7 +2319,8 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
     }
   }
 #undef XI_DOM
-  /* Abstract type inference over SSA defs (worklist). */
+
+  /* Build dependency graph for MOV/PHI value propagation. */
   depcount = 0;
   for (i = 0; i < ndefs; i++) {
     if (dkind[i] == 2 && dop[i] == XI_OP_MOV) depcount++;
@@ -1927,24 +2340,94 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
     } else if (dkind[i] == 1) {
       for (j = 0; j < db[i]; j++) {
 	uint32_t src = v.phiargs[da[i] + j];
+	if (src >= ndefs)
+	  do { xi_vfail(&v, "PHI arg def out of range"); goto done; } while (0);
 	depuser[depcur] = i;
 	depnext[depcur] = dephead[src];
 	dephead[src] = (uint32_t)depcur++;
       }
     }
   }
-  workq = lj_mem_newvec(L, ndefs*4+8, uint32_t);
+
+  /* Local table provenance (must be TNEW/TDUP, propagated through MOV and
+  ** PHI where all incoming defs are local). Greatest fixed point by
+  ** propagating non-local defs to dependent MOV/PHI defs.
+  */
+  for (i = 0; i < ndefs; i++) {
+    if (dkind[i] == 2 && (dop[i] == XI_OP_TNEW || dop[i] == XI_OP_TDUP ||
+			  dop[i] == XI_OP_MOV))
+      local[i] = 1;
+    else if (dkind[i] == 1)
+      local[i] = 1;
+    else
+      local[i] = 0;
+  }
+  lqueue = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  {
+    uint32_t lh = 0, lt = 0;
+    for (i = 0; i < ndefs; i++) {
+      if (!local[i]) lqueue[lt++] = i;
+    }
+    while (lh < lt) {
+      uint32_t d = lqueue[lh++];
+      uint32_t e;
+      for (e = dephead[d]; e != XI_NODEF; e = depnext[e]) {
+	uint32_t u = depuser[e];
+	if (local[u]) {
+	  local[u] = 0;
+	  lqueue[lt++] = u;
+	}
+      }
+    }
+  }
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &v.blocks[i];
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &v.insns[bl->first_insn + j];
+      if (in->op == XI_OP_TSETV || in->op == XI_OP_TSETS ||
+	  in->op == XI_OP_TSETB) {
+	if (!local[in->a])
+	  do { xi_vfail(&v, "table store base is not a local table"); goto done; } while (0);
+      }
+    }
+  }
+
+  /* Entry parameter guard metadata must match derived requirements. */
+  {
+    char reqerr[128];
+    if (!xi_compute_param_reqs(L, xi, preq_calc, reqerr, sizeof(reqerr)))
+      do { xi_vfail(&v, reqerr[0] ? reqerr : "parameter guard analysis failed"); goto done; } while (0);
+    for (i = 0; i < xi->numparams; i++) {
+      if (preq_calc[i] == (XI_PREQ_NUM|XI_PREQ_TAB))
+	do { xi_vfail(&v, "conflicting parameter requirements"); goto done; } while (0);
+      if (preq_calc[i] != xi_paramreq(xi)[i])
+	do { xi_vfail(&v, "bad parameter guard metadata"); goto done; } while (0);
+    }
+  }
+
+  /* Abstract type inference over SSA defs (worklist). */
+  workq = lj_mem_newvec(L, ndefs + 8, uint32_t);
   inwork = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
   memset(inwork, 0, ndefs ? ndefs : 1);
   {
-    uint32_t qh = 0, qt = 0;
-    for (i = 0; i < ndefs; i++) {
-      workq[qt++] = i; inwork[i] = 1;
-    }
-    while (qh < qt) {
+    uint32_t qcap = ndefs + 8;
+    uint32_t qh = 0, qt = 0, qn = 0;
+#define XI_ENQ(x) do { \
+    uint32_t ex_ = (x); \
+    if (!inwork[ex_]) { \
+      inwork[ex_] = 1; \
+      workq[qt++] = ex_; \
+      if (qt == qcap) qt = 0; \
+      qn++; \
+    } \
+  } while (0)
+    for (i = 0; i < ndefs; i++) XI_ENQ(i);
+    while (qn) {
       uint32_t d = workq[qh++];
       uint8_t nt = 0;
       uint8_t old = dtype[d];
+      if (qh == qcap) qh = 0;
+      qn--;
       inwork[d] = 0;
       if (dkind[d] == 1) {
 	uint32_t ai;
@@ -1952,95 +2435,106 @@ int lj_xi_verify(lua_State *L, const LXIR *xi, char *err, size_t errsz)
 	  nt |= dtype[v.phiargs[da[d] + ai]];
       } else {
 	switch (dop[d]) {
-	case XI_OP_PARAM: nt = XI_BITS_NUM; break;
+	case XI_OP_PARAM: {
+	  uint8_t r = preq_calc[dimm[d]];
+	  nt = (r & XI_PREQ_NUM) ? XI_T_NUM :
+	       (r & XI_PREQ_TAB) ? XI_T_TAB : XI_T_ANY;
+	  break;
+	  }
 	case XI_OP_CONST: {
 	  uint8_t tag = v.consts[dimm[d]].tag;
-	  nt = (tag == XI_C_NUM) ? XI_BITS_NUM :
-	       (tag == XI_C_NIL ? XI_BITS_NIL : XI_BITS_BOOL);
+	  nt = (tag == XI_C_NUM) ? XI_T_NUM :
+	       (tag == XI_C_NIL) ? XI_T_NIL :
+	       (tag == XI_C_STR) ? XI_T_STR : XI_T_BOOL;
 	  break;
-	}
+	  }
 	case XI_OP_MOV: nt = dtype[da[d]]; break;
+	case XI_OP_TNEW: case XI_OP_TDUP: nt = XI_T_TAB; break;
+	case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB:
+	  nt = XI_T_ANY; break;
 	case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
 	case XI_OP_DIV: case XI_OP_MOD: case XI_OP_UNM:
-	  nt = XI_BITS_NUM; break;
+	  nt = XI_T_NUM; break;
 	case XI_OP_EQ: case XI_OP_NE: case XI_OP_LT:
 	case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
 	case XI_OP_NOT:
-	  nt = XI_BITS_BOOL; break;
+	  nt = XI_T_BOOL; break;
 	default: nt = 0; break;
 	}
       }
       nt |= old;
       if (nt != old) {
-	uint8_t bit = (uint8_t)(nt & ~old);
 	uint32_t e;
 	dtype[d] = nt;
-	(void)bit;
-	for (e = dephead[d]; e != XI_NODEF; e = depnext[e]) {
-	  uint32_t u = depuser[e];
-	  if (!inwork[u]) {
-	    if (qt >= ndefs*4+8) { xi_vfail(&v, "type worklist overflow"); goto done; }
-	    inwork[u] = 1;
-	    workq[qt++] = u;
-	  }
-	}
+	for (e = dephead[d]; e != XI_NODEF; e = depnext[e])
+	  XI_ENQ(depuser[e]);
       }
     }
+#undef XI_ENQ
+  }
+  for (i = 0; i < ndefs; i++) {
+    if (dtype[i] == 0 || (dtype[i] & ~XI_T_ANY) != 0)
+      do { xi_vfail(&v, "untyped or invalid SSA value"); goto done; } while (0);
   }
   /* Check types of every instruction and def. */
   {
     uint32_t b;
-    for (i = 0; i < ndefs; i++) {
-      if (dtype[i] == 0 || (dtype[i] & ~XI_BITS_SCALAR) != 0)
-	do { xi_vfail(&v, "untyped or invalid SSA value"); goto done; } while (0);
-    }
     for (b = 0; b < n; b++) {
       const XIBlock *bl = &v.blocks[b];
       for (j = 0; j < bl->ninsns; j++) {
 	const XIInsn *in = &v.insns[bl->first_insn + j];
 	uint32_t op = in->op;
-	uint32_t ta = XI_NODEF, tb = XI_NODEF;
 	if (op == XI_OP_PARAM) {
-	  if (dtype[in->def] != XI_BITS_NUM)
+	  uint8_t r = preq_calc[in->imm];
+	  uint8_t want = (r & XI_PREQ_NUM) ? XI_T_NUM :
+			 (r & XI_PREQ_TAB) ? XI_T_TAB : XI_T_ANY;
+	  if (dtype[in->def] != want)
 	    do { xi_vfail(&v, "bad PARAM type"); goto done; } while (0);
 	} else if (op == XI_OP_CONST) {
 	  uint8_t tag = v.consts[in->imm].tag;
-	  uint8_t want = (tag == XI_C_NUM) ? XI_BITS_NUM :
-			 (tag == XI_C_NIL) ? XI_BITS_NIL : XI_BITS_BOOL;
+	  uint8_t want = (tag == XI_C_NUM) ? XI_T_NUM :
+			 (tag == XI_C_NIL) ? XI_T_NIL :
+			 (tag == XI_C_STR) ? XI_T_STR : XI_T_BOOL;
 	  if (dtype[in->def] != want)
 	    do { xi_vfail(&v, "bad CONST type"); goto done; } while (0);
 	} else if (op == XI_OP_MOV) {
 	  if (dtype[in->def] != dtype[in->a])
 	    do { xi_vfail(&v, "bad MOV type"); goto done; } while (0);
+	} else if (op == XI_OP_TNEW || op == XI_OP_TDUP) {
+	  if (dtype[in->def] != XI_T_TAB)
+	    do { xi_vfail(&v, "bad table allocation type"); goto done; } while (0);
+	} else if (op == XI_OP_TGETV || op == XI_OP_TGETS ||
+			   op == XI_OP_TGETB) {
+	  if ((dtype[in->a] & XI_T_TAB) == 0)
+	    do { xi_vfail(&v, "bad table read base type"); goto done; } while (0);
+	  if (dtype[in->def] != XI_T_ANY)
+	    do { xi_vfail(&v, "bad table read type"); goto done; } while (0);
+	} else if (op == XI_OP_TSETV || op == XI_OP_TSETS ||
+			   op == XI_OP_TSETB) {
+	  if ((dtype[in->a] & XI_T_TAB) == 0)
+	    do { xi_vfail(&v, "bad table store base type"); goto done; } while (0);
 	} else if (op == XI_OP_ADD || op == XI_OP_SUB || op == XI_OP_MUL ||
 		   op == XI_OP_DIV || op == XI_OP_MOD) {
-	  ta = dtype[in->a]; tb = dtype[in->b];
-	  if (ta != XI_BITS_NUM || tb != XI_BITS_NUM ||
-	      dtype[in->def] != XI_BITS_NUM)
+	  if ((dtype[in->a] & XI_T_NUM) == 0 ||
+	      (dtype[in->b] & XI_T_NUM) == 0 ||
+	      dtype[in->def] != XI_T_NUM)
 	    do { xi_vfail(&v, "bad arithmetic operand type"); goto done; } while (0);
 	} else if (op == XI_OP_UNM) {
-	  if (dtype[in->a] != XI_BITS_NUM || dtype[in->def] != XI_BITS_NUM)
+	  if ((dtype[in->a] & XI_T_NUM) == 0 ||
+	      dtype[in->def] != XI_T_NUM)
 	    do { xi_vfail(&v, "bad UNM operand type"); goto done; } while (0);
 	} else if (op == XI_OP_LT || op == XI_OP_LE ||
-			   op == XI_OP_GT || op == XI_OP_GE) {
-	  if (dtype[in->a] != XI_BITS_NUM || dtype[in->b] != XI_BITS_NUM ||
-	      dtype[in->def] != XI_BITS_BOOL)
+		   op == XI_OP_GT || op == XI_OP_GE) {
+	  if ((dtype[in->a] & XI_T_NUM) == 0 ||
+	      (dtype[in->b] & XI_T_NUM) == 0 ||
+	      dtype[in->def] != XI_T_BOOL)
 	    do { xi_vfail(&v, "bad ordered comparison type"); goto done; } while (0);
 	} else if (op == XI_OP_EQ || op == XI_OP_NE) {
-	  if ((dtype[in->a] & ~XI_BITS_SCALAR) ||
-	      (dtype[in->b] & ~XI_BITS_SCALAR) ||
-	      dtype[in->def] != XI_BITS_BOOL)
+	  if (dtype[in->def] != XI_T_BOOL)
 	    do { xi_vfail(&v, "bad equality comparison type"); goto done; } while (0);
 	} else if (op == XI_OP_NOT) {
-	  if ((dtype[in->a] & ~XI_BITS_SCALAR) ||
-	      dtype[in->def] != XI_BITS_BOOL)
+	  if (dtype[in->def] != XI_T_BOOL)
 	    do { xi_vfail(&v, "bad NOT operand type"); goto done; } while (0);
-	} else if (op == XI_OP_BRTRUE || op == XI_OP_BRFALSE) {
-	  if (dtype[in->a] & ~XI_BITS_SCALAR)
-	    do { xi_vfail(&v, "bad branch operand type"); goto done; } while (0);
-	} else if (op == XI_OP_RET1) {
-	  if (dtype[in->a] & ~XI_BITS_SCALAR)
-	    do { xi_vfail(&v, "bad return operand type"); goto done; } while (0);
 	}
       }
     }
@@ -2054,14 +2548,17 @@ done:
   if (db) lj_mem_freevec(G(L), db, ndefs ? ndefs : 1, uint32_t);
   if (dimm) lj_mem_freevec(G(L), dimm, ndefs ? ndefs : 1, uint32_t);
   if (dtype) lj_mem_freevec(G(L), dtype, ndefs ? ndefs : 1, uint8_t);
+  if (local) lj_mem_freevec(G(L), local, ndefs ? ndefs : 1, uint8_t);
   if (param_seen) lj_mem_freevec(G(L), param_seen, xi->numparams ? xi->numparams : 1, uint8_t);
+  if (preq_calc) lj_mem_freevec(G(L), preq_calc, xi->numparams ? xi->numparams : 1, uint8_t);
   if (idom) lj_mem_freevec(G(L), idom, n, uint32_t);
   if (dom) lj_mem_freevec(G(L), dom, (size_t)n * words, uint64_t);
   if (dephead) lj_mem_freevec(G(L), dephead, ndefs ? ndefs : 1, uint32_t);
   if (depuser) lj_mem_freevec(G(L), depuser, depcount ? (uint32_t)depcount : 1, uint32_t);
   if (depnext) lj_mem_freevec(G(L), depnext, depcount ? (uint32_t)depcount : 1, uint32_t);
-  if (workq) lj_mem_freevec(G(L), workq, ndefs*4+8, uint32_t);
+  if (workq) lj_mem_freevec(G(L), workq, ndefs + 8, uint32_t);
   if (inwork) lj_mem_freevec(G(L), inwork, ndefs ? ndefs : 1, uint8_t);
+  if (lqueue) lj_mem_freevec(G(L), lqueue, ndefs ? ndefs : 1, uint32_t);
   return ok;
 }
 
@@ -2072,6 +2569,59 @@ typedef union XIBuf {
   unsigned char b[2048];
 } XIBuf;
 
+static size_t xi_selftest_setup(unsigned char *buf,
+				uint32_t nblocks, uint32_t ninsns,
+				uint32_t nphis, uint32_t nphiargs,
+				uint32_t npreds, uint32_t nconsts,
+				uint32_t nparams, uint32_t nslots)
+{
+  LXIR *xi = (LXIR *)buf;
+  size_t pos;
+  memset(buf, 0, sizeof(XIBuf));
+  pos = sizeof(LXIR);
+  pos = xi_align_pos(pos);
+  xi->off_blocks = (uint32_t)pos; pos += (size_t)nblocks * sizeof(XIBlock);
+  pos = xi_align_pos(pos);
+  xi->off_insns = (uint32_t)pos; pos += (size_t)ninsns * sizeof(XIInsn);
+  pos = xi_align_pos(pos);
+  xi->off_phis = (uint32_t)pos; pos += (size_t)nphis * sizeof(XIPhi);
+  pos = xi_align_pos(pos);
+  xi->off_phiargs = (uint32_t)pos; pos += (size_t)nphiargs * sizeof(uint32_t);
+  pos = xi_align_pos(pos);
+  xi->off_preds = (uint32_t)pos; pos += (size_t)npreds * sizeof(uint32_t);
+  pos = xi_align_pos(pos);
+  xi->off_consts = (uint32_t)pos; pos += (size_t)nconsts * sizeof(XIConst);
+  pos = xi_align_pos(pos);
+  xi->off_paramreq = (uint32_t)pos; pos += (size_t)nparams;
+  xi->magic = LXIR_MAGIC;
+  xi->version = LXIR_VERSION;
+  xi->flags = 0;
+  xi->size = (uint32_t)pos;
+  xi->numparams = nparams;
+  xi->framesize = nslots;
+  xi->proto_sizebc = 64;
+  xi->proto_sizekgc = 1;
+  xi->entry = 0;
+  xi->nblocks = nblocks;
+  xi->ninsns = ninsns;
+  xi->nphis = nphis;
+  xi->nphiargs = nphiargs;
+  xi->npreds = npreds;
+  xi->nconsts = nconsts;
+  xi->ndefs = 0;
+  return pos;
+}
+
+static void xi_selftest_fakeproto(GCproto *pt, GCRef *kref, GCobj *str)
+{
+  memset(pt, 0, sizeof(*pt));
+  memset(kref, 0, 2 * sizeof(GCRef));
+  setgcref(kref[0], str);
+  setmref(pt->k, &kref[1]);
+  pt->sizekgc = 1;
+  pt->sizebc = 64;
+}
+
 /* Build a small known-good diamond CFG:
 ** B0: param d0; const 0 d1; lt d2=d0<d1; brt d2 -> B1/B2
 ** B1: const 1 d3; br -> B3
@@ -2081,41 +2631,20 @@ typedef union XIBuf {
 static size_t xi_selftest_base(unsigned char *buf)
 {
   LXIR *xi = (LXIR *)buf;
-  size_t pos;
-  uint32_t off_blocks, off_insns, off_phis, off_phiargs, off_preds, off_consts;
   XIBlock *bl;
   XIInsn *in;
   XIPhi *ph;
   uint32_t *pa, *pr;
   XIConst *co;
-  memset(buf, 0, 2048);
-  pos = sizeof(LXIR);
-  pos = xi_align_pos(pos);
-  off_blocks = (uint32_t)pos; pos += 4*sizeof(XIBlock);
-  pos = xi_align_pos(pos);
-  off_insns = (uint32_t)pos; pos += 9*sizeof(XIInsn);
-  pos = xi_align_pos(pos);
-  off_phis = (uint32_t)pos; pos += 1*sizeof(XIPhi);
-  pos = xi_align_pos(pos);
-  off_phiargs = (uint32_t)pos; pos += 2*sizeof(uint32_t);
-  pos = xi_align_pos(pos);
-  off_preds = (uint32_t)pos; pos += 4*sizeof(uint32_t);
-  pos = xi_align_pos(pos);
-  off_consts = (uint32_t)pos; pos += 3*sizeof(XIConst);
-  xi->magic = LXIR_MAGIC; xi->version = LXIR_VERSION; xi->flags = 0;
-  xi->size = (uint32_t)pos;
-  xi->numparams = 1; xi->framesize = 2; xi->proto_sizebc = 8;
-  xi->entry = 0; xi->nblocks = 4; xi->ninsns = 9; xi->nphis = 1;
-  xi->nphiargs = 2; xi->npreds = 4; xi->nconsts = 3; xi->ndefs = 6;
-  xi->off_blocks = off_blocks; xi->off_insns = off_insns;
-  xi->off_phis = off_phis; xi->off_phiargs = off_phiargs;
-  xi->off_preds = off_preds; xi->off_consts = off_consts;
-  bl = (XIBlock *)(buf + off_blocks);
-  in = (XIInsn *)(buf + off_insns);
-  ph = (XIPhi *)(buf + off_phis);
-  pa = (uint32_t *)(buf + off_phiargs);
-  pr = (uint32_t *)(buf + off_preds);
-  co = (XIConst *)(buf + off_consts);
+  xi_selftest_setup(buf, 4, 9, 1, 2, 4, 3, 1, 2);
+  xi->ndefs = 6;
+  xi_paramreq_mut(xi)[0] = XI_PREQ_NUM;
+  bl = (XIBlock *)(buf + xi->off_blocks);
+  in = (XIInsn *)(buf + xi->off_insns);
+  ph = (XIPhi *)(buf + xi->off_phis);
+  pa = (uint32_t *)(buf + xi->off_phiargs);
+  pr = (uint32_t *)(buf + xi->off_preds);
+  co = (XIConst *)(buf + xi->off_consts);
   bl[0].first_insn = 0; bl[0].ninsns = 4; bl[0].first_phi = 0; bl[0].nphis = 0;
   bl[0].first_pred = 0; bl[0].npreds = 0; bl[0].nsucc = 2;
   bl[0].succ[0] = 1; bl[0].succ[1] = 2; bl[0].succ_pred[0] = 0; bl[0].succ_pred[1] = 0;
@@ -2142,29 +2671,125 @@ static size_t xi_selftest_base(unsigned char *buf)
   co[0].tag = XI_C_NUM; co[0].num = 0;
   co[1].tag = XI_C_NUM; co[1].num = 1;
   co[2].tag = XI_C_NUM; co[2].num = 2;
-  return pos;
+  return xi->size;
+}
+
+/* Known-good single-block M1 template:
+** param d0; const "x" d1; tnew d2; tset d2["x"]=d0; tget d3=d2["x"]; ret d3
+*/
+static size_t xi_selftest_m1(unsigned char *buf)
+{
+  LXIR *xi = (LXIR *)buf;
+  XIBlock *bl;
+  XIInsn *in;
+  XIConst *co;
+  xi_selftest_setup(buf, 1, 6, 0, 0, 0, 1, 1, 2);
+  xi->ndefs = 4;
+  bl = (XIBlock *)(buf + xi->off_blocks);
+  in = (XIInsn *)(buf + xi->off_insns);
+  co = (XIConst *)(buf + xi->off_consts);
+  bl[0].first_insn = 0; bl[0].ninsns = 6; bl[0].nsucc = 0;
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 1, 1 };
+  in[1] = (XIInsn){ XI_OP_CONST, 1, XI_NODEF, XI_NODEF, 0, 2, 2 };
+  in[2] = (XIInsn){ XI_OP_TNEW, 2, XI_NODEF, XI_NODEF, 0, 3, 3 };
+  in[3] = (XIInsn){ XI_OP_TSETS, XI_NODEF, 2, 0, 0, 4, 4 };
+  in[4] = (XIInsn){ XI_OP_TGETS, 3, 2, XI_NODEF, 0, 5, 5 };
+  in[5] = (XIInsn){ XI_OP_RET1, XI_NODEF, 3, XI_NODEF, 0, 6, 6 };
+  co[0].tag = XI_C_STR; co[0].idx = 0; co[0].num = 0;
+  return xi->size;
+}
+
+/* Known-good diamond M1 template with local-table PHI + table store:
+** B0: param d0; tnew d1; brt d0 -> B1/B2
+** B1: mov d2=d1; br -> B3
+** B2: tnew d3; br -> B3
+** B3: phi d4(d2,d3); tset d4["x"]=d0; ret d4
+*/
+static size_t xi_selftest_m1phi(unsigned char *buf)
+{
+  LXIR *xi = (LXIR *)buf;
+  XIBlock *bl;
+  XIInsn *in;
+  XIPhi *ph;
+  uint32_t *pa, *pr;
+  XIConst *co;
+  xi_selftest_setup(buf, 4, 9, 1, 2, 4, 1, 1, 2);
+  xi->ndefs = 5;
+  bl = (XIBlock *)(buf + xi->off_blocks);
+  in = (XIInsn *)(buf + xi->off_insns);
+  ph = (XIPhi *)(buf + xi->off_phis);
+  pa = (uint32_t *)(buf + xi->off_phiargs);
+  pr = (uint32_t *)(buf + xi->off_preds);
+  co = (XIConst *)(buf + xi->off_consts);
+  bl[0].first_insn = 0; bl[0].ninsns = 3; bl[0].first_pred = 0; bl[0].npreds = 0;
+  bl[0].nsucc = 2; bl[0].succ[0] = 1; bl[0].succ[1] = 2;
+  bl[0].succ_pred[0] = 0; bl[0].succ_pred[1] = 0;
+  bl[1].first_insn = 3; bl[1].ninsns = 2; bl[1].first_pred = 0; bl[1].npreds = 1;
+  bl[1].nsucc = 1; bl[1].succ[0] = 3; bl[1].succ_pred[0] = 0;
+  bl[2].first_insn = 5; bl[2].ninsns = 2; bl[2].first_pred = 1; bl[2].npreds = 1;
+  bl[2].nsucc = 1; bl[2].succ[0] = 3; bl[2].succ_pred[0] = 1;
+  bl[3].first_insn = 7; bl[3].ninsns = 2; bl[3].first_phi = 0; bl[3].nphis = 1;
+  bl[3].first_pred = 2; bl[3].npreds = 2; bl[3].nsucc = 0;
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 1, 1 };
+  in[1] = (XIInsn){ XI_OP_TNEW, 1, XI_NODEF, XI_NODEF, 0, 2, 2 };
+  in[2] = (XIInsn){ XI_OP_BRTRUE, XI_NODEF, 0, XI_NODEF, 0, 3, 3 };
+  in[3] = (XIInsn){ XI_OP_MOV, 2, 1, XI_NODEF, 0, 4, 4 };
+  in[4] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 5, 5 };
+  in[5] = (XIInsn){ XI_OP_TNEW, 3, XI_NODEF, XI_NODEF, 0, 6, 6 };
+  in[6] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 7, 7 };
+  in[7] = (XIInsn){ XI_OP_TSETS, XI_NODEF, 4, 0, 0, 8, 8 };
+  in[8] = (XIInsn){ XI_OP_RET1, XI_NODEF, 4, XI_NODEF, 0, 9, 9 };
+  ph[0].def = 4; ph[0].arg_first = 0; ph[0].nargs = 2; ph[0].slot = 1;
+  pa[0] = 2; pa[1] = 3;
+  pr[0] = 0; pr[1] = 0; pr[2] = 1; pr[3] = 2;
+  co[0].tag = XI_C_STR; co[0].idx = 0; co[0].num = 0;
+  return xi->size;
 }
 
 int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz)
 {
   XIBuf base, mut;
   LXIR *xi;
+  GCproto fakep;
+  GCRef kref[2];
+  GCobj *str;
   char verr[128];
   int k;
   if (err && errsz) err[0] = '\0';
+  lua_pushliteral(L, "xi");
+  str = obj2gco(strV(L->top-1));
+  xi_selftest_fakeproto(&fakep, kref, str);
+
   xi_selftest_base(base.b);
-  if (!lj_xi_verify(L, (const LXIR *)base.b, verr, sizeof(verr))) {
+  if (!lj_xi_verify(L, &fakep, (const LXIR *)base.b, verr, sizeof(verr))) {
     if (err && errsz)
       snprintf(err, errsz, "known-good template rejected: %s", verr);
+    L->top--;
     return 0;
   }
+  xi_selftest_m1(base.b);
+  if (!lj_xi_verify(L, &fakep, (const LXIR *)base.b, verr, sizeof(verr))) {
+    if (err && errsz)
+      snprintf(err, errsz, "known-good M1 template rejected: %s", verr);
+    L->top--;
+    return 0;
+  }
+  xi_selftest_m1phi(base.b);
+  if (!lj_xi_verify(L, &fakep, (const LXIR *)base.b, verr, sizeof(verr))) {
+    if (err && errsz)
+      snprintf(err, errsz, "known-good M1 PHI template rejected: %s", verr);
+    L->top--;
+    return 0;
+  }
+  xi_selftest_base(base.b);
 #define XI_NEG(casename, code) do { \
     memcpy(mut.b, base.b, sizeof(base.b)); \
     xi = (LXIR *)mut.b; \
     code; \
-    if (lj_xi_verify(L, xi, verr, sizeof(verr))) { \
+    if (lj_xi_verify(L, &fakep, xi, verr, sizeof(verr))) { \
       if (err && errsz) \
 	snprintf(err, errsz, "negative case accepted: %s", casename); \
+      L->top--; \
       return 0; \
     } \
   } while (0)
@@ -2198,6 +2823,25 @@ int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz)
   });
   XI_NEG("bad CONST tag", ((XIConst *)(mut.b + xi->off_consts))[0].tag = 9);
   XI_NEG("bad block instruction range", ((XIBlock *)(mut.b + xi->off_blocks))[1].first_insn = 99);
+  XI_NEG("bad parameter guard metadata", xi_paramreq_mut(xi)[0] = XI_PREQ_TAB);
+
+  /* M1 table/string/PHI negative mutations. */
+  xi_selftest_m1(base.b);
+  XI_NEG("bad string const tag", ((XIConst *)(mut.b + xi->off_consts))[0].tag = 9);
+  XI_NEG("bad string const index", ((XIConst *)(mut.b + xi->off_consts))[0].idx = 99);
+  XI_NEG("bad TNEW hbits", ((XIInsn *)(mut.b + xi->off_insns))[2].imm =
+	 (uint32_t)(LJ_MAX_HBITS+1) << 11);
+  XI_NEG("bad table read base type", ((XIInsn *)(mut.b + xi->off_insns))[4].a = 1);
+  XI_NEG("illegal table set to non-local", ((XIInsn *)(mut.b + xi->off_insns))[3].a = 0);
+  XI_NEG("invalid table read operand def", ((XIInsn *)(mut.b + xi->off_insns))[4].a = 99);
+  XI_NEG("invalid table store operand def", ((XIInsn *)(mut.b + xi->off_insns))[3].b = 99);
+  XI_NEG("bad TGETS string key index", ((XIInsn *)(mut.b + xi->off_insns))[4].imm = 1);
+  XI_NEG("bad TSETS string key index", ((XIInsn *)(mut.b + xi->off_insns))[3].imm = 1);
+
+  xi_selftest_m1phi(base.b);
+  XI_NEG("bad PHI local-table merge",
+	 ((uint32_t *)(mut.b + xi->off_phiargs))[0] = 0);
 #undef XI_NEG
+  L->top--;
   return 1;
 }

@@ -1,10 +1,12 @@
 /*
-** XI-SSA runtime, Lua API and statistics (M0 subset).
+** XI-SSA runtime, Lua API and statistics (M1 subset).
 ** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 **
 ** Executes immutable XI IR over real Lua TValue stack slots. The wrapper
 ** never re-enters the bytecode interpreter on its XI path: unsupported
-** argument types fall back to the original Lua function before any effect.
+** argument types fall back to the original Lua function before any XI
+** effect; mid-run guards fall back safely because XI can only mutate
+** tables allocated by the same call.
 */
 
 #define lj_xi_c
@@ -24,7 +26,11 @@
 #include "lj_lib.h"
 #include "lj_ir.h"
 #include "lj_vm.h"
+#include "lj_tab.h"
+#include "lj_str.h"
 #include "lj_xi.h"
+
+#define XI_EXEC_FALLBACK	(-1)
 
 /* -- Statistics ---------------------------------------------------------- */
 
@@ -35,11 +41,13 @@ typedef struct XIStats {
   uint64_t executed;
   uint64_t xi_insns;
   uint64_t reused;
+  uint64_t midfallbacks;
+  uint64_t deopts;
 } XIStats;
 
 static XIStats xi_stats;
 
-/* -- Numeric / boolean helpers ------------------------------------------- */
+/* -- Numeric / boolean / primitive helpers ------------------------------- */
 
 static LJ_AINLINE lua_Number xi_tonum(cTValue *o)
 {
@@ -53,31 +61,61 @@ static LJ_AINLINE int xi_truthy(cTValue *o)
   return !tvisnil(o) && !tvisfalse(o);
 }
 
-static int xi_equal(cTValue *a, cTValue *b)
+/* Raw primitive equality support. Returns 0 to request fallback. */
+static int xi_equal_dyn(cTValue *a, cTValue *b, int *res)
 {
-  if (tvisnumber(a) && tvisnumber(b)) {
-    lua_Number x = xi_tonum(a), y = xi_tonum(b);
-    return x == y;
+  if ((tvisnil(a) || tvisbool(a) || tvisnumber(a) || tvisstr(a)) &&
+      (tvisnil(b) || tvisbool(b) || tvisnumber(b) || tvisstr(b))) {
+    if (tvisnumber(a) && tvisnumber(b)) {
+      *res = (xi_tonum(a) == xi_tonum(b));
+    } else if (tvisnil(a) || tvisnil(b)) {
+      *res = (tvisnil(a) && tvisnil(b));
+    } else if (tvisbool(a)) {
+      *res = (tvisbool(b) && boolV(a) == boolV(b));
+    } else if (tvisstr(a)) {
+      *res = (tvisstr(b) && lj_str_cmp(strV(a), strV(b)) == 0);
+    } else {
+      *res = 0;  /* Different primitive types are never equal. */
+    }
+    return 1;
   }
-  if (tvisnil(a)) return tvisnil(b);
-  if (tvisbool(a)) return tvisbool(b) && boolV(a) == boolV(b);
   return 0;
 }
 
-static LJ_AINLINE void xi_set_const(TValue *o, const XIConst *k)
+/* Keys accepted by raw TGETV/TSETV guards. Unsupported keys fall back. */
+static LJ_AINLINE int xi_key_ok(cTValue *o)
+{
+  if (tvisstr(o) || tvisbool(o) || tvisint(o))
+    return 1;
+  if (tvisnum(o))
+    return !tvisnan(o);
+  return 0;
+}
+
+static int xi_set_const(lua_State *L, TValue *o, const XIConst *k,
+			GCproto *pt)
 {
   switch (k->tag) {
-  case XI_C_NIL: setnilV(o); break;
-  case XI_C_FALSE: setboolV(o, 0); break;
-  case XI_C_TRUE: setboolV(o, 1); break;
-  case XI_C_NUM: setnumV(o, k->num); break;
-  default: setnilV(o); break;  /* verifier prevents this */
+  case XI_C_NIL: setnilV(o); return 1;
+  case XI_C_FALSE: setboolV(o, 0); return 1;
+  case XI_C_TRUE: setboolV(o, 1); return 1;
+  case XI_C_NUM: setnumV(o, k->num); return 1;
+  case XI_C_STR: {
+    GCobj *g;
+    if (!pt || k->idx >= pt->sizekgc) return 0;
+    g = xi_kgc(pt, k->idx);
+    if (g->gch.gct != ~LJ_TSTR) return 0;
+    setstrV(L, o, gco2str(g));
+    return 1;
+    }
+  default:
+    return 0;
   }
 }
 
 /* -- Bytecode-free XI execution ------------------------------------------ */
 
-static int xi_exec(lua_State *L, const LXIR *xi, int nargs)
+static int xi_exec(lua_State *L, GCproto *pt, const LXIR *xi, int nargs)
 {
   const XIBlock *blocks = xi_blocks(xi);
   const XIInsn *insns = xi_insns(xi);
@@ -85,7 +123,6 @@ static int xi_exec(lua_State *L, const LXIR *xi, int nargs)
   const uint32_t *phiargs = xi_phiargs(xi);
   const XIConst *consts = xi_consts(xi);
   uint32_t ndefs = xi->ndefs;
-  uint32_t nparams = xi->numparams;
   TValue phitmp[256];
   TValue *vals;
   uint32_t bcur = xi->entry;
@@ -126,19 +163,165 @@ static int xi_exec(lua_State *L, const LXIR *xi, int nargs)
       xi_stats.xi_insns++;
       switch (op) {
       case XI_OP_PARAM:
-	vals[def] = L->base[in->imm];
+	if (in->imm < (uint32_t)nargs)
+	  vals[def] = L->base[in->imm];
+	else
+	  setnilV(&vals[def]);
 	break;
       case XI_OP_CONST:
-	xi_set_const(&vals[def], &consts[in->imm]);
+	if (!xi_set_const(L, &vals[def], &consts[in->imm], pt))
+	  return XI_EXEC_FALLBACK;
 	break;
       case XI_OP_MOV:
 	vals[def] = vals[in->a];
 	break;
+      case XI_OP_TNEW: {
+	uint32_t d = in->imm & 0xffffu;
+	uint32_t asize = XI_TNEW_ASIZE(d);
+	uint32_t hbits = XI_TNEW_HBITS(d);
+	GCtab *t;
+	if (hbits > LJ_MAX_HBITS)
+	  return XI_EXEC_FALLBACK;
+	setnilV(&vals[def]);
+	lj_gc_check_fixtop(L);
+	vals = L->top - ndefs;
+	t = lj_tab_new(L, asize, hbits);
+	vals = L->top - ndefs;
+	settabV(L, &vals[def], t);
+	break;
+	}
+      case XI_OP_TDUP: {
+	GCobj *g;
+	GCtab *t;
+	if (in->imm >= pt->sizekgc)
+	  return XI_EXEC_FALLBACK;
+	g = xi_kgc(pt, in->imm);
+	if (g->gch.gct != ~LJ_TTAB)
+	  return XI_EXEC_FALLBACK;
+	setnilV(&vals[def]);
+	lj_gc_check_fixtop(L);
+	vals = L->top - ndefs;
+	t = lj_tab_dup(L, gco2tab(g));
+	vals = L->top - ndefs;
+	settabV(L, &vals[def], t);
+	break;
+	}
+      case XI_OP_TGETV: {
+	cTValue *btv = &vals[in->a];
+	TValue key;
+	cTValue *tv;
+	if (!tvistab(btv) || tabref(tabV(btv)->metatable) != NULL)
+	  return XI_EXEC_FALLBACK;
+	copyTV(L, &key, &vals[in->b]);
+	if (!xi_key_ok(&key))
+	  return XI_EXEC_FALLBACK;
+	tv = lj_tab_get(L, tabV(btv), &key);
+	copyTV(L, &vals[def], tv);
+	break;
+	}
+      case XI_OP_TGETS: {
+	cTValue *btv = &vals[in->a];
+	GCobj *g;
+	cTValue *tv;
+	if (in->imm >= pt->sizekgc)
+	  return XI_EXEC_FALLBACK;
+	g = xi_kgc(pt, in->imm);
+	if (g->gch.gct != ~LJ_TSTR)
+	  return XI_EXEC_FALLBACK;
+	if (!tvistab(btv) || tabref(tabV(btv)->metatable) != NULL)
+	  return XI_EXEC_FALLBACK;
+	tv = lj_tab_getstr(tabV(btv), gco2str(g));
+	if (tv)
+	  copyTV(L, &vals[def], tv);
+	else
+	  setnilV(&vals[def]);
+	break;
+	}
+      case XI_OP_TGETB: {
+	cTValue *btv = &vals[in->a];
+	cTValue *tv;
+	if (in->imm > 0xffu)
+	  return XI_EXEC_FALLBACK;
+	if (!tvistab(btv) || tabref(tabV(btv)->metatable) != NULL)
+	  return XI_EXEC_FALLBACK;
+	tv = lj_tab_getint(tabV(btv), (int32_t)in->imm);
+	if (tv)
+	  copyTV(L, &vals[def], tv);
+	else
+	  setnilV(&vals[def]);
+	break;
+	}
+      case XI_OP_TSETV: {
+	cTValue *btv = &vals[in->a];
+	TValue key;
+	GCtab *t;
+	TValue *dst;
+	if (in->imm >= ndefs)
+	  return XI_EXEC_FALLBACK;
+	if (!tvistab(btv))
+	  return XI_EXEC_FALLBACK;
+	t = tabV(btv);
+	if (tabref(t->metatable) != NULL)
+	  return XI_EXEC_FALLBACK;
+	copyTV(L, &key, &vals[in->b]);
+	if (!xi_key_ok(&key))
+	  return XI_EXEC_FALLBACK;
+	dst = lj_tab_set(L, t, &key);
+	vals = L->top - ndefs;
+	copyTV(L, dst, &vals[in->imm]);
+	lj_gc_barriert(L, t, dst);
+	break;
+	}
+      case XI_OP_TSETS: {
+	cTValue *btv = &vals[in->a];
+	TValue key;
+	GCobj *g;
+	GCtab *t;
+	TValue *dst;
+	if (in->imm >= pt->sizekgc)
+	  return XI_EXEC_FALLBACK;
+	g = xi_kgc(pt, in->imm);
+	if (g->gch.gct != ~LJ_TSTR)
+	  return XI_EXEC_FALLBACK;
+	if (!tvistab(btv))
+	  return XI_EXEC_FALLBACK;
+	t = tabV(btv);
+	if (tabref(t->metatable) != NULL)
+	  return XI_EXEC_FALLBACK;
+	setstrV(L, &key, gco2str(g));
+	dst = lj_tab_set(L, t, &key);
+	vals = L->top - ndefs;
+	copyTV(L, dst, &vals[in->b]);
+	lj_gc_barriert(L, t, dst);
+	break;
+	}
+      case XI_OP_TSETB: {
+	cTValue *btv = &vals[in->a];
+	TValue key;
+	GCtab *t;
+	TValue *dst;
+	if (in->imm > 0xffu)
+	  return XI_EXEC_FALLBACK;
+	if (!tvistab(btv))
+	  return XI_EXEC_FALLBACK;
+	t = tabV(btv);
+	if (tabref(t->metatable) != NULL)
+	  return XI_EXEC_FALLBACK;
+	setintV(&key, (int32_t)in->imm);
+	dst = lj_tab_set(L, t, &key);
+	vals = L->top - ndefs;
+	copyTV(L, dst, &vals[in->b]);
+	lj_gc_barriert(L, t, dst);
+	break;
+	}
       case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
       case XI_OP_DIV: case XI_OP_MOD: {
-	lua_Number x = xi_tonum(&vals[in->a]);
-	lua_Number y = xi_tonum(&vals[in->b]);
+	lua_Number x, y;
 	int aop;
+	if (!tvisnumber(&vals[in->a]) || !tvisnumber(&vals[in->b]))
+	  return XI_EXEC_FALLBACK;
+	x = xi_tonum(&vals[in->a]);
+	y = xi_tonum(&vals[in->b]);
 	switch (op) {
 	case XI_OP_ADD: aop = IR_ADD - IR_ADD; break;
 	case XI_OP_SUB: aop = IR_SUB - IR_ADD; break;
@@ -150,18 +333,24 @@ static int xi_exec(lua_State *L, const LXIR *xi, int nargs)
 	break;
 	}
       case XI_OP_UNM:
+	if (!tvisnumber(&vals[in->a]))
+	  return XI_EXEC_FALLBACK;
 	setnumV(&vals[def], -xi_tonum(&vals[in->a]));
 	break;
-      case XI_OP_EQ:
-	setboolV(&vals[def], xi_equal(&vals[in->a], &vals[in->b]));
-	break;
-      case XI_OP_NE:
-	setboolV(&vals[def], !xi_equal(&vals[in->a], &vals[in->b]));
-	break;
-      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE: {
-	lua_Number x = xi_tonum(&vals[in->a]);
-	lua_Number y = xi_tonum(&vals[in->b]);
+      case XI_OP_EQ: case XI_OP_NE: {
 	int r;
+	if (!xi_equal_dyn(&vals[in->a], &vals[in->b], &r))
+	  return XI_EXEC_FALLBACK;
+	setboolV(&vals[def], op == XI_OP_EQ ? r : !r);
+	break;
+	}
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE: {
+	lua_Number x, y;
+	int r;
+	if (!tvisnumber(&vals[in->a]) || !tvisnumber(&vals[in->b]))
+	  return XI_EXEC_FALLBACK;
+	x = xi_tonum(&vals[in->a]);
+	y = xi_tonum(&vals[in->b]);
 	switch (op) {
 	case XI_OP_LT: r = (x < y); break;
 	case XI_OP_LE: r = (x <= y); break;
@@ -204,7 +393,6 @@ static int xi_exec(lua_State *L, const LXIR *xi, int nargs)
     predidx = bl->succ_pred[next_edge];
     bcur = bl->succ[next_edge];
   }
-  (void)nparams;
 }
 
 /* -- Fallback and C wrapper ---------------------------------------------- */
@@ -233,15 +421,34 @@ static int xi_call(lua_State *L)
   GCproto *pt = funcproto(orig);
   const LXIR *xi = proto_xi(pt);
   int nargs = (int)(L->top - L->base);
+  const uint8_t *preq;
   uint32_t i;
+  int res;
   if (!xi)
     return xi_fallback(L, nargs);
+  preq = xi_paramreq(xi);
   for (i = 0; i < xi->numparams; i++) {
-    if ((int)i >= nargs || !tvisnumber(&L->base[i]))
-      return xi_fallback(L, nargs);
+    uint8_t r = preq[i];
+    if (r & XI_PREQ_NUM) {
+      if (i >= (uint32_t)nargs || !tvisnumber(&L->base[i]))
+	return xi_fallback(L, nargs);
+    }
+    if (r & XI_PREQ_TAB) {
+      if (i >= (uint32_t)nargs || !tvistab(&L->base[i]) ||
+	  tabref(tabV(&L->base[i])->metatable) != NULL)
+	return xi_fallback(L, nargs);
+    }
   }
-  xi_stats.executed++;
-  return xi_exec(L, xi, nargs);
+  res = xi_exec(L, pt, xi, nargs);
+  if (res == XI_EXEC_FALLBACK) {
+    L->top = L->base + nargs;
+    xi_stats.midfallbacks++;
+    xi_stats.deopts++;
+    return xi_fallback(L, nargs);
+  }
+  if (res >= 0)
+    xi_stats.executed++;
+  return res;
 }
 
 /* -- GC lifetime --------------------------------------------------------- */
@@ -298,7 +505,7 @@ static int xi_compile_lua(lua_State *L)
 
 static int xi_stats_lua(lua_State *L)
 {
-  lua_createtable(L, 0, 9);
+  lua_createtable(L, 0, 10);
   lua_pushnumber(L, (lua_Number)xi_stats.compiled);
   lua_setfield(L, -2, "compiled");
   lua_pushnumber(L, (lua_Number)xi_stats.rejected);
@@ -311,6 +518,10 @@ static int xi_stats_lua(lua_State *L)
   lua_setfield(L, -2, "xi_insns");
   lua_pushnumber(L, (lua_Number)xi_stats.reused);
   lua_setfield(L, -2, "reused");
+  lua_pushnumber(L, (lua_Number)xi_stats.midfallbacks);
+  lua_setfield(L, -2, "midfallbacks");
+  lua_pushnumber(L, (lua_Number)xi_stats.deopts);
+  lua_setfield(L, -2, "deopts");
   return 1;
 }
 
