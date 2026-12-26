@@ -175,8 +175,12 @@ CLI 成功时打印序列化结果（多返回值以 `\t` 分隔）；失败向 
 - 序列化器：table key 按类型顺序（number < string < boolean）排序；number 用
   `%.17g` 保证 roundtrip，NaN/±inf/-0 输出 `(0/0)`/`(1/0)`/`(-1/0)`/`(-0.0)`；
   string 按字节转义（含 NUL/高字节）；`ctfe.fold` 直接返回该 literal。
-- `ctfe.to_json` 提供自己的确定性 JSON（数组或字符串 key 对象，key 排序）；不强制
-  依赖 `v3/serializer/json.lua`，后续合并时可作为编码后端替换/适配。
+- `ctfe.to_json` 提供自己的确定性 JSON（数组或字符串 key 对象，key 排序，空表编码
+  为 `[]`，数字用 `%.17g`）；不强制依赖 `v3/serializer/json.lua`，保留独立实现。
+- 与 `v3.serializer` 的关系：`v3/serializer/envelope.lua` 提供版本化信封 v1
+  （magic/version/schema/length/ADLER-32），可包装 JSON 文本；`test/v3/serializer_fuzz.lua`
+  在支持子集内校验 `ctfe.to_json`/`ctfe.serialize` 与 `v3.serializer.json`/信封的
+  一致性和确定性（不在 CTFE 中强制引入信封或改造不支持的数值/编码差异）。
 
 ## 4. 明确不支持 / 拒绝项
 
@@ -365,7 +369,7 @@ node /workspace/luajit3/dkrun.js -w /workspace/luajit3/wt_feat_ctfe -- \
   大小限制。
 - CLI 默认/`-joff`：`-e`、`--fold`、`--json`、`-f`、错误退出码均按预期。
 - 只新增文件（`v3/ctfe/**`、`test/v3/ctfe_core.lua`、`v3/docs/CTFE_PROTOTYPE.md`），
-  未修改 C 源码、未重建二进制、未 push。
+  未修改 C 源码、未重建二进制，保持本地提交。
 
 ## 9. 原型限制 / 整合注意
 
@@ -377,7 +381,9 @@ node /workspace/luajit3/dkrun.js -w /workspace/luajit3/wt_feat_ctfe -- \
   边界；生产级不可信源码需要 OS 级隔离与 C 层强制中断。
 - 只支持 x64 LuaJIT 宿主已验证；v3 位运算/`//`/命名 vararg 依赖宿主 v3 解析器，
   在旧 LuaJIT 上这些语法会作为编译错误被拒绝。
-- `v3/serializer/json.lua` 当前分支未合并时使用自带确定性 Lua literal/JSON 编码；
-  合并后建议复用其编码/IR 协议并补充跨实现一致性测试。
+- CTFE 仍使用自带确定性 Lua literal/JSON 编码；`v3/serializer/json.lua` 与
+  `v3/serializer/envelope.lua` 已提供独立 JSON/版本化信封原型，支持子集内的一致性
+  测试见 `test/v3/serializer_fuzz.lua`。后续可考虑复用其编码/IR 协议，但不属于
+  当前 CTFE 原型或 C 引擎接入范围。
 - 若后续整合进 `v3-integ`，只需合并新增文件并运行 `test/v3/ctfe_core.lua`；不需要
   改 Makefile 或重编 C。

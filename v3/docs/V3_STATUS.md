@@ -33,7 +33,8 @@
 `/workspace/luajit-arena/repos/LuaJIT_LuaJIT`。详细设计与各组件限制见
 `v3/docs/` 下各专题文档（`V3_DESIGN.md`、`selfhost-ssa-report.md`、
 `JIT_FALLBACK.md`、`VM_INTROSPECTION.md`、`FFI_V3.md`、`GC_API.md`、
-`GLOBAL_PLUS.md`、`PATTERN_REWRITE.md`、`CTFE_PROTOTYPE.md`、`CI_GATE.md`,
+`GLOBAL_PLUS.md`、`PATTERN_REWRITE.md`、`CTFE_PROTOTYPE.md`、
+`SERIALIZER_ENVELOPE.md`、`CI_GATE.md`,
 以及 `v3/serializer/README.md`、`v3/scripts/README.md`）。
 
 ## 2. 已完成能力
@@ -153,13 +154,20 @@
 
 ### 2.9 新特性原型（来自 #1092 长期清单）
 - **Serializer**：`v3/serializer/json.lua` 确定性纯 Lua JSON 编解码（严格 UTF-8/语法、
-  array/object 模式、循环/共享引用策略、深度/大小限制、错误格式）；`lj_serialize.c`
-  对畸形短 buffer 大 table count 拒绝为 `unexpected end of buffer`；测试
-  `serializer_json.lua` 1562 checks + `serializer_buffer.lua` 4237 checks。
+  array/object 模式、循环/共享引用策略、深度/大小限制、错误格式）；
+  `v3/serializer/envelope.lua` 版本化信封 v1（magic `LJ3S`/version/flags/schema/
+  length/ADLER-32 校验，默认 `max_payload` 1 MiB，严格拒绝截断/超长/未知版本/
+  校验损坏/尾随数据，`try_*` 返回 `nil,error`）；`lj_serialize.c` 保持二进制线格式
+  不变并加固解码边界（size_t 剩余长度、dictionary index 溢出、零/不一致 table count）；
+  测试 `serializer_json.lua` 1562 checks + `serializer_buffer.lua` 4237 checks +
+  `serializer_fuzz.lua` 确定性 PRNG 变异矩阵/CTFE 子集一致性（默认与 `-joff` 输出一致）；
+  文档 `v3/serializer/README.md` + `v3/docs/SERIALIZER_ENVELOPE.md`。
 - **CTFE**：`v3/ctfe/ctfe.lua` 纯 Lua 沙箱式编译期求值原型（步骤/CPU/递归/内存/字符串/
   输出限制、白名单纯函数、host 字符串元表临时重定向防绕过、资源清理、Lua literal/JSON
   序列化、CLI `-e/--fold/--json/-f`）。支持 v3 语法，但尚未接入 C 编译器/IR/JIT；
-  测试 `test/v3/ctfe_core.lua`，文档 `CTFE_PROTOTYPE.md`。
+  测试 `test/v3/ctfe_core.lua`，文档 `CTFE_PROTOTYPE.md`；其 JSON/literal 与
+  `v3.serializer`/信封在支持子集内的一致性由 `serializer_fuzz.lua` 覆盖（未对不支持
+  特性或二进制 string.buffer 强行统一）。
 
 ### 2.10 工程化 / 可移植 CI / 交叉架构验证
 - `v3/scripts/gate.sh` 去除硬编码 arena，支持 `LUAJIT_ARENA`、自动探测、显式
@@ -251,8 +259,12 @@
   phead 中保留（保持上游 append-only dump 语义，loader 仅重建扩展/vararg fallback）；
   部分 fallback 有意保留并记录。
 - **Serializer / CTFE**：均为实验原型。JSON 严格 UTF-8 拒绝任意二进制字符串、无
-  streaming/pretty/dict/reference IR；`lj_serialize.c` 未版本化/未改格式。CTFE 是进程内
-  协作式沙箱，非 OS 级隔离，未接入 C 解析器/IR/JIT，无宏语法/依赖图/持久缓存。
+  streaming/pretty/dict/reference IR；版本化信封是纯 Lua 层（`v3.serializer.envelope`
+  包装 JSON/原始 payload），未集成进 C 编译器/IR/`string.buffer`，无跨语言 schema/
+  单帧流式 API，ADLER-32 仅完整性非加密认证；`lj_serialize.c` 线格式未版本化/未改格式，
+  仅加固解码边界。CTFE 是进程内协作式沙箱，非 OS 级隔离，未接入 C 解析器/IR/JIT，
+  无宏语法/依赖图/持久缓存；其自带 JSON/literal 编码与 `v3.serializer.json` 在支持子集
+  内做一致性测试，空表/数字格式等差异仍保留。
 - **构建/验证环境**：宿主开发容器无 gcc/make，所有构建/测试在 Docker builder 容器执行；
   lua5.1 官方套件既有失败非回归；无跨架构运行期测试（qemu 仅 x86 host）；no-FFI 未跑完整门禁。
 - **长期未做**：x64-v3 / ARM64+Crypto / RV64 RVA23 新后端、完整 ARM64/RV64 运行时移植、
