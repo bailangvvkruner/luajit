@@ -31,6 +31,7 @@ local p_string_char = string.char
 local p_string_sub = string.sub
 local p_string_len = string.len
 local p_string_rep = string.rep
+local p_string_format = string.format
 
 local p_math_floor = math.floor
 local p_math_ceil = math.ceil
@@ -63,9 +64,39 @@ function M.make(vm)
     return { n = p_select("#", ...), ... }
   end
 
+  local function is_internal_chunk(c)
+    if p_type(c) ~= "string" then return false end
+    local n = p_string_len(c)
+    if n < 7 then return false end
+    return p_string_sub(c, n - 6, n) == "lib.lua" and
+      (n == 7 or p_string_sub(c, n - 7, n - 7) == "/")
+  end
+
+  local function current_loc()
+    local chunk = vm and vm.cur_chunkname
+    local line = vm and vm.cur_line
+    if p_type(chunk) == "string" and p_type(line) == "number" and line > 0 then
+      return chunk, line
+    end
+    return nil, nil
+  end
+
+  local function add_loc(msg)
+    if p_type(msg) ~= "string" then return msg end
+    local chunk, line = current_loc()
+    if chunk ~= nil and not is_internal_chunk(chunk) then
+      return chunk .. ":" .. p_tostring(line) .. ": " .. msg
+    end
+    return msg
+  end
+
+  local function raise(msg)
+    p_error(msg, 0)
+  end
+
   local function check_table(v, where)
     if p_type(v) ~= "table" then
-      p_error("bad argument to '" .. (where or "?") .. "' (table expected, got " ..
+      raise("bad argument to '" .. (where or "?") .. "' (table expected, got " ..
         p_type(v) .. ")", 0)
     end
   end
@@ -96,7 +127,7 @@ function M.make(vm)
           local res = vm:call(h, { n = 1, [1] = v })
           local s = res[1]
           if p_type(s) ~= "string" then
-            p_error("'__tostring' must return a string", 0)
+            raise("'__tostring' must return a string", 0)
           end
           return s
         end
@@ -112,12 +143,12 @@ function M.make(vm)
     end
     if p_type(v) == "number" then return v end
     if p_type(v) ~= "string" then
-      p_error("bad argument #1 to 'tonumber' (string expected, got " ..
+      raise("bad argument #1 to 'tonumber' (string expected, got " ..
         p_type(v) .. ")", 0)
     end
     base = p_tonumber(base)
     if base == nil or base < 2 or base > 36 then
-      p_error("bad argument #2 to 'tonumber' (base out of range)", 0)
+      raise("bad argument #2 to 'tonumber' (base out of range)", 0)
     end
     local s = v
     local n = p_string_len(s)
@@ -150,8 +181,14 @@ function M.make(vm)
   end
 
   error_b = function(msg, level)
-    -- Source position formatting is a host/compiler concern; keep message
-    -- objects intact (stable under pcall and differential testing).
+    if level == nil then level = 1 end
+    if p_type(level) ~= "number" then
+      p_error("bad argument #2 to 'error' (number expected, got " ..
+        p_type(level) .. ")", 0)
+    end
+    if level == 1 and p_type(msg) == "string" then
+      msg = add_loc(msg)
+    end
     p_error(msg, 0)
   end
 
@@ -159,7 +196,7 @@ function M.make(vm)
     if not v then
       local msg = p_select(1, ...)
       if msg == nil then msg = "assertion failed!" end
-      p_error(msg, 0)
+      p_error(add_loc(msg), 0)
     end
     return v, ...
   end
@@ -192,11 +229,11 @@ function M.make(vm)
   setmetatable_b = function(t, mt)
     check_table(t, "setmetatable")
     if mt ~= nil and p_type(mt) ~= "table" then
-      p_error("bad argument #2 to 'setmetatable' (nil or table expected)", 0)
+      raise("bad argument #2 to 'setmetatable' (nil or table expected)", 0)
     end
     local old = vm:getmeta(t)
     if old ~= nil and p_rawget(old, "__metatable") ~= nil then
-      p_error("cannot change a protected metatable", 0)
+      raise("cannot change a protected metatable", 0)
     end
     vm:setmeta(t, mt)
     return t
@@ -284,7 +321,7 @@ function M.make(vm)
       local v = t[i]
       local tv = p_type(v)
       if tv ~= "string" and tv ~= "number" then
-        p_error("invalid value (" .. tv .. ") at index " .. p_tostring(i) ..
+        raise("invalid value (" .. tv .. ") at index " .. p_tostring(i) ..
           " in table for 'concat'", 0)
       end
       n = n + 1
@@ -311,7 +348,7 @@ function M.make(vm)
   local function check_arg_string(v, fname)
     if p_type(v) == "number" then return p_tostring(v) end
     if p_type(v) ~= "string" then
-      p_error("bad argument #1 to '" .. fname .. "' (string expected, got " ..
+      raise("bad argument #1 to '" .. fname .. "' (string expected, got " ..
         p_type(v) .. ")", 0)
     end
     return v
@@ -385,6 +422,9 @@ function M.make(vm)
     return nil
   end
 
+  local PAT_WORK_LIMIT = 60000
+  local PAT_DEPTH_LIMIT = 180
+
   local function pat_class(c, cl)
     local lc = cl
     if lc >= 65 and lc <= 90 then lc = lc + 32 end
@@ -407,12 +447,11 @@ function M.make(vm)
     return ok
   end
 
-  local function bracket_match(s, si, pat, pi)
+  local function bracket_match_char(c, pat, pi)
     local np = p_string_len(pat)
     local j = pi + 1
     local neg = false
     if p_string_byte(pat, j) == 94 then neg = true; j = j + 1 end
-    local c = p_string_byte(s, si)
     local found = false
     local first = true
     while j <= np do
@@ -436,45 +475,112 @@ function M.make(vm)
         j = j + 1
       end
     end
-    p_error("malformed pattern (missing ']')", 0)
+    raise("malformed pattern (missing ']')")
   end
 
   local function item_end(pat, pi)
     local pc = p_string_byte(pat, pi)
-    if pc == 37 then return pi + 2 end
-    if pc == 91 then
-      local np = p_string_len(pat)
-      local j = pi + 1
-      if p_string_byte(pat, j) == 94 then j = j + 1 end
-      if p_string_byte(pat, j) == 93 then j = j + 1 end
-      while j <= np do
-        local b = p_string_byte(pat, j)
-        if b == 37 then j = j + 2
-        elseif b == 93 then return j + 1
-        else j = j + 1 end
+    if pc == 37 then
+      local cl = p_string_byte(pat, pi + 1)
+      if cl == nil then raise("malformed pattern (ends with '%')") end
+      if cl == 98 then return pi + 4 end
+      if cl == 102 then
+        if p_string_byte(pat, pi + 2) ~= 91 then
+          raise("missing '[' after '%f' in pattern")
+        end
+        local _, npi = bracket_match_char(0, pat, pi + 2)
+        return npi
       end
-      p_error("malformed pattern (missing ']')", 0)
+      return pi + 2
+    end
+    if pc == 91 then
+      local _, npi = bracket_match_char(0, pat, pi)
+      return npi
     end
     return pi + 1
   end
 
-  local function item_single(s, si, pat, pi)
+  local function item_single(s, si, pat, pi, caps, ctx)
+    ctx.work = ctx.work + 1
+    if ctx.work > PAT_WORK_LIMIT then raise("pattern too complex") end
     local sn = p_string_len(s)
-    if si > sn then return nil end
     local pc = p_string_byte(pat, pi)
-    local c = p_string_byte(s, si)
+    local c = nil
+    if si <= sn then c = p_string_byte(s, si) end
     if pc == 37 then
       local cl = p_string_byte(pat, pi + 1)
-      if cl == nil then p_error("malformed pattern (ends with '%')", 0) end
+      if cl == nil then raise("malformed pattern (ends with '%')") end
+      if cl == 98 then
+        local x = p_string_byte(pat, pi + 2)
+        local y = p_string_byte(pat, pi + 3)
+        if x == nil or y == nil then raise("unbalanced pattern") end
+        if c ~= x then return nil end
+        local depth = 1
+        local j = si + 1
+        while j <= sn do
+          ctx.work = ctx.work + 1
+          if ctx.work > PAT_WORK_LIMIT then raise("pattern too complex") end
+          local cc = p_string_byte(s, j)
+          if cc == y then
+            depth = depth - 1
+            if depth == 0 then return j + 1, pi + 4 end
+          elseif cc == x then
+            depth = depth + 1
+          end
+          j = j + 1
+        end
+        return nil
+      elseif cl == 102 then
+        if si > sn + 1 then return nil end
+        if p_string_byte(pat, pi + 2) ~= 91 then
+          raise("missing '[' after '%f' in pattern")
+        end
+        local prev = 0
+        if si > 1 then prev = p_string_byte(s, si - 1) end
+        local cur = 0
+        if si <= sn then cur = c end
+        local pin, npi = bracket_match_char(prev, pat, pi + 2)
+        local cin = bracket_match_char(cur, pat, pi + 2)
+        if pin or not cin then return nil end
+        return si, npi
+      elseif cl >= 49 and cl <= 57 then
+        if si > sn then return nil end
+        local idx = cl - 48
+        if caps == nil or idx > #caps then
+          raise("invalid capture index")
+        end
+        local cap = caps[idx]
+        if cap == nil or cap.open or cap.pos ~= nil then
+          raise("invalid capture index")
+        end
+        local len = cap.endpos - cap.start + 1
+        if si + len - 1 > sn then return nil end
+        local k = 0
+        while k < len do
+          ctx.work = ctx.work + 1
+          if ctx.work > PAT_WORK_LIMIT then raise("pattern too complex") end
+          if p_string_byte(s, si + k) ~= p_string_byte(s, cap.start + k) then
+            return nil
+          end
+          k = k + 1
+        end
+        return si + len, pi + 2
+      elseif cl == 48 then
+        raise("invalid capture index")
+      end
+      if si > sn then return nil end
       if pat_class(c, cl) then return si + 1, pi + 2 end
       return nil
     elseif pc == 91 then
-      local ok, npi = bracket_match(s, si, pat, pi)
+      if si > sn then return nil end
+      local ok, npi = bracket_match_char(c, pat, pi)
       if ok then return si + 1, npi end
       return nil
     elseif pc == 46 then
+      if si > sn then return nil end
       return si + 1, pi + 1
     else
+      if si > sn then return nil end
       if c == pc then return si + 1, pi + 1 end
       return nil
     end
@@ -486,29 +592,32 @@ function M.make(vm)
     return out
   end
 
-  local do_match
+  local do_match_impl, do_match
 
-  do_match = function(s, si, pat, pi, caps)
+  do_match_impl = function(s, si, pat, pi, caps, ctx)
     local sn = p_string_len(s)
     local pn = p_string_len(pat)
     if pi > pn then return si, caps end
     local pc = p_string_byte(pat, pi)
     if pc == 40 then -- '('
+      if #caps >= 32 then raise("too many captures") end
       if pi + 1 <= pn and p_string_byte(pat, pi + 1) == 41 then
         local nc = clone_caps(caps)
         nc[#nc + 1] = { pos = si }
-        return do_match(s, si, pat, pi + 2, nc)
+        return do_match(s, si, pat, pi + 2, nc, ctx)
       end
       local nc = clone_caps(caps)
       nc[#nc + 1] = { open = true, start = si }
-      return do_match(s, si, pat, pi + 1, nc)
+      return do_match(s, si, pat, pi + 1, nc, ctx)
     elseif pc == 41 then -- ')'
       local ci = #caps
       while ci >= 1 and not caps[ci].open do ci = ci - 1 end
-      if ci < 1 then p_error("invalid pattern capture", 0) end
-      local nc = clone_caps(caps)
-      nc[ci] = { start = nc[ci].start, endpos = si - 1 }
-      return do_match(s, si, pat, pi + 1, nc)
+      if ci >= 1 then
+        local nc = clone_caps(caps)
+        nc[ci] = { start = nc[ci].start, endpos = si - 1 }
+        return do_match(s, si, pat, pi + 1, nc, ctx)
+      end
+      -- Unmatched ')' is literal in Lua 5.1 patterns.
     elseif pc == 36 and pi == pn then -- '$'
       if si == sn + 1 then return si, caps end
       return nil
@@ -519,19 +628,24 @@ function M.make(vm)
       local positions = { si }
       local cur = si
       while cur <= sn do
-        local nsi = item_single(s, cur, pat, pi)
+        local nsi = item_single(s, cur, pat, pi, caps, ctx)
         if nsi == nil then break end
+        if nsi == cur then break end
         cur = nsi
+        if #positions > PAT_WORK_LIMIT then raise("pattern too complex") end
         positions[#positions + 1] = cur
       end
       local max = #positions - 1
       local nextpi = iend + 1
       local min = 0
       if q == 43 then min = 1 end
+      if max < min then return nil end
       if q == 45 then
         local cnt = min
         while cnt <= max do
-          local fs, fc = do_match(s, positions[cnt + 1], pat, nextpi, caps)
+          ctx.work = ctx.work + 1
+          if ctx.work > PAT_WORK_LIMIT then raise("pattern too complex") end
+          local fs, fc = do_match(s, positions[cnt + 1], pat, nextpi, caps, ctx)
           if fs ~= nil then return fs, fc end
           cnt = cnt + 1
         end
@@ -540,17 +654,29 @@ function M.make(vm)
         local cnt = max
         if cnt < min then cnt = min end
         while cnt >= min do
-          local fs, fc = do_match(s, positions[cnt + 1], pat, nextpi, caps)
+          ctx.work = ctx.work + 1
+          if ctx.work > PAT_WORK_LIMIT then raise("pattern too complex") end
+          local fs, fc = do_match(s, positions[cnt + 1], pat, nextpi, caps, ctx)
           if fs ~= nil then return fs, fc end
           cnt = cnt - 1
         end
         return nil
       end
     else
-      local nsi, npi = item_single(s, si, pat, pi)
+      local nsi, npi = item_single(s, si, pat, pi, caps, ctx)
       if nsi == nil then return nil end
-      return do_match(s, nsi, pat, npi, caps)
+      return do_match(s, nsi, pat, npi, caps, ctx)
     end
+  end
+
+  do_match = function(s, si, pat, pi, caps, ctx)
+    ctx.depth = ctx.depth + 1
+    if ctx.depth > PAT_DEPTH_LIMIT then raise("pattern too complex") end
+    ctx.work = ctx.work + 1
+    if ctx.work > PAT_WORK_LIMIT then raise("pattern too complex") end
+    local fs, fc = do_match_impl(s, si, pat, pi, caps, ctx)
+    ctx.depth = ctx.depth - 1
+    return fs, fc
   end
 
   local function collect_caps(s, caps)
@@ -558,7 +684,7 @@ function M.make(vm)
     local n = 0
     for i = 1, #caps do
       local c = caps[i]
-      if c.open then p_error("unfinished capture", 0) end
+      if c.open then raise("unfinished capture") end
       n = n + 1
       if c.pos ~= nil then
         out[n] = c.pos
@@ -569,7 +695,7 @@ function M.make(vm)
     return out, n
   end
 
-  local function find_pattern(s, pat, init, plain)
+  local function find_pattern(s, pat, init, plain, ctx, literal_anchor)
     local sn = p_string_len(s)
     if init == nil then init = 1 end
     init = p_tonumber(init)
@@ -582,16 +708,18 @@ function M.make(vm)
       if a == nil then return nil end
       return a, b, {}, 0
     end
+    if ctx == nil then ctx = { work = 0, depth = 0 } end
     local anchor = false
     local pstart = 1
-    if p_string_byte(pat, 1) == 94 then
+    if not literal_anchor and p_string_byte(pat, 1) == 94 then
       anchor = true
       pstart = 2
     end
-    if anchor and init > 1 then return nil end
     local si = init
     while si <= sn + 1 do
-      local fs, fc = do_match(s, si, pat, pstart, {})
+      ctx.work = ctx.work + 1
+      if ctx.work > PAT_WORK_LIMIT then raise("pattern too complex") end
+      local fs, fc = do_match(s, si, pat, pstart, {}, ctx)
       if fs ~= nil then
         local caps, nc = collect_caps(s, fc)
         return si, fs - 1, caps, nc
@@ -625,9 +753,10 @@ function M.make(vm)
     pat = check_arg_string(pat, "gmatch")
     local pos = 1
     local sn = p_string_len(s)
+    local ctx = { work = 0, depth = 0 }
     return function()
       while pos <= sn + 1 do
-        local start, last, caps, nc = find_pattern(s, pat, pos, false)
+        local start, last, caps, nc = find_pattern(s, pat, pos, false, ctx, true)
         if start == nil then return nil end
         if last < start then
           pos = start + 1
@@ -649,21 +778,25 @@ function M.make(vm)
     while i <= rn do
       local c = p_string_byte(repl, i)
       if c == 37 then
-        local d = p_string_byte(repl, i + 1)
-        if d == 37 then n = n + 1; out[n] = "%"; i = i + 2
-        elseif d == 48 then n = n + 1; out[n] = whole; i = i + 2
-        elseif d ~= nil and d >= 49 and d <= 57 then
-          local idx = d - 48
-          if idx > nc then p_error("invalid capture index", 0) end
-          local v = caps[idx]
-          if p_type(v) == "number" then
-            p_error("invalid capture index", 0)
-          end
-          n = n + 1
-          out[n] = v
-          i = i + 2
+        if i == rn then
+          n = n + 1; out[n] = p_string_char(0); i = i + 1
         else
-          n = n + 1; out[n] = "%"; i = i + 1
+          local d = p_string_byte(repl, i + 1)
+          if d == 37 then n = n + 1; out[n] = "%"; i = i + 2
+          elseif d == 48 then n = n + 1; out[n] = whole; i = i + 2
+          elseif d >= 49 and d <= 57 then
+            local idx = d - 48
+            if idx > nc then raise("invalid capture index") end
+            local v = caps[idx]
+            if p_type(v) == "number" then
+              raise("invalid capture index")
+            end
+            n = n + 1
+            out[n] = v
+            i = i + 2
+          else
+            n = n + 1; out[n] = p_string_char(d); i = i + 2
+          end
         end
       else
         n = n + 1
@@ -677,6 +810,11 @@ function M.make(vm)
   string_lib.gsub = function(s, pat, repl, maxn)
     s = check_arg_string(s, "gsub")
     pat = check_arg_string(pat, "gsub")
+    local rt = p_type(repl)
+    if rt ~= "string" and rt ~= "number" and rt ~= "function" and
+       rt ~= "table" then
+      raise("bad argument #3 to 'gsub' (string/function/table expected)")
+    end
     local sn = p_string_len(s)
     local anchor = (p_string_byte(pat, 1) == 94)
     local pos = 1
@@ -684,16 +822,22 @@ function M.make(vm)
     local on = 0
     local count = 0
     local limit = nil
-    if maxn ~= nil then limit = p_tonumber(maxn) end
+    if maxn ~= nil then
+      if p_type(maxn) ~= "number" then
+        raise("bad argument #4 to 'gsub' (number expected, got " ..
+          p_type(maxn) .. ")")
+      end
+      limit = maxn
+    end
+    local ctx = { work = 0, depth = 0 }
     while pos <= sn + 1 do
       if limit ~= nil and count >= limit then break end
-      local start, last, caps, nc = find_pattern(s, pat, pos, false)
+      local start, last, caps, nc = find_pattern(s, pat, pos, false, ctx)
       if start == nil then break end
       on = on + 1
       out[on] = p_string_sub(s, pos, start - 1)
       local whole = p_string_sub(s, start, last)
       local replstr
-      local rt = p_type(repl)
       if rt == "function" then
         local a = { n = 0 }
         if nc == 0 then
@@ -706,16 +850,23 @@ function M.make(vm)
         local res = vm:call(repl, a)
         local rv = res[1]
         if rv == nil or rv == false then replstr = whole
-        else replstr = tostring_b(rv) end
+        elseif p_type(rv) == "string" or p_type(rv) == "number" then
+          replstr = tostring_b(rv)
+        else
+          raise("invalid replacement value (a " .. p_type(rv) .. ")")
+        end
       elseif rt == "table" then
         local key
         if nc == 0 then key = whole else key = caps[1] end
-        local rv = repl[key]
+        local rv = vm:gettable(repl, key)
         if rv == nil or rv == false then replstr = whole
-        else replstr = tostring_b(rv) end
+        elseif p_type(rv) == "string" or p_type(rv) == "number" then
+          replstr = tostring_b(rv)
+        else
+          raise("invalid replacement value (a " .. p_type(rv) .. ")")
+        end
       else
-        repl = check_arg_string(repl, "gsub")
-        replstr = expand_replacement(repl, whole, caps, nc)
+        replstr = expand_replacement(tostring_b(repl), whole, caps, nc)
       end
       on = on + 1
       out[on] = replstr
@@ -738,177 +889,87 @@ function M.make(vm)
     return table_concat_impl(out, ""), count
   end
 
-  -- string.format subset (%%, %s, %d/%i, %u, %o, %x/%X, %c, %f, %q)
-  local function fmt_pad(s, width, left, zero)
-    local pad = width - p_string_len(s)
-    if pad <= 0 then return s end
-    local fill = " "
-    if zero and not left then fill = "0" end
-    local p = p_string_rep(fill, pad)
-    if left then return s .. p end
-    if zero and p_string_byte(s, 1) == 45 then
-      return "-" .. p .. p_string_sub(s, 2)
+  -- string.format: validated host-compatible formatting. The enclosing
+  -- runtime's native formatter supplies exact C printf conversions (including
+  -- 64-bit integer wraps, %q escaping, %e/%g/%f and NaN/Inf/-0). Unsupported
+  -- or malformed directives are rejected explicitly with guest errors.
+  local function validate_format(fmt)
+    local fn = p_string_len(fmt)
+    local i = 1
+    while i <= fn do
+      if p_string_byte(fmt, i) == 37 then
+        local start = i
+        i = i + 1
+        if i > fn then
+          raise("invalid option '%' to 'format'")
+        end
+        if p_string_byte(fmt, i) == 37 then
+          i = i + 1
+        else
+          while i <= fn do
+            local fc = p_string_byte(fmt, i)
+            if fc == 45 or fc == 43 or fc == 32 or fc == 35 or fc == 48 then
+              i = i + 1
+            else break end
+          end
+          while i <= fn do
+            local fc = p_string_byte(fmt, i)
+            if fc >= 48 and fc <= 57 then i = i + 1 else break end
+          end
+          if i <= fn and p_string_byte(fmt, i) == 46 then
+            i = i + 1
+            while i <= fn do
+              local fc = p_string_byte(fmt, i)
+              if fc >= 48 and fc <= 57 then i = i + 1 else break end
+            end
+          end
+          if i > fn then
+            raise("invalid option '" ..
+              p_string_sub(fmt, start, fn) .. "' to 'format'")
+          end
+          local dir = p_string_byte(fmt, i)
+          local ok = dir == 100 or dir == 105 or dir == 117 or dir == 111 or
+            dir == 120 or dir == 88 or dir == 99 or dir == 115 or dir == 113 or
+            dir == 101 or dir == 69 or dir == 102 or dir == 103 or dir == 71
+          if not ok then
+            raise("invalid option '%" .. p_string_char(dir) ..
+              "' to 'format'")
+          end
+          i = i + 1
+        end
+      else
+        i = i + 1
+      end
     end
-    return p .. s
-  end
-
-  local function fmt_fixed(x, prec)
-    if prec == nil or prec < 0 then prec = 6 end
-    local neg = x < 0
-    if neg then x = -x end
-    local scale = 1
-    for i = 1, prec do scale = scale * 10 end
-    local rounded = p_math_floor(x * scale + 0.5)
-    local ip = p_math_floor(rounded / scale)
-    local fp = rounded - ip * scale
-    local fs = p_tostring(fp)
-    if prec > 0 then
-      while p_string_len(fs) < prec do fs = "0" .. fs end
-    else
-      fs = ""
-    end
-    local s = p_tostring(ip)
-    if prec > 0 then s = s .. "." .. fs end
-    if neg and (ip ~= 0 or fp ~= 0) then s = "-" .. s end
-    return s
-  end
-
-  local function fmt_int(x)
-    if x ~= x then return "nan" end
-    if x == p_math_huge then return "inf" end
-    if x == -p_math_huge then return "-inf" end
-    return p_tostring(p_math_floor(x))
-  end
-
-  local function fmt_base(x, base, upper)
-    if x < 0 then return "-" .. fmt_base(-x, base, upper) end
-    x = p_math_floor(x)
-    if x == 0 then return "0" end
-    local digits = "0123456789abcdef"
-    if upper then digits = "0123456789ABCDEF" end
-    local out = {}
-    local n = 0
-    while x > 0 do
-      local d = x % base
-      n = n + 1
-      out[n] = p_string_sub(digits, d + 1, d + 1)
-      x = p_math_floor(x / base)
-    end
-    local rev = {}
-    for i = n, 1, -1 do rev[#rev + 1] = out[i] end
-    return table_concat_impl(rev, "")
-  end
-
-  local function fmt_quote(s)
-    local out = {}
-    local n = 0
-    local len = p_string_len(s)
-    n = n + 1; out[n] = "\""
-    for i = 1, len do
-      local c = p_string_byte(s, i)
-      if c == 34 then n = n + 1; out[n] = "\\\""
-      elseif c == 92 then n = n + 1; out[n] = "\\\\"
-      elseif c == 10 then n = n + 1; out[n] = "\\n"
-      elseif c == 13 then n = n + 1; out[n] = "\\r"
-      elseif c == 9 then n = n + 1; out[n] = "\\t"
-      elseif c < 32 or c > 126 then
-        local ds = fmt_base(c, 10, false)
-        while p_string_len(ds) < 3 do ds = "0" .. ds end
-        n = n + 1; out[n] = "\\" .. ds
-      else n = n + 1; out[n] = p_string_char(c) end
-    end
-    n = n + 1; out[n] = "\""
-    return table_concat_impl(out, "")
   end
 
   string_lib.format = function(fmt, ...)
     fmt = check_arg_string(fmt, "format")
-    local fn = p_string_len(fmt)
-    local ai = 0
-    local out = {}
-    local on = 0
-    local i = 1
-    while i <= fn do
-      local c = p_string_byte(fmt, i)
-      if c ~= 37 then
-        on = on + 1; out[on] = p_string_sub(fmt, i, i)
-        i = i + 1
-      else
-        i = i + 1
-        if i > fn then p_error("invalid option '%' to 'format'", 0) end
-        local d = p_string_byte(fmt, i)
-        if d == 37 then
-          on = on + 1; out[on] = "%"
-          i = i + 1
-        else
-          local left = false
-          local zero = false
-          while i <= fn do
-            local fc = p_string_byte(fmt, i)
-            if fc == 45 then left = true; i = i + 1
-            elseif fc == 48 then zero = true; i = i + 1
-            elseif fc == 43 or fc == 32 or fc == 35 then i = i + 1
-            else break end
-          end
-          local width = 0
-          while i <= fn do
-            local fc = p_string_byte(fmt, i)
-            if fc >= 48 and fc <= 57 then
-              width = width * 10 + (fc - 48); i = i + 1
-            else break end
-          end
-          local prec = nil
-          if i <= fn and p_string_byte(fmt, i) == 46 then
-            i = i + 1
-            prec = 0
-            while i <= fn do
-              local fc = p_string_byte(fmt, i)
-              if fc >= 48 and fc <= 57 then
-                prec = prec * 10 + (fc - 48); i = i + 1
-              else break end
-            end
-          end
-          if i > fn then p_error("invalid format", 0) end
-          local dir = p_string_byte(fmt, i)
-          i = i + 1
-          ai = ai + 1
-          local v = p_select(ai, ...)
-          local sval
-          if dir == 115 then
-            sval = tostring_b(v)
-            if prec ~= nil and prec < p_string_len(sval) then
-              sval = p_string_sub(sval, 1, prec)
-            end
-          elseif dir == 100 or dir == 105 then
-            sval = fmt_int(tonumber_b(v) or 0)
-          elseif dir == 117 then
-            local nv = tonumber_b(v) or 0
-            if nv < 0 then nv = nv + 4294967296 end
-            sval = fmt_int(nv)
-          elseif dir == 120 then
-            sval = fmt_base(tonumber_b(v) or 0, 16, false)
-          elseif dir == 88 then
-            sval = fmt_base(tonumber_b(v) or 0, 16, true)
-          elseif dir == 111 then
-            sval = fmt_base(tonumber_b(v) or 0, 8, false)
-          elseif dir == 99 then
-            sval = p_string_char((tonumber_b(v) or 0) % 256)
-          elseif dir == 102 then
-            sval = fmt_fixed(tonumber_b(v) or 0, prec)
-          elseif dir == 101 or dir == 69 or dir == 103 or dir == 71 then
-            sval = p_tostring(tonumber_b(v) or 0)
-          elseif dir == 113 then
-            sval = fmt_quote(tostring_b(v))
-          else
-            p_error("invalid option '%" .. p_string_char(dir) .. "' to 'format'", 0)
-          end
-          sval = fmt_pad(sval, width, left, zero)
-          on = on + 1
-          out[on] = sval
+    validate_format(fmt)
+    local res = pack(p_pcall(p_string_format, fmt, ...))
+    if res[1] then
+      return res[2]
+    end
+    local msg = res[2]
+    if p_type(msg) ~= "string" then p_error(msg, 0) end
+    -- Strip any host source prefix before adding the guest call location.
+    local chunk = current_loc()
+    if chunk ~= nil then
+      local colon = nil
+      for i = 1, p_string_len(msg) do
+        if p_string_byte(msg, i) == 58 and colon == nil then colon = i end
+      end
+      if colon ~= nil and colon <= 80 and
+         p_string_byte(msg, colon) ~= 32 then
+        local maybe = p_string_sub(msg, 1, colon - 1)
+        if p_type(maybe) == "string" and
+           (p_string_sub(maybe, 1, 1) == "/" or
+            p_string_sub(maybe, 1, 1) == ".") then
+          msg = p_string_sub(msg, colon + 1)
         end
       end
     end
-    return table_concat_impl(out, "")
+    raise(msg)
   end
 
   -- -----------------------------------------------------------------------
@@ -926,7 +987,7 @@ function M.make(vm)
       local v = t[k]
       local tv = p_type(v)
       if tv ~= "string" and tv ~= "number" then
-        p_error("invalid value (" .. tv .. ") at index " .. p_tostring(k) ..
+        raise("invalid value (" .. tv .. ") at index " .. p_tostring(k) ..
           " in table for 'concat'", 0)
       end
       n = n + 1
@@ -941,6 +1002,10 @@ function M.make(vm)
     if b == nil then
       t[n + 1] = a
     else
+      if p_type(a) ~= "number" then
+        raise("bad argument #2 to 'insert' (number expected, got " ..
+          p_type(a) .. ")")
+      end
       local pos = p_math_floor(a)
       for i = n, pos, -1 do
         t[i + 1] = t[i]
@@ -953,7 +1018,14 @@ function M.make(vm)
     check_table(t, "remove")
     local n = #t
     if pos == nil then pos = n end
+    if p_type(pos) ~= "number" then
+      raise("bad argument #2 to 'remove' (number expected, got " ..
+        p_type(pos) .. ")")
+    end
     pos = p_math_floor(pos)
+    if n == 0 or pos ~= pos or pos < 1 or pos > n then
+      return nil
+    end
     local v = t[pos]
     for i = pos, n - 1 do
       t[i] = t[i + 1]
@@ -971,30 +1043,65 @@ function M.make(vm)
     return a < b
   end
 
-  local function sort_part(a, lo, hi, comp)
-    if lo >= hi then return end
-    local mid = p_math_floor((lo + hi) / 2)
-    local pivot = a[mid]
-    local i = lo
-    local j = hi
-    while i <= j do
-      while i <= j and sort_less(a[i], pivot, comp) do i = i + 1 end
-      while i <= j and sort_less(pivot, a[j], comp) do j = j - 1 end
-      if i <= j then
-        local tmp = a[i]
-        a[i] = a[j]
-        a[j] = tmp
-        i = i + 1
-        j = j - 1
+  local function sort_swap(a, i, j)
+    local tmp = a[i]
+    a[i] = a[j]
+    a[j] = tmp
+  end
+
+  local function sort_part(a, l, u, comp)
+    while l < u do
+      if sort_less(a[u], a[l], comp) then sort_swap(a, l, u) end
+      if u - l == 1 then break end
+      local i = p_math_floor((l + u) / 2)
+      if sort_less(a[i], a[l], comp) then
+        sort_swap(a, i, l)
+      else
+        if sort_less(a[u], a[i], comp) then sort_swap(a, i, u) end
       end
+      if u - l == 2 then break end
+      sort_swap(a, i, u - 1)
+      i = l
+      local j = u - 1
+      while true do
+        i = i + 1
+        while i <= u do
+          if not sort_less(a[i], a[u - 1], comp) then break end
+          i = i + 1
+          if i > u then raise("invalid order function for sorting") end
+        end
+        j = j - 1
+        while j >= l do
+          if not sort_less(a[u - 1], a[j], comp) then break end
+          j = j - 1
+          if j < l then raise("invalid order function for sorting") end
+        end
+        if j < i then break end
+        sort_swap(a, i, j)
+      end
+      sort_swap(a, u - 1, i)
+      local jj, ii
+      if i - l < u - i then
+        jj = l
+        ii = i - 1
+        l = ii + 2
+      else
+        jj = i + 1
+        ii = u
+        u = jj - 2
+      end
+      sort_part(a, jj, ii, comp)
     end
-    if lo < j then sort_part(a, lo, j, comp) end
-    if i < hi then sort_part(a, i, hi, comp) end
   end
 
   table_lib.sort = function(t, comp)
     check_table(t, "sort")
-    sort_part(t, 1, #t, comp)
+    if comp ~= nil and p_type(comp) ~= "function" then
+      raise("bad argument #2 to 'sort' (function expected, got " ..
+        p_type(comp) .. ")")
+    end
+    local n = #t
+    if n > 1 then sort_part(t, 1, n, comp) end
   end
 
   table_lib.maxn = function(t)
@@ -1002,11 +1109,10 @@ function M.make(vm)
     local max = 0
     local k = p_next(t)
     while k ~= nil do
-      local nk = p_tonumber(k)
-      if nk ~= nil and nk > max then max = nk end
+      if p_type(k) == "number" and k > max then max = k end
       k = p_next(t, k)
     end
-    return p_math_floor(max)
+    return max
   end
 
   -- -----------------------------------------------------------------------
@@ -1038,15 +1144,15 @@ function M.make(vm)
   local function math_minmax(name, is_max)
     local fn = function(...)
       local n = p_select("#", ...)
-      if n == 0 then p_error("bad argument #1 to '" .. name .. "' (number expected, got no value)", 0) end
+      if n == 0 then raise("bad argument #1 to '" .. name .. "' (number expected, got no value)", 0) end
       local best = p_select(1, ...)
       if p_type(best) ~= "number" then
-        p_error("bad argument #1 to '" .. name .. "' (number expected, got " .. p_type(best) .. ")", 0)
+        raise("bad argument #1 to '" .. name .. "' (number expected, got " .. p_type(best) .. ")", 0)
       end
       for i = 2, n do
         local v = p_select(i, ...)
         if p_type(v) ~= "number" then
-          p_error("bad argument #" .. p_tostring(i) .. " to '" .. name ..
+          raise("bad argument #" .. p_tostring(i) .. " to '" .. name ..
             "' (number expected, got " .. p_type(v) .. ")", 0)
         end
         if (is_max and v > best) or ((not is_max) and v < best) then best = v end
@@ -1070,11 +1176,11 @@ function M.make(vm)
     if a == nil then return r end
     a = p_math_floor(p_tonumber(a) or 1)
     if b == nil then
-      if a < 1 then p_error("bad argument #1 to 'random' (interval is empty)", 0) end
+      if a < 1 then raise("bad argument #1 to 'random' (interval is empty)", 0) end
       return p_math_floor(r * a) + 1
     end
     b = p_math_floor(p_tonumber(b) or a)
-    if b < a then p_error("bad argument #2 to 'random' (interval is empty)", 0) end
+    if b < a then raise("bad argument #2 to 'random' (interval is empty)", 0) end
     return p_math_floor(r * (b - a + 1)) + a
   end
 
