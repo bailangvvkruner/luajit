@@ -666,6 +666,13 @@ typedef struct global_State {
   lua_Alloc allocf;	/* Memory allocator. */
   void *allocd;		/* Memory allocator data. */
   GCState gc;		/* Garbage collector. */
+#if LJ_TARGET_ARM
+  /* Keep DISPATCH_GL(strempty/tmpbuf/tmptv) encodable as ARM rotated
+  ** immediates after the appended GCState extensions. With 9 bytes here
+  ** their dispatch-relative offsets are 2976/2896/2880.
+  */
+  uint8_t arm_disp_pad0[9];
+#endif
   GCstr strempty;	/* Empty string. */
   uint8_t stremptyz;	/* Zero terminator of empty string. */
   uint8_t hookmask;	/* Effective hook/dispatch mask. */
