@@ -106,6 +106,8 @@ static LJ_AINLINE void bcread_want(LexState *ls, MSize len)
 static LJ_AINLINE uint8_t *bcread_mem(LexState *ls, MSize len)
 {
   uint8_t *p = (uint8_t *)ls->p;
+  if (LJ_UNLIKELY(len > (MSize)(ls->pe - ls->p)))
+    bcread_error(ls, LJ_ERR_BCBAD);
   ls->p += len;
   lj_assertLS(ls->p <= ls->pe, "buffer read overflow");
   return p;
@@ -120,15 +122,29 @@ static void bcread_block(LexState *ls, void *q, MSize len)
 /* Read byte from buffer. */
 static LJ_AINLINE uint32_t bcread_byte(LexState *ls)
 {
-  lj_assertLS(ls->p < ls->pe, "buffer read overflow");
+  if (LJ_UNLIKELY(ls->p >= ls->pe))
+    bcread_error(ls, LJ_ERR_BCBAD);
   return (uint32_t)(uint8_t)*ls->p++;
 }
 
 /* Read ULEB128 value from buffer. */
 static LJ_AINLINE uint32_t bcread_uleb128(LexState *ls)
 {
-  uint32_t v = lj_buf_ruleb128(&ls->p);
-  lj_assertLS(ls->p <= ls->pe, "buffer read overflow");
+  uint32_t v = 0;
+  unsigned sh = 0;
+  for (;;) {
+    uint32_t b;
+    if (LJ_UNLIKELY(ls->p >= ls->pe))
+      bcread_error(ls, LJ_ERR_BCBAD);
+    b = (uint8_t)*ls->p++;
+    if (LJ_UNLIKELY(sh == 28 && (b & 0xf0)))
+      bcread_error(ls, LJ_ERR_BCBAD);
+    v |= (b & 0x7f) << sh;
+    if (!(b & 0x80)) break;
+    if (LJ_UNLIKELY(sh == 28))
+      bcread_error(ls, LJ_ERR_BCBAD);
+    sh += 7;
+  }
   return v;
 }
 
@@ -136,13 +152,24 @@ static LJ_AINLINE uint32_t bcread_uleb128(LexState *ls)
 static uint32_t bcread_uleb128_33(LexState *ls)
 {
   const uint8_t *p = (const uint8_t *)ls->p;
-  uint32_t v = (*p++ >> 1);
+  const uint8_t *pe = (const uint8_t *)ls->pe;
+  uint32_t v;
+  if (LJ_UNLIKELY(p >= pe))
+    bcread_error(ls, LJ_ERR_BCBAD);
+  v = (*p++ >> 1);
   if (LJ_UNLIKELY(v >= 0x40)) {
     int sh = -1;
     v &= 0x3f;
-    do {
-     v |= ((*p & 0x7f) << (sh += 7));
-   } while (*p++ >= 0x80);
+    for (;;) {
+      uint32_t b;
+      if (LJ_UNLIKELY(p >= pe))
+	bcread_error(ls, LJ_ERR_BCBAD);
+      b = *p++;
+      v |= ((uint32_t)(b & 0x7f) << (sh += 7));
+      if ((b & 0x80) == 0) break;
+      if (LJ_UNLIKELY(sh >= 27))
+	bcread_error(ls, LJ_ERR_BCBAD);
+    }
   }
   ls->p = (char *)p;
   lj_assertLS(ls->p <= ls->pe, "buffer read overflow");
@@ -204,7 +231,11 @@ static GCtab *bcread_ktab(LexState *ls)
 {
   MSize narray = bcread_uleb128(ls);
   MSize nhash = bcread_uleb128(ls);
-  GCtab *t = lj_tab_new(ls->L, narray, hsize2hbits(nhash));
+  GCtab *t;
+  if (LJ_UNLIKELY((uint64_t)narray + 2*(uint64_t)nhash >
+		  (uint64_t)(ls->pe - ls->p)))
+    bcread_error(ls, LJ_ERR_BCBAD);
+  t = lj_tab_new(ls->L, narray, hsize2hbits(nhash));
   if (narray) {  /* Read array entries. */
     MSize i;
     TValue *o = tvref(t->array);
@@ -216,7 +247,7 @@ static GCtab *bcread_ktab(LexState *ls)
     for (i = 0; i < nhash; i++) {
       TValue key;
       bcread_ktabk(ls, &key, NULL);
-      lj_assertLS(!tvisnil(&key), "nil key");
+      if (LJ_UNLIKELY(tvisnil(&key))) bcread_error(ls, LJ_ERR_BCBAD);
       bcread_ktabk(ls, lj_tab_set(ls->L, t, &key), t);
     }
   }
@@ -278,8 +309,11 @@ static void bcread_knum(LexState *ls, GCproto *pt, MSize sizekn)
   MSize i;
   TValue *o = mref(pt->k, TValue);
   for (i = 0; i < sizekn; i++, o++) {
-    int isnum = (ls->p[0] & 1);
-    uint32_t lo = bcread_uleb128_33(ls);
+    int isnum;
+    uint32_t lo;
+    if (LJ_UNLIKELY(ls->p >= ls->pe)) bcread_error(ls, LJ_ERR_BCBAD);
+    isnum = (ls->p[0] & 1);
+    lo = bcread_uleb128_33(ls);
     if (isnum) {
       o->u32.lo = lo;
       o->u32.hi = bcread_uleb128(ls);
@@ -321,9 +355,21 @@ static void bcread_bytecode(LexState *ls, GCproto *pt, MSize sizebc)
 	      !(subop >= BC_ADDVV && subop <= BC_MODVV) &&
 	      !(subop >= BC_BAND && subop <= BC_BSAR))
 	    bcread_error(ls, LJ_ERR_BCBAD);
+	  if (bc_a(bc[i]) >= pt->framesize ||
+	      bc_b(bc[i]) >= pt->framesize)
+	    bcread_error(ls, LJ_ERR_BCBAD);
 	  if (subop == BC_CAT) pt->flags |= PROTO_NOJIT;  /* ..= fallback. */
+	} else if (bop == BC_IDIV) {
+	  if (bc_a(bc[i]) >= pt->framesize ||
+	      bc_b(bc[i]) >= pt->framesize ||
+	      bc_c(bc[i]) >= pt->framesize)
+	    bcread_error(ls, LJ_ERR_BCBAD);
 	} else if (bop == BC_VARGT) {
 	  if (!(pt->flags & PROTO_VARARG))
+	    bcread_error(ls, LJ_ERR_BCBAD);
+	  if (bc_a(bc[i]) != pt->numparams ||
+	      bc_d(bc[i]) != (BCReg)pt->numparams ||
+	      bc_a(bc[i]) >= pt->framesize)
 	    bcread_error(ls, LJ_ERR_BCBAD);
 	  pt->flags |= PROTO_NOJIT;
 	}
@@ -355,6 +401,7 @@ GCproto *lj_bcread_proto(LexState *ls)
   MSize ofsk, ofsuv, ofsdbg;
   MSize sizedbg = 0;
   BCLine firstline = 0, numline = 0;
+  uint64_t sizebc64, sizept64, minbytes;
 
   /* Read prototype header. */
   flags = bcread_byte(ls);
@@ -365,7 +412,7 @@ GCproto *lj_bcread_proto(LexState *ls)
   sizeuv = bcread_byte(ls);
   sizekgc = bcread_uleb128(ls);
   sizekn = bcread_uleb128(ls);
-  sizebc = bcread_uleb128(ls) + 1;
+  sizebc64 = (uint64_t)bcread_uleb128(ls) + 1;
   if (!(bcread_flags(ls) & BCDUMP_F_STRIP)) {
     sizedbg = bcread_uleb128(ls);
     if (sizedbg) {
@@ -374,14 +421,36 @@ GCproto *lj_bcread_proto(LexState *ls)
     }
   }
 
+  /* Reject absurd counts before any allocation or overflow. */
+  minbytes = (sizebc64-1)*(uint64_t)sizeof(BCIns) +
+	     (uint64_t)sizeuv*2 + (uint64_t)sizekgc + (uint64_t)sizekn +
+	     (uint64_t)sizedbg;
+  if (LJ_UNLIKELY(minbytes > (uint64_t)(ls->pe - ls->p) ||
+		  sizebc64 > (uint64_t)(MSize)~0u))
+    bcread_error(ls, LJ_ERR_BCBAD);
+  sizebc = (MSize)sizebc64;
+
   /* Calculate total size of prototype including all colocated arrays. */
-  sizept = (MSize)sizeof(GCproto) +
-	   sizebc*(MSize)sizeof(BCIns) +
-	   sizekgc*(MSize)sizeof(GCRef);
-  sizept = (sizept + (MSize)sizeof(TValue)-1) & ~((MSize)sizeof(TValue)-1);
-  ofsk = sizept; sizept += sizekn*(MSize)sizeof(TValue);
-  ofsuv = sizept; sizept += ((sizeuv+1)&~1)*2;
-  ofsdbg = sizept; sizept += sizedbg;
+  sizept64 = (uint64_t)sizeof(GCproto) +
+	     sizebc64*(uint64_t)sizeof(BCIns) +
+	     (uint64_t)sizekgc*(uint64_t)sizeof(GCRef);
+  sizept64 = (sizept64 + sizeof(TValue)-1) & ~(uint64_t)(sizeof(TValue)-1);
+  if (LJ_UNLIKELY(sizept64 > (uint64_t)(MSize)~0u))
+    bcread_error(ls, LJ_ERR_BCBAD);
+  ofsk = (MSize)sizept64;
+  sizept64 += (uint64_t)sizekn*sizeof(TValue);
+  if (LJ_UNLIKELY(sizept64 > (uint64_t)(MSize)~0u))
+    bcread_error(ls, LJ_ERR_BCBAD);
+  ofsuv = (MSize)sizept64;
+  sizept64 += (uint64_t)(((sizeuv+1)&~1)*2);
+  if (LJ_UNLIKELY(sizept64 > (uint64_t)(MSize)~0u))
+    bcread_error(ls, LJ_ERR_BCBAD);
+  ofsdbg = (MSize)sizept64;
+  sizept64 += (uint64_t)sizedbg;
+  if (LJ_UNLIKELY(sizept64 > (uint64_t)(MSize)~0u ||
+		  sizept64 > (uint64_t)LJ_MAX_MEM))
+    bcread_error(ls, LJ_ERR_BCBAD);
+  sizept = (MSize)sizept64;
 
   /* Allocate prototype object and initialize its fields. */
   pt = (GCproto *)lj_mem_newgco(ls->L, (MSize)sizept);
@@ -415,7 +484,12 @@ GCproto *lj_bcread_proto(LexState *ls)
   pt->firstline = firstline;
   pt->numline = numline;
   if (sizedbg) {
-    MSize sizeli = (sizebc-1) << (numline < 256 ? 0 : numline < 65536 ? 1 : 2);
+    uint64_t sizeli64 = (uint64_t)(sizebc-1) <<
+	(numline < 256 ? 0 : numline < 65536 ? 1 : 2);
+    MSize sizeli;
+    if (LJ_UNLIKELY(sizeli64 > (uint64_t)sizedbg))
+      bcread_error(ls, LJ_ERR_BCBAD);
+    sizeli = (MSize)sizeli64;
     setmref(pt->lineinfo, (char *)pt + ofsdbg);
     setmref(pt->uvinfo, (char *)pt + ofsdbg + sizeli);
     bcread_dbg(ls, pt, sizedbg);
