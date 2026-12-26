@@ -67,13 +67,16 @@ if echo "$RAW_LDD" | grep -qi "not a dynamic executable\|statically linked"; the
 else
   DEPS=$(echo "$RAW_LDD" | sed -n 's/^[[:space:]]*\([^ ]*\) => .*/\1/p; s/^[[:space:]]*\(\/[^ ]*\) (.*/\1/p')
   [ -z "$DEPS" ] && DEPS=$(echo "$RAW_LDD" | awk '{print $1}')
-  BAD_DEPS=$(echo "$DEPS" | grep -Ei 'luajit|lua|libdl\.so|libpthread\.so|libstdc\+\+|libLLVM|libclang' || true)
+  # Normalize path-qualified loader entry (e.g. /lib64/ld-linux-x86-64.so.2)
+  # before checking dependency basenames; keep the raw ldd display above.
+  DEPS_BASE=$(echo "$DEPS" | sed 's#^.*/##')
+  BAD_DEPS=$(echo "$DEPS_BASE" | grep -Ei 'luajit|lua|libdl\.so|libpthread\.so|libstdc\+\+|libLLVM|libclang' || true)
   if [ -n "$BAD_DEPS" ]; then
     fail "unexpected dynamic dependency(s): $BAD_DEPS"
   else
     pass "ldd dependencies contain no libluajit/libdl/other forbidden runtime"
   fi
-  UNEXPECTED=$(echo "$DEPS" | grep -Ev '^(linux-vdso\.so|ld-linux.*\.so|libc\.so|libm\.so|libgcc_s\.so|libc\.so\.|libm\.so\.)' || true)
+  UNEXPECTED=$(echo "$DEPS_BASE" | grep -Ev '^(linux-vdso\.so\..*|ld-linux.*\.so\..*|libc\.so\..*|libm\.so\..*|libgcc_s\.so\..*)$' || true)
   if [ -n "$UNEXPECTED" ]; then
     fail "non-minimal dynamic dependency names: $UNEXPECTED"
   else

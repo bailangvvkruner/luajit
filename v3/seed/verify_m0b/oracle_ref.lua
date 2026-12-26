@@ -1,10 +1,10 @@
 -- Verifier-owned stock LuaJIT semantic oracle for M0b guest programs.
 -- Independent of implementation guest_ref/tests and expected constants.
--- Usage: luajit -joff oracle_ref.lua <guest.lua> <n>
--- Loads guest chunk, obtains returned function, calls guest(n), prints its
--- return value(s). Single-value numeric results use stock print formatting
--- (same %.14g as documented standalone CLI). Multiple return values are
--- printed one per line to allow independent multi-return probes.
+-- Usage: luajit [-joff] oracle_ref.lua <guest.lua> <n>
+-- Loads guest chunk, obtains returned function, calls guest(n), and prints
+-- all returned values with stock Lua print formatting (tabs between scalar
+-- results, one trailing newline; zero returns print an empty line), matching
+-- the documented M0b standalone CLI scalar-print contract.
 local guest_path = arg[1]
 local n_arg = arg[2]
 if guest_path == nil or n_arg == nil then
@@ -40,13 +40,11 @@ local function run(...)
   return out, nres
 end
 local callres = { pcall(function() return run(guest(n)) end) }
--- pcall returns ok, out, nres (run returns 2 values).
 if not callres[1] then
   io.stderr:write("oracle_ref: guest error: " .. tostring(callres[2]) .. "\n")
   os.exit(3)
 end
 local vals = callres[2]
 local nres = callres[3]
-for i = 1, nres do
-  print(vals[i])
-end
+-- stock print() formats all results exactly like guest_ref.lua / CLI contract
+print(unpack(vals, 1, nres))
