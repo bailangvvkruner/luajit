@@ -1,0 +1,21 @@
+# Placeholder frozen candidate manifest for XI-SSA M6 W3 verification.
+# W3 fills exact SHA-256 values from the lead-frozen W2 candidate commit before
+# any remote verification. Do not run source_docs_audit.sh until every
+# PENDING_FREEZE line is replaced; the audit intentionally fails closed.
+# Required paths (9 implementation core + candidate test/doc) below. W3 fills
+# exact hashes from the lead-frozen W2 candidate for these files and any
+# synchronized candidate-only M0..M5 tests that W3 will not edit; shared
+# count docs updated by W3 for the combined tree are audited from the frozen
+# candidate diff and omitted here so post-merge verifier count edits do not
+# invalidate frozen-candidate hashes. Verifier-owned files are forbidden.
+<PENDING_FREEZE>  src/lj_xi.h
+<PENDING_FREEZE>  src/lj_xi.c
+<PENDING_FREEZE>  src/lj_xi_lower.c
+<PENDING_FREEZE>  src/lj_xi_ser.c
+<PENDING_FREEZE>  src/lj_xi_jit.c
+<PENDING_FREEZE>  src/lj_record.c
+<PENDING_FREEZE>  src/lj_trace.c
+<PENDING_FREEZE>  src/lj_jit.h
+<PENDING_FREEZE>  src/Makefile.dep
+<PENDING_FREEZE>  test/v3/xi_ssa_m6.lua
+<PENDING_FREEZE>  v3/docs/XI_SSA_M6.md

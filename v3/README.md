@@ -112,7 +112,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 58 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 60 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -147,16 +147,17 @@ sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 Test counts at the current integration tree (measured from the tree; runtime pass
 results from implementation/independent verification and lead remote validation):
 
-- `test/v3/*.lua`: **60 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 14 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+- `test/v3/*.lua`: **62 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 16 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
-  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff` [M5 implementation test plus
-  verifier-owned harness; see `XI_SSA_M5.md` and `XI_SSA_M5_PROOF.md`]). Two are internal
+  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff` [M6
+  implementation test plus verifier-owned harness; M6 verification pending frozen
+  candidate, see `XI_SSA_M6_PROOF.md`]). Two are internal
   benchmarks (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate
-  runs all 60 x default/`-joff` (120 invocations), quick/
-  `V3_CHECK_INTERNAL_BENCH=0` runs 58 x2 (116) and skips the benchmarks; ASan
-  selector 61 files x2 = 122.
+  runs all 62 x default/`-joff` (124 invocations), quick/
+  `V3_CHECK_INTERNAL_BENCH=0` runs 60 x2 (120) and skips the benchmarks; ASan
+  selector 63 files x2 = 126.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print

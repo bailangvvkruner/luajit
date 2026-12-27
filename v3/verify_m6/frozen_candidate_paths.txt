@@ -1,0 +1,53 @@
+# Frozen candidate manifest path policy for XI-SSA M6 W3 verification.
+# One path per line (comments allowed). The hash manifest must include at
+# least required_core + candidate test/doc; changed candidate-only files that
+# W3 will not edit may be included as optional, while shared count docs
+# updated by W3 for the combined tree are audited from the frozen W2 candidate
+# commit diff instead of the post-merge hash manifest. No verifier-owned files.
+[required_core]
+src/lj_xi.h
+src/lj_xi.c
+src/lj_xi_lower.c
+src/lj_xi_ser.c
+src/lj_xi_jit.c
+src/lj_record.c
+src/lj_trace.c
+src/lj_jit.h
+src/Makefile.dep
+
+[required_candidate]
+test/v3/xi_ssa_m6.lua
+v3/docs/XI_SSA_M6.md
+
+[allowed_optional_candidate]
+test/v3/xi_ssa_m0.lua
+test/v3/xi_ssa_m1.lua
+test/v3/xi_ssa_m2.lua
+test/v3/xi_ssa_preload.lua
+test/v3/xi_ssa_m3.lua
+test/v3/xi_ssa_m4.lua
+test/v3/xi_ssa_m5.lua
+v3/README.md
+v3/docs/CI_GATE.md
+v3/docs/V3_DESIGN.md
+v3/docs/V3_STATUS.md
+v3/scripts/README.md
+README.md
+
+[forbidden_verifier_owned]
+test/v3/xi_ssa_diff.lua
+test/v3/xi_ssa_m1_diff.lua
+test/v3/xi_ssa_m2_diff.lua
+test/v3/xi_ssa_preload_diff.lua
+test/v3/xi_ssa_m3_diff.lua
+test/v3/xi_ssa_m4_diff.lua
+test/v3/xi_ssa_m5_diff.lua
+test/v3/xi_ssa_m6_diff.lua
+v3/verify_m3/
+v3/verify_m4/
+v3/verify_m5/
+v3/verify_m6/
+v3/docs/XI_SSA_M3_PROOF.md
+v3/docs/XI_SSA_M4_PROOF.md
+v3/docs/XI_SSA_M5_PROOF.md
+v3/docs/XI_SSA_M6_PROOF.md
