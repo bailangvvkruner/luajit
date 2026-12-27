@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # Independent adversarial verification harness for Platform Baseline Stage C.
 #
-# Candidate worktree: branch v3/platform-baseline-probe-verify at f935cd9.
-# Base Stage A commit: b7f064a.
+# Historical record: this harness was written for the Stage C candidates
+# f935cd9 (initial FAIL) and 4b8eaab/baa09d3 (fix PASS), based on Stage A
+# b7f064a, BEFORE Stage B deleted obsolete backends. Its source-freeze digest,
+# old manifest note check, Stage A src/Makefile hash and 70-check policy-suite
+# expectation intentionally describe that historical pre-Stage-B tree. It is
+# retained for the Stage C FAIL -> fix PASS record and is NOT a current Stage B
+# verifier. On a Stage B tree use v3/scripts/verify_platform_b.sh instead.
+#
+# Candidate worktree (historical): branch v3/platform-baseline-probe-verify at
+# f935cd9. Base Stage A commit: b7f064a.
 #
 # Read-only wrt the checked-out tree: all builds, make -n checks, temp-copy
 # tests and probe fixtures run in an isolated temporary directory. The harness
@@ -19,6 +27,15 @@ MATRIX="$ROOT/v3/scripts/matrix.sh"
 DOC_CHECK="$ROOT/v3/scripts/doc_check.sh"
 WORKFLOW="$ROOT/.github/workflows/v3.yml"
 JOBS="${V3_VERIFY_JOBS:-${V3_JOBS:-2}}"
+
+# Stage B historical guard (added during Stage B independent verification):
+# do not run pre-Stage-B source-freeze/deletion assertions against a Stage B
+# tree as if they were current evidence.
+if [ ! -e "$ROOT/src/vm_arm.dasc" ] && [ -f "$MANIFEST" ] && \
+   grep -q 'removed in experimental v3 Stage B' "$MANIFEST" 2>/dev/null; then
+  echo "verify_platform_c: historical Stage C harness (f935cd9 FAIL / baa09d3 PASS); Stage B tree detected (obsolete backends removed). Not applicable to current tree; use v3/scripts/verify_platform_b.sh." >&2
+  exit 2
+fi
 
 PASS=0
 FAIL=0

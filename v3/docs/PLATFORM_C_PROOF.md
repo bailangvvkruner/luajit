@@ -2,6 +2,16 @@
 
 **Verdict: RESOLVED — initial Stage C candidate `f935cd9` FAILED (146 PASS / 10 FAIL) with D1 manifest schema validation and D2 stale current-state docs; the fixed Stage C branch `v3/platform-baseline-probe-fix` (`4b8eaab`, code `baa09d3`) PASSES the updated independent harness: 156 PASS / 0 FAIL. Original findings are retained below; see §7.**
 
+> **Historical scope note (added during Stage B independent verification).**
+> This document is the preserved historical record for the pre-Stage-B Stage C
+> candidates (`f935cd9` FAIL, `4b8eaab`/`baa09d3` fix PASS). Stage B later
+> deleted obsolete backends and changed the manifest note, `src/Makefile` hash,
+> policy count (70 -> 72) and docs. `v3/scripts/verify_platform_c.sh` remains a
+> Stage C-era harness and now refuses to run on a Stage B tree instead of
+> emitting false pre-Stage-B failures; use `v3/scripts/verify_platform_b.sh`
+> for current Stage B verification. Original candidate/fix records and hashes
+> above/below are retained as historical values.
+
 The Stage C implementation is behaviorally non-invasive and preserves Stage A
 build/runtime/crossbuild behavior in normal operation, but two required
 verification areas fail:
@@ -340,3 +350,28 @@ Remaining honest limits: Stage C remains capability placeholders/probes only
 (`x64-v3`/`arm64-crypto`/`rv64-rva23` all `implemented=0`), no backend deletion,
 no ARM64/RV64 runtime/QEMU validation, and the harness source-freeze check is
 Stage-C-branch-specific (later preload/M3 slices change C files legitimately).
+
+## Stage B post-removal historical annotation (verifier-owned change record)
+
+During independent Stage B verification on candidate
+`760fba53946489f50e942a986b14be64e6950a39` (epoch `1798353162`), the Stage C
+harness was assessed as expectedly stale for the current tree (it asserts the
+pre-Stage-B manifest note "backend files still present until Stage B", the
+Stage A+Stage C `src/Makefile` hash, the Stage A source-freeze aggregate, and a
+70-check policy-suite count). The historical Stage C candidate FAIL -> fix PASS
+record above is unchanged.
+
+Changes made (verifier-owned only):
+
+- `v3/scripts/verify_platform_c.sh`: added a historical-scope header and an
+  early Stage B-tree guard (`verify_platform_c: historical Stage C harness ...
+  Stage B tree detected ... use v3/scripts/verify_platform_b.sh`, exit 2). The
+  historical assertions remain in the file for the Stage C branches; they are
+  not presented as current Stage B evidence.
+- `v3/docs/PLATFORM_C_PROOF.md`: added this historical-scope note and change
+  record; all original Stage C findings, verdicts, counts and artifact hashes
+  are preserved verbatim as historical records.
+
+No implementation-owned file was changed. Current Stage B verification
+evidence, exact commands, binary hashes, defects and verdict are in
+`v3/docs/PLATFORM_B_PROOF.md` and `coord/platform_b_track.md`.
