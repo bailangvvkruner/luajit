@@ -2128,6 +2128,7 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   uint32_t *workq = NULL;
   uint8_t *inwork = NULL;
   uint32_t *lqueue = NULL;
+  uint8_t *insn_seen = NULL;
   uint64_t depcount = 0, depcur = 0;
   uint32_t words;
   int ok = 0;
@@ -2202,6 +2203,21 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
       }
       if (!found) return xi_vfail(&v, "predecessor has no matching edge");
     }
+  }
+
+  /* Every payload instruction must be covered by exactly one block. */
+  insn_seen = lj_mem_newvec(L, xi->ninsns ? xi->ninsns : 1, uint8_t);
+  memset(insn_seen, 0, xi->ninsns ? xi->ninsns : 1);
+  for (i = 0; i < n; i++) {
+    const XIBlock *b = &v.blocks[i];
+    for (j = 0; j < b->ninsns; j++) {
+      uint32_t idx = b->first_insn + j;
+      if (insn_seen[idx]) do { xi_vfail(&v, "duplicate instruction coverage"); goto done; } while (0);
+      insn_seen[idx] = 1;
+    }
+  }
+  for (i = 0; i < xi->ninsns; i++) {
+    if (!insn_seen[i]) do { xi_vfail(&v, "uncovered instruction"); goto done; } while (0);
   }
 
   owner = lj_mem_newvec(L, ndefs ? ndefs : 1, int32_t);
@@ -2748,6 +2764,7 @@ done:
   if (workq) lj_mem_freevec(G(L), workq, ndefs + 8, uint32_t);
   if (inwork) lj_mem_freevec(G(L), inwork, ndefs ? ndefs : 1, uint8_t);
   if (lqueue) lj_mem_freevec(G(L), lqueue, ndefs ? ndefs : 1, uint32_t);
+  if (insn_seen) lj_mem_freevec(G(L), insn_seen, xi->ninsns ? xi->ninsns : 1, uint8_t);
   return ok;
 }
 

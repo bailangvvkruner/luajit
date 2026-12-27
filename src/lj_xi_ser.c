@@ -17,6 +17,8 @@
 #include "lua.h"
 #include "lj_obj.h"
 #include "lj_gc.h"
+#include "lj_jit.h"
+#include "lj_dispatch.h"
 #include "lj_xi.h"
 
 #define XI_SER_MAGIC		0x31424958u	/* "XIB1" */
@@ -65,69 +67,280 @@ static void xih_u64(XIH *h, uint64_t v)
   xih_u32(h, (uint32_t)(v >> 32));
 }
 
-static void xih_tvalue(XIH *h, cTValue *o, int depth);
+/* Canonical, layout-independent table-content hashing.
+** Template tables are keyed by logical contents, not by asize/hmask/node
+** order. Self-reference entries are LuaJIT's nil-value markers in table
+** templates and therefore denote an absent/nil entry. Nested tables are
+** memoized and cycle/depth bounded so shared/cyclic templates cannot cause
+** exponential hashing or hangs.
+*/
+typedef struct XIHTableCtx {
+  GCtab *stack[32];
+  uint32_t depth;
+  struct { GCtab *tab; uint64_t h; } memo[256];
+  uint32_t nmemo;
+} XIHTableCtx;
 
-static void xih_table(XIH *h, GCtab *t, int depth)
+typedef struct XIHAcc {
+  uint64_t sum, xr;
+  uint32_t n;
+} XIHAcc;
+
+static uint64_t xih_mix64(uint64_t x)
 {
-  uint32_t i;
-  if (depth > 32) {
-    xih_u32(h, 0xdeadbeefu);
-    return;
-  }
-  xih_u32(h, t->asize);
-  xih_u32(h, t->hmask);
-  for (i = 0; i < t->asize; i++)
-    xih_tvalue(h, &tvref(t->array)[i], depth+1);
-  for (i = 0; i <= t->hmask; i++) {
-    cTValue *key = &noderef(t->node)[i].key;
-    cTValue *val = &noderef(t->node)[i].val;
-    if (tvisnil(key)) continue;
-    xih_tvalue(h, key, depth+1);
-    xih_tvalue(h, val, depth+1);
-  }
-  xih_u32(h, tabref(t->metatable) != NULL ? 1u : 0u);
+  x ^= x >> 30;
+  x *= U64x(bf58476d, 1ce4e5b9);
+  x ^= x >> 27;
+  x *= U64x(94d049bb, 133111eb);
+  x ^= x >> 31;
+  return x;
 }
 
-static void xih_tvalue(XIH *h, cTValue *o, int depth)
+static uint64_t xih_bytes64(const void *p, size_t n)
 {
-  if (tvisnil(o)) {
-    xih_u32(h, 0);
-  } else if (tvisfalse(o)) {
-    xih_u32(h, 1);
-  } else if (tvistrue(o)) {
-    xih_u32(h, 2);
-  } else if (tvisint(o)) {
-    xih_u32(h, 3);
-    xih_u32(h, (uint32_t)intV(o));
-  } else if (tvisnum(o)) {
+  const uint8_t *b = (const uint8_t *)p;
+  uint64_t h = U64x(cbf29ce4, 84222325);
+  size_t i;
+  for (i = 0; i < n; i++) {
+    h ^= (uint64_t)b[i];
+    h *= U64x(100, 000001b3);
+  }
+  return h;
+}
+
+static uint64_t xih_tag_hash(uint32_t tag, uint64_t payload)
+{
+  return xih_mix64(((uint64_t)tag << 32) ^ payload);
+}
+
+static uint64_t xih_int_key_hash(uint32_t v)
+{
+  return xih_tag_hash(3, (uint64_t)v);
+}
+
+static uint64_t xih_str_key_hash(GCstr *s)
+{
+  uint64_t h = xih_tag_hash(5, ((uint64_t)s->len << 32) ^
+			       (xih_bytes64(strdata(s), s->len) & 0xffffffffu));
+  return xih_mix64(h ^ xih_bytes64(strdata(s), s->len));
+}
+
+static void xih_acc_add(XIHAcc *a, uint64_t k, uint64_t v)
+{
+  uint64_t e = xih_mix64(k ^ xih_mix64(v + U64x(9e3779b9, 7f4a7c15)));
+  a->sum += e;
+  a->xr ^= xih_mix64(e + U64x(bf58476d, 1ce4e5b9));
+  a->n++;
+}
+
+static uint64_t xih_acc_final(const XIHAcc *a, uint64_t meta)
+{
+  uint64_t h = xih_mix64(a->sum) ^ xih_mix64(a->xr + U64x(94d049bb, 133111eb));
+  h ^= xih_mix64((uint64_t)a->n + U64x(9e3779b9, 7f4a7c15));
+  h ^= xih_mix64(meta);
+  return xih_mix64(h);
+}
+
+static uint64_t xih_value_canon(cTValue *o, XIHTableCtx *ctx, uint32_t depth);
+static uint64_t xih_key_canon(cTValue *o, XIHTableCtx *ctx, uint32_t depth);
+static uint64_t xih_table_canon(GCtab *t, XIHTableCtx *ctx, uint32_t depth);
+
+static uint64_t xih_value_shallow(cTValue *o)
+{
+  if (tvisnil(o)) return xih_tag_hash(0, 0);
+  if (tvisfalse(o)) return xih_tag_hash(1, 0);
+  if (tvistrue(o)) return xih_tag_hash(2, 0);
+  if (tvisint(o)) return xih_tag_hash(3, (uint64_t)(uint32_t)intV(o));
+  if (tvisnum(o)) {
     uint64_t bits;
     lua_Number n = numV(o);
     memcpy(&bits, &n, sizeof(bits));
-    xih_u32(h, 4);
-    xih_u64(h, bits);
-  } else if (tvisstr(o)) {
+    return xih_tag_hash(4, bits);
+  }
+  if (tvisstr(o)) {
     GCstr *s = strV(o);
-    xih_u32(h, 5);
-    xih_u32(h, s->len);
-    xih_bytes(h, strdata(s), s->len);
-  } else if (tvistab(o)) {
-    xih_u32(h, 6);
-    xih_table(h, tabV(o), depth+1);
-  } else {
-    xih_u32(h, 7);
-    xih_u32(h, (uint32_t)itype(o));
+    return xih_str_key_hash(s);
+  }
+  if (tvistab(o)) return xih_tag_hash(6, U64x(0badc0de, 1));
+  return xih_tag_hash(7, (uint64_t)(uint32_t)itype(o));
+}
+
+static uint64_t xih_key_shallow(cTValue *o)
+{
+  if (tvisnil(o)) return xih_tag_hash(0, 0);
+  if (tvisfalse(o)) return xih_tag_hash(1, 0);
+  if (tvistrue(o)) return xih_tag_hash(2, 0);
+  if (tvisint(o)) return xih_int_key_hash((uint32_t)intV(o));
+  if (tvisnum(o)) {
+    lua_Number n = numV(o);
+    if (n >= -2147483648.0 && n <= 2147483647.0) {
+      int32_t iv = (int32_t)n;
+      if ((lua_Number)iv == n) return xih_int_key_hash((uint32_t)iv);
+    }
+    {
+      uint64_t bits;
+      memcpy(&bits, &n, sizeof(bits));
+      return xih_tag_hash(4, bits);
+    }
+  }
+  if (tvisstr(o)) return xih_str_key_hash(strV(o));
+  if (tvistab(o)) return xih_tag_hash(6, U64x(0badc0de, 2));
+  return xih_tag_hash(7, (uint64_t)(uint32_t)itype(o));
+}
+
+/* Non-recursive fallback for extremely deep/shared template graphs. */
+static uint64_t xih_table_shallow(GCtab *t)
+{
+  XIHAcc acc;
+  uint32_t i;
+  acc.sum = 0; acc.xr = 0; acc.n = 0;
+  for (i = 0; i < t->asize; i++) {
+    cTValue *val = &tvref(t->array)[i];
+    if (tvisnil(val) || (tvistab(val) && tabV(val) == t)) continue;
+    xih_acc_add(&acc, xih_int_key_hash(i+1), xih_value_shallow(val));
+  }
+  for (i = 0; i <= t->hmask; i++) {
+    cTValue *key = &noderef(t->node)[i].key;
+    cTValue *val = &noderef(t->node)[i].val;
+    if (tvisnil(key) || tvisnil(val)) continue;
+    if (tvistab(val) && tabV(val) == t) continue;
+    xih_acc_add(&acc, xih_key_shallow(key), xih_value_shallow(val));
+  }
+  return xih_acc_final(&acc, tabref(t->metatable) != NULL ? 1u : 0u);
+}
+
+static uint64_t xih_value_canon(cTValue *o, XIHTableCtx *ctx, uint32_t depth)
+{
+  if (tvisnil(o)) return xih_tag_hash(0, 0);
+  if (tvisfalse(o)) return xih_tag_hash(1, 0);
+  if (tvistrue(o)) return xih_tag_hash(2, 0);
+  if (tvisint(o)) return xih_tag_hash(3, (uint64_t)(uint32_t)intV(o));
+  if (tvisnum(o)) {
+    uint64_t bits;
+    lua_Number n = numV(o);
+    memcpy(&bits, &n, sizeof(bits));
+    return xih_tag_hash(4, bits);
+  }
+  if (tvisstr(o)) {
+    GCstr *s = strV(o);
+    return xih_mix64(xih_tag_hash(5, (uint64_t)s->len) ^
+		     xih_bytes64(strdata(s), s->len));
+  }
+  if (tvistab(o)) return xih_tag_hash(6, xih_table_canon(tabV(o), ctx, depth+1));
+  return xih_tag_hash(7, (uint64_t)(uint32_t)itype(o));
+}
+
+static uint64_t xih_key_canon(cTValue *o, XIHTableCtx *ctx, uint32_t depth)
+{
+  if (tvisnil(o)) return xih_tag_hash(0, 0);
+  if (tvisfalse(o)) return xih_tag_hash(1, 0);
+  if (tvistrue(o)) return xih_tag_hash(2, 0);
+  if (tvisint(o)) return xih_int_key_hash((uint32_t)intV(o));
+  if (tvisnum(o)) {
+    lua_Number n = numV(o);
+    if (n >= -2147483648.0 && n <= 2147483647.0) {
+      int32_t iv = (int32_t)n;
+      if ((lua_Number)iv == n) return xih_int_key_hash((uint32_t)iv);
+    }
+    {
+      uint64_t bits;
+      memcpy(&bits, &n, sizeof(bits));
+      return xih_tag_hash(4, bits);
+    }
+  }
+  if (tvisstr(o)) return xih_str_key_hash(strV(o));
+  if (tvistab(o)) return xih_tag_hash(6, xih_table_canon(tabV(o), ctx, depth+1));
+  return xih_tag_hash(7, (uint64_t)(uint32_t)itype(o));
+}
+
+static uint64_t xih_table_canon(GCtab *t, XIHTableCtx *ctx, uint32_t depth)
+{
+  XIHAcc acc;
+  uint32_t i;
+  uint64_t h;
+  if (!t) return 0;
+  for (i = 0; i < ctx->nmemo; i++)
+    if (ctx->memo[i].tab == t)
+      return ctx->memo[i].h;
+  if (depth >= 32 || ctx->nmemo >= 256)
+    return xih_table_shallow(t);
+  for (i = 0; i < ctx->depth; i++)
+    if (ctx->stack[i] == t)
+      return xih_tag_hash(6, U64x(0badc0de, 3));  /* cycle marker */
+  ctx->stack[ctx->depth++] = t;
+  acc.sum = 0; acc.xr = 0; acc.n = 0;
+  for (i = 0; i < t->asize; i++) {
+    cTValue *val = &tvref(t->array)[i];
+    if (tvisnil(val)) continue;
+    if (tvistab(val) && tabV(val) == t) continue;  /* template nil marker */
+    xih_acc_add(&acc, xih_int_key_hash(i+1), xih_value_canon(val, ctx, depth+1));
+  }
+  for (i = 0; i <= t->hmask; i++) {
+    cTValue *key = &noderef(t->node)[i].key;
+    cTValue *val = &noderef(t->node)[i].val;
+    if (tvisnil(key) || tvisnil(val)) continue;
+    if (tvistab(val) && tabV(val) == t) continue;  /* template nil marker */
+    xih_acc_add(&acc, xih_key_canon(key, ctx, depth+1),
+		xih_value_canon(val, ctx, depth+1));
+  }
+  {
+    GCtab *mt = tabref(t->metatable);
+    uint64_t meta = mt ? (1u | (xih_table_canon(mt, ctx, depth+1) << 1)) : 0u;
+    h = xih_acc_final(&acc, meta);
+  }
+  ctx->depth--;
+  if (ctx->nmemo < 256) {
+    ctx->memo[ctx->nmemo].tab = t;
+    ctx->memo[ctx->nmemo].h = h;
+    ctx->nmemo++;
+  }
+  return h;
+}
+
+static BCIns xih_norm_bc(lua_State *L, GCproto *pt, BCPos i)
+{
+  BCIns ins = proto_bc(pt)[i];
+  BCOp op = bc_op(ins);
+  switch (op) {
+  case BC_IFUNCF: case BC_JFUNCF:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FUNCF);
+  case BC_IFUNCV: case BC_JFUNCV:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FUNCV);
+  case BC_IFORL: case BC_JFORL:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FORL);
+  case BC_IITERL: case BC_JITERL:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_ITERL);
+  case BC_ILOOP:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_LOOP);
+  case BC_JFORI:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FORI);
+  case BC_JLOOP: {
+    uint32_t tn = bc_d(ins);
+    jit_State *J = G2J(G(L));
+    if (tn > 0 && (MSize)tn < J->sizetrace && J->trace[tn] != NULL) {
+      GCtrace *T = traceref(J, tn);
+      if (mref(T->startpc, const BCIns) == &proto_bc(pt)[i])
+	return T->startins;
+    }
+    return ins;  /* unresolved patch: retain raw opcode */
+  }
+  default:
+    return ins;
   }
 }
 
-/* Deterministic prototype fingerprint: bytecode, numeric constants, GC
-** constants (strings and template tables) and prototype layout metadata.
-** It deliberately excludes transient flags such as PROTO_NOJIT.
+/* Deterministic prototype fingerprint: normalized bytecode, numeric
+** constants, GC constants (strings and canonical template-table contents)
+** and prototype layout metadata. It deliberately excludes transient flags
+** such as PROTO_NOJIT and JIT-patched bytecode variants.
 */
-static uint64_t xi_proto_hash(GCproto *pt)
+static uint64_t xi_proto_hash(lua_State *L, GCproto *pt)
 {
   XIH h;
+  XIHTableCtx tctx;
   uint32_t i;
   h.h = U64x(cbf29ce4, 84222325);  /* FNV-1a 64 offset basis. */
+  memset(&tctx, 0, sizeof(tctx));
   xih_u32(&h, pt->numparams);
   xih_u32(&h, pt->framesize);
   xih_u32(&h, (uint32_t)(pt->flags & PROTO_DUMP_MASK));
@@ -136,9 +349,9 @@ static uint64_t xi_proto_hash(GCproto *pt)
   xih_u32(&h, (uint32_t)pt->sizekgc);
   xih_u32(&h, (uint32_t)pt->sizeuv);
   for (i = 0; i < pt->sizebc; i++)
-    xih_u32(&h, (uint32_t)proto_bc(pt)[i]);
+    xih_u32(&h, (uint32_t)xih_norm_bc(L, pt, i));
   for (i = 0; i < pt->sizekn; i++)
-    xih_tvalue(&h, proto_knumtv(pt, i), 0);
+    xih_u64(&h, xih_value_canon(proto_knumtv(pt, i), &tctx, 0));
   for (i = 0; i < pt->sizekgc; i++) {
     GCobj *o = xi_kgc(pt, i);
     if (o->gch.gct == ~LJ_TSTR) {
@@ -148,7 +361,7 @@ static uint64_t xi_proto_hash(GCproto *pt)
       xih_bytes(&h, strdata(s), s->len);
     } else if (o->gch.gct == ~LJ_TTAB) {
       xih_u32(&h, 6);
-      xih_table(&h, &o->tab, 0);
+      xih_u64(&h, xih_table_canon(&o->tab, &tctx, 0));
     } else {
       xih_u32(&h, 7);
       xih_u32(&h, (uint32_t)o->gch.gct);
@@ -355,7 +568,7 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
     return 0;
   }
   checksum = xi_crc32(buf + XI_SER_HEADER_SIZE, payload_len);
-  proto_hash = xi_proto_hash(pt);
+  proto_hash = xi_proto_hash(L, pt);
   {
     XIWr hw;
     hw.p = buf;
@@ -381,6 +594,78 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   }
   *out = (char *)buf;
   *outsz = (size_t)total64;
+  return 1;
+}
+
+/* Semantic equivalence of two verified LXIR sidecars. Debug line metadata
+** (XIInsn.line) is intentionally excluded; all executable IR, source PCs,
+** constants, guards and layout metadata must match.
+*/
+int lj_xi_ir_equal(const LXIR *a, const LXIR *b)
+{
+  const XIBlock *ab, *bb;
+  const XIInsn *ai, *bi;
+  const XIPhi *ap, *bp;
+  const XIConst *ac, *bc;
+  const uint32_t *au, *bu;
+  uint32_t i;
+  if (!a || !b) return 0;
+  if (a->magic != b->magic || a->version != b->version ||
+      a->flags != b->flags || a->numparams != b->numparams ||
+      a->framesize != b->framesize || a->proto_sizebc != b->proto_sizebc ||
+      a->proto_sizekgc != b->proto_sizekgc || a->entry != b->entry ||
+      a->nblocks != b->nblocks || a->ninsns != b->ninsns ||
+      a->nphis != b->nphis || a->nphiargs != b->nphiargs ||
+      a->npreds != b->npreds || a->nconsts != b->nconsts ||
+      a->ndefs != b->ndefs || a->nopargs != b->nopargs)
+    return 0;
+  ab = xi_blocks(a); bb = xi_blocks(b);
+  for (i = 0; i < a->nblocks; i++) {
+    const XIBlock *x = &ab[i], *y = &bb[i];
+    if (x->first_insn != y->first_insn || x->ninsns != y->ninsns ||
+	x->first_phi != y->first_phi || x->nphis != y->nphis ||
+	x->first_pred != y->first_pred || x->npreds != y->npreds ||
+	x->succ[0] != y->succ[0] || x->succ[1] != y->succ[1] ||
+	x->succ_pred[0] != y->succ_pred[0] ||
+	x->succ_pred[1] != y->succ_pred[1] || x->nsucc != y->nsucc)
+      return 0;
+  }
+  ai = xi_insns(a); bi = xi_insns(b);
+  for (i = 0; i < a->ninsns; i++) {
+    const XIInsn *x = &ai[i], *y = &bi[i];
+    if (x->op != y->op || x->def != y->def || x->a != y->a ||
+	x->b != y->b || x->imm != y->imm || x->srcpc != y->srcpc)
+      return 0;
+  }
+  ap = xi_phis(a); bp = xi_phis(b);
+  for (i = 0; i < a->nphis; i++) {
+    const XIPhi *x = &ap[i], *y = &bp[i];
+    if (x->def != y->def || x->arg_first != y->arg_first ||
+	x->nargs != y->nargs || x->slot != y->slot)
+      return 0;
+  }
+  au = xi_phiargs(a); bu = xi_phiargs(b);
+  if (a->nphiargs && memcmp(au, bu, (size_t)a->nphiargs * sizeof(uint32_t)) != 0)
+    return 0;
+  au = xi_preds(a); bu = xi_preds(b);
+  if (a->npreds && memcmp(au, bu, (size_t)a->npreds * sizeof(uint32_t)) != 0)
+    return 0;
+  ac = xi_consts(a); bc = xi_consts(b);
+  for (i = 0; i < a->nconsts; i++) {
+    const XIConst *x = &ac[i], *y = &bc[i];
+    uint64_t xb, yb;
+    lua_Number xn = x->num, yn = y->num;
+    memcpy(&xb, &xn, sizeof(xb));
+    memcpy(&yb, &yn, sizeof(yb));
+    if (x->tag != y->tag || x->idx != y->idx || xb != yb)
+      return 0;
+  }
+  au = xi_opargs(a); bu = xi_opargs(b);
+  if (a->nopargs && memcmp(au, bu, (size_t)a->nopargs * sizeof(uint32_t)) != 0)
+    return 0;
+  if (a->numparams &&
+      memcmp(xi_paramreq(a), xi_paramreq(b), (size_t)a->numparams) != 0)
+    return 0;
   return 1;
 }
 
@@ -459,7 +744,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     xserr(err, errsz, "XI blob prototype metadata mismatch");
     return 0;
   }
-  proto_hash = xi_proto_hash(pt);
+  proto_hash = xi_proto_hash(L, pt);
   if (stored_hash != proto_hash) {
     xserr(err, errsz, "XI blob prototype fingerprint mismatch");
     return 0;

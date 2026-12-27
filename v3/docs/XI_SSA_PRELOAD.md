@@ -18,8 +18,12 @@ Lua prototype. It does not add a JIT consumer, does not persist XI IR into
   - Does not change any `xi.stats()` counter.
 - `xi.preload(fn, blob)` → `true` or `nil, err`
   - `fn` must be a Lua function and `blob` must be a string.
-  - Deserializes, checks the prototype fingerprint/metadata, and runs the
-    independent `lj_xi_verify()` verifier before attaching the sidecar.
+  - Deserializes, checks the prototype fingerprint/metadata, runs the
+    independent `lj_xi_verify()` verifier, and re-lowers the prototype to
+    confirm that the payload is semantically equivalent to the compiler's
+    lowering (debug `line` metadata is ignored). A structurally valid but
+    forged/mutated payload is therefore rejected with `does not match
+    prototype lowering`.
   - Does not change any `xi.stats()` counter. A later `xi.compile(fn)` sees
     the attached sidecar and counts it as reused (normal `compile` stats).
   - If the prototype already has a sidecar: the same canonical blob is
@@ -65,10 +69,16 @@ The payload is a fixed sequence with no alignment padding:
 
 The prototype fingerprint hashes prototype layout metadata (`numparams`,
 `framesize`, persistent flags, `sizebc`, `sizekn`, `sizekgc`, `sizeuv`),
-bytecode instructions, numeric constants (type + bits), and GC constants
-(string bytes; template tables array/hash contents and metatable presence).
-It deliberately excludes transient flags such as `PROTO_NOJIT` and debug line
-information. A blob from a prototype with different constants or bytecode is
+normalized bytecode instructions, numeric constants (type + bits), and GC
+constants (string bytes; canonical template-table contents and metatable
+contents). Template tables are hashed by logical contents, independent of
+internal `asize`/`hmask`/node order; self-reference entries used by LuaJIT as
+nil-value template markers are treated as absent/nil entries, and nested
+tables are memoized/cycle-bounded. Transient flags such as `PROTO_NOJIT` and
+debug line information are excluded. JIT-patched bytecode variants
+(`BC_IFUNCF`/`BC_JFUNCF`, `BC_ILOOP`, `BC_JFORI`, etc.) are normalized; a
+`BC_JLOOP` patch is resolved to the trace's original `startins` when the trace
+is present. A blob from a prototype with different constants or bytecode is
 rejected even when the XI IR shape is otherwise identical.
 
 ## Validation and failure behavior
@@ -83,11 +93,24 @@ rejected even when the XI IR shape is otherwise identical.
 - counts outside `LXIR_MAX_*`, inconsistent CFG edge bounds, or payload layout
   not matching the counts;
 - constant tag outside `XI_C_NIL..XI_C_STR`;
-- any failure from `lj_xi_verify()` (layout/CFG/dominance/SSA/types/guards).
+- any failure from `lj_xi_verify()` (layout/CFG/instruction coverage/
+  dominance/SSA/types/guards); every payload instruction must be covered by
+  exactly one block range;
+- provenance mismatch after re-lowering the target prototype.
 
-All deserialization allocations are bounded by the same `LXIR_MAX_*` limits
-and freed on every error path. Malformed input is treated as untrusted data,
-not as a reason to skip verification.
+All deserialization/verification allocations are bounded by the same
+`LXIR_MAX_*` limits and freed on structural/validation error returns. As
+elsewhere in the LuaJIT core, an allocator OOM longjmp can abort an operation
+without running C cleanup; graceful recovery from OOM during `dump`/`preload`
+is not promised. Malformed input is treated as untrusted data, not as a
+reason to skip verification.
+
+The CRC-32 and prototype fingerprint are integrity/binding checks, not
+authentication. `xi.preload` additionally checks compiler-lowering provenance
+(ignoring debug line metadata), so a payload that passes verification but
+changes executable behavior relative to the prototype is rejected. Callers
+should still treat serialized blobs as executable artifacts from a trusted
+source; the format does not provide signatures.
 
 ## Tests and validation
 
@@ -100,6 +123,12 @@ modes) covers:
   (`TNEW`/`TDUP`/raw get/set), strings, upvalues, calls and loops;
 - prototype fingerprint/metadata rejection (numeric, string, table-template,
   parameter-layout and bytecode-size differences);
+- canonical template-table binding: array-template `string.dump` roundtrips
+  (default and deterministic `"d"`), content-preserving capacity mutation
+  stability, self-marker templates, and layout-independent hashing;
+- provenance rejection of a structurally valid forged payload, while debug
+  `line` metadata mutations remain accepted;
+- JIT-patched prototype dump normalization/preload stability for hot loops;
 - corrupt/truncated/malformed blobs with and without valid CRC, including
   payload count/layout/entry/constant-tag mutations;
 - idempotent preload, different-blob rejection, invalid API arguments,
@@ -124,8 +153,16 @@ invocations RC=0, 0 FAIL. ASan/UBSan validation is recorded in
   a separate package format.
 - Blob format 1 is tied to `LXIR_VERSION` and the prototype fingerprint of the
   current build; cross-version/cross-build compatibility is not promised.
-- The prototype fingerprint depends on template-table contents in their
-  current deterministic layout; it is a binding check, not a general
-  cross-implementation table canonicalization scheme.
+- The prototype fingerprint hashes canonical template-table contents rather
+  than internal table layout, but it is a binding check for this build's
+  prototype constants, not a general cross-implementation table
+  canonicalization or stable cross-version format.
+- `xi.preload` performs a full prototype re-lowering for provenance checking;
+  it is not a compile-free shortcut and still uses the M2 XI interpreter, not
+  a JIT consumer.
+- Dumping/preloading an uncompiled prototype whose bytecode is currently
+  JIT-patched may reject because lowering requires unpatched bytecode; flush
+  or disable JIT for that prototype first. Dumping an existing sidecar after
+  JIT patching uses normalized fingerprint bytecode.
 - Same-build x64 validation only; ARM64/RV64 runtime and cross-arch blob
   interchange are unverified.
