@@ -186,24 +186,32 @@ standard trace state machine:
   `string.dump`/loadstring, deep stack and near-limit wide frame with table
   reads, and `-joff` no-trace behavior.
 
-`test/v3/xi_ssa_m4_diff.lua` is implementation-owned deterministic
-differential coverage (249 checks) for accepted/rejected table shapes,
-metatable/mutation fallbacks, serialization/preload stability and differential
-stdout equality in default/`-joff` modes (identical stdout SHA-256
-`db6b9096a41a4a328da08dbafb18a7c0b6cf42f4a4a1a0d9ea68833e14439ac9`,
-stable across repeated runs). As with M3, the independent verifier branch replaces/owns
-this harness and adds its independent differential/trace/lifecycle audit and
-`XI_SSA_M4_PROOF.md` under `v3/verify_m4/*`. Current real tree counts are 58
-`test/v3` scripts (xi 12; quick 56; default 116 invocations; ASan 59 files x2 =
-118). Verifier-owned M3 artifacts (`test/v3/xi_ssa_m3_diff.lua`,
-`v3/verify_m3/*`, `XI_SSA_M3_PROOF.md`, `XI_SSA_PRELOAD_PROOF.md`) are not
-edited; the historical M3 harness retains old M3 rejection-message assertions
-and fails 12 message checks on both modes on the M4 tree (recorded in the
-implementation report).
+Historical implementation-branch `test/v3/xi_ssa_m4_diff.lua` provided 249
+checks for accepted/rejected table shapes, metatable/mutation fallbacks,
+serialization/preload stability and differential stdout equality (SHA-256
+`db6b9096…439ac9`). The independent verifier branch (`9ccbe1e3`, merged
+`e536eae3`) now owns `test/v3/xi_ssa_m4_diff.lua` with **2046 checks** both
+modes and identical stdout SHA-256
+`0c76a3c71e04c975396921fca2bc1a182bc3c4f9b9b5a44837a38cfed141c0fc`, updates
+`test/v3/xi_ssa_m3_diff.lua` to **918 checks** (M3 rejection-message
+expectations aligned with M4 truth wording), and adds
+`v3/verify_m4/trace_audit.lua` (**1343 checks**), `v3/verify_m4/source_docs_audit.sh`
+(69 checks), and `XI_SSA_M4_PROOF.md`. Current real tree counts are 58 `test/v3`
+scripts (xi 12; quick 56; default 116 invocations; ASan 59 files x2 = 118).
+Candidate `7b0264f5` passed independent verification; integrated-tree
+(`ce48013e`) lead validation: clean build 0 warnings/errors (`LuaJIT
+2.1.1798359117`, SHA-256 `77b9f53e…10b3`), `run.sh` 58×2=116 RC=0, M0–M4/
+preload differentials 13410/8442/5262/918/2046/1131 PASS, trace audit 1343/0,
+doc_check 0, policy 72/0, matrix 60/3/0, crossbuild 4/1/0, seed/M0c PASS, gate
+(selfhost+docs) PASS, ASan/UBSan 59×2=118 PASS (0 ASan/LSan, 2151 recover-mode
+UBSan tolerated). Integrated-tree independent re-verification result is recorded
+by the verifier in `XI_SSA_M4_PROOF.md`.
 
 ## Validation record
 
-Measured on the remote x64 remote build (branch `v3/core-xi-m4`, base
+### Candidate implementation-branch validation (historical)
+
+Measured on the remote x64 build (branch `v3/core-xi-m4`, base
 `dab1c711`, remote `.relver=1798349186`; full logs under
 `/workspace/luajit3/coord/xi_m4_logs/`, report
 `/workspace/luajit3/coord/xi_m4_impl.md`):
@@ -243,6 +251,38 @@ Measured on the remote x64 remote build (branch `v3/core-xi-m4`, base
   `ASAN/UBSAN CHECKS PASSED`, 0 ASan/LSan, 2101 pre-existing recover-mode UBSan
   diagnostic lines; actual selector `59` files×2=118 includes the stale harness
   whose two mode runs fail only on old M3 messages (`45_asan_excluding_stale.log`).
+
+### Independent verifier and integrated-tree validation
+
+The independent verifier branch (`9ccbe1e3`, merged `e536eae3`) replaced the
+implementation-owned M4 diff with a 2046-check harness, updated the M3 diff to
+918 checks, and reported candidate independent PASS: clean build 0 warnings/
+errors (`LuaJIT 2.1.1798349186`, SHA-256 `e9804829…39efd5`), full `run.sh`
+116 calls, M0–M4/preload differentials 13410/8442/5262/918/2046/1131, trace
+audit 1343/0, source/docs audit 69, policy 70/0, matrix 60/3/0, seed PASS,
+doc_check failures=0, ASan/UBSan 59×2=118 PASS (2143 recover-mode UBSan
+tolerated; `V3_ASAN_SKIP_SELFHOST=1`). See `XI_SSA_M4_PROOF.md` and
+`/workspace/luajit3/coord/xi_m4_verify_logs/`.
+
+Lead integrated-tree validation at `ce48013e` (Stage B + M4 impl/verify +
+audit fixes; remote x64 Docker `luajit3_core`, logs
+`/workspace/luajit3/coord/xi_m4_integ_validation1.log`,
+`xi_m4_integ_aux.log`, `xi_m4_integ_gate.log`, `xi_m4_integ_asan.log`):
+clean build 0 warnings/errors (`LuaJIT 2.1.1798359117`, SHA-256
+`77b9f53e3fc8074dff78aa89316a14f30cfd5141840a38e20f4b67b4214b10b3`);
+`run.sh` 58×2=116 RC=0; M3 918 / M4 2046 / preload 1131 / M0 13410 / M1 8442 /
+M2 5262 checks PASS both modes; trace audit 1343/0; doc_check failures=0;
+policy 72/0; matrix 60/3/0; crossbuild 4/1/0; seed/M0c PASS; gate
+(selfhost+docs) ALL GATE CHECKS PASSED; ASan/UBSan 59×2=118 PASS (0 ASan/LSan,
+2151 recover-mode UBSan tolerated, skip selfhost). Integrated-tree independent
+re-verification result is recorded in `XI_SSA_M4_PROOF.md`.
+
+Honest limits remain: closed read-only-table numeric-loop root trace subset
+only; x64 remote runtime validation only; arm64/rv64 runtime/QEMU untested;
+recover-mode UBSan tolerated (strict zero-UB untested); `LUAJIT_ENABLE_CHECKHOOK`
+untested; no performance/zero-bytecode/zero-warmup/full-LuaJIT-3.0 claim; no
+side traces, stores, allocations, calls, globals, upvalue writes, metamethod
+trace ops, varargs, or numeric `for` loops.
 
 No claim is made for performance, zero warmup, zero bytecode execution, full
 LuaJIT 3.0 compatibility, or non-x64 runtime validation.

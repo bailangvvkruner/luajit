@@ -27,13 +27,19 @@ candidate failed 2 independent probes), and the XI-SSA M4 read-only table-load
 loop JIT merge (`v3/core-xi-m4`, based on `dab1c711`: `TGETS`/`TGETB`/
 numeric-key `TGETV` in closed numeric-loop root traces, typed SLOADs,
 metatable-null guard, raw `lj_record_idx`, table-PC snapshots and clean abort;
-no stores/allocations/calls/side traces). Counts below are the real current-tree
-counts (58 scripts / 12 xi / quick 56 / default 116 invocations / ASan 59 files
-x2 = 118), including the M4 differential harness (implementation-owned on the
-implementation branch; independent verifier branch replaces/owns it plus
-`v3/verify_m4`/proof on the verify branch). Runtime pass results are marked as
-reported by implementation/independent verification runs or the lead remote
-validation (historical snapshots are labeled with their commits).
+no stores/allocations/calls/side traces) and its independent verifier branch
+`v3/core-xi-m4-verify` (`9ccbe1e3`, merged `e536eae3`; M4 diff 2046 checks,
+updated M3 diff 918 checks, `v3/verify_m4/` trace audit 1343 + source/docs
+audit 69, `XI_SSA_M4_PROOF.md`), plus dependency/doc-check audit fixes
+`ce48013e`. Counts below are the real current-tree counts (58 scripts / 12 xi /
+quick 56 / default 116 invocations / ASan 59 files x2 = 118). Lead integrated
+tree validation at `ce48013e` (`LuaJIT 2.1.1798359117`, binary SHA-256
+`77b9f53e…10b3`): clean build 0 warnings/errors, `run.sh` 116/116 RC=0,
+trace audit 1343/0, doc_check 0, policy 72/0, matrix 60/3/0, crossbuild 4/1/0,
+seed/M0c PASS, gate (selfhost+docs) PASS, ASan/UBSan 59×2 PASS (0 ASan/LSan,
+2151 recover-mode UBSan tolerated, skip selfhost). Runtime pass results are
+marked as reported by implementation/independent verification runs or the lead
+remote validation (historical snapshots are labeled with their commits).
 
 Concurrency/lock/timeout expectations: the scripts are strictly serial
 internally and do not acquire a lock themselves. On a shared builder or CI
@@ -306,20 +312,23 @@ Key facts:
   buildvm + `lj_vm.S` + `lj_*def.h`/`jit/vmdef.lua` with a pointer-size-
   compatible host compiler; real dasc/buildvm errors are `FAIL`, missing
   toolchain/host compiler/QEMU are `SKIP`.
-- Current Stage B validation (remote x64 Docker workspace
-  `luajit3_platform_b`, `v3/platform-baseline-remove`): clean x64 build 0
-  warnings/errors; `sh test/v3/run.sh` RC=0 (56×2=112 calls); default
+- Current integrated-tree validation (remote x64 Docker workspace
+  `luajit3_core`, `v3-integ` `ce48013e` = Stage B + M4 + audit fixes): clean
+  x64 build 0 warnings/errors (`LuaJIT 2.1.1798359117`, binary SHA-256
+  `77b9f53e…10b3`); `sh test/v3/run.sh` RC=0 (58×2=116 calls); default
   `crossbuild.sh` (`x64 arm64`) gives `pass=4 skip=1 fail=0
   expected_removed=0 expected_unimplemented=0` (x64 native full+smoke; arm64
   full cross SKIP due to no toolchain, static dasc/buildvm PASS); explicit
   obsolete/rv64 targets are accounted as `EXPECTED-REMOVED`/
   `EXPECTED-UNIMPLEMENTED` with no build; `test_platform_policy.sh`
   `pass=72 fail=0`; `matrix.sh` `pass=60 skip=3 fail=0`; `doc_check.sh`
-  `failures=0`; `gate.sh` (selfhost + v3 JIT + test/v3 + docs) passes. The
-  ASan/UBSan selector is not claimed clean green for Stage B: an intermittent
-  `xi_ssa_m3.lua` trace-built assertion also reproduces on untouched base
-  `dab1c711` (1/50), alongside recoverable core x86 emitter UBSan diagnostics
-  (see `PLATFORM_BASELINE.md` §4.3 and `coord/platform_b_logs/`). Stage A historical validation
+  `failures=0`; `gate.sh` (selfhost + v3 JIT + test/v3 + docs) passes; ASan/
+  UBSan selector 59 files x2 = 118 PASS (0 ASan/LSan, 2151 recover-mode UBSan
+  tolerated, `V3_ASAN_SKIP_SELFHOST=1`). Historical Stage B candidate
+  `a0032a3f` independent harness passed 164/0 (`PLATFORM_B_PROOF.md`);
+  historical intermittent `xi_ssa_m3.lua` trace-built assertion (also
+  reproduced 1/50 on base `dab1c711`) was fixed by M4 test helper `jit.off` +
+  local assertions and stable on final tree. Stage A historical validation
   (`v3/platform-baseline-policy`) gave the same default counts and
   `x86 mips rv64` accounting `expected_removed=2 expected_unimplemented=1`;
   historical enhancement-tooling all-target `pass=14 skip=5 fail=0` predates

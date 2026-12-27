@@ -65,13 +65,14 @@ coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 Current code tree for this README is `v3-integ` after the Preload fix/harness,
 selfhost seed M0c, platform baseline Stage A+C merges (with Stage C
 schema/capability fix `v3/platform-baseline-probe-fix`), Stage B obsolete
-backend removal (`v3/platform-baseline-remove`; x64 GC64 + provisional arm64
-only; experimental, not #1092 consensus), and the XI-SSA M3/M4 merges
-(M3 integration fixes + independent verification PASS; M4 read-only table-load
-loop JIT):
-integrated tree (independent 909-check differential harness + 674-check trace
-audit). The current implementation branch `v3/core-xi-m4` (based on `dab1c711`)
-adds the M4 read-only table-load loop JIT slice:
+backend removal (`v3/platform-baseline-remove`, merged; x64 GC64 + provisional
+arm64 only; experimental, not #1092 consensus), the XI-SSA M3 merge
+(integration fixes + independent verification PASS: 909-check differential +
+674-check trace audit), the XI-SSA M4 read-only table-load loop JIT + verifier
+merges (`v3/core-xi-m4` `7b0264f5`, `v3/core-xi-m4-verify` `9ccbe1e3`, merge
+`e536eae3`: 2046-check differential, updated M3 diff 918 checks, 1343-check
+trace audit, 69-check source/docs audit, `XI_SSA_M4_PROOF.md`), and audit fixes
+`ce48013e`:
 `test/v3/` has **58 scripts** (56 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
 `xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`/`xi_ssa_m4`/`xi_ssa_m4_diff`),
@@ -272,13 +273,14 @@ validation. A 64-bit host compiler/toolchain is required.
 
 Behavior and build facts:
 
-- Current Stage B validation (remote x64 Docker): default `x64 arm64` gives
-  `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0` (x64
-  native full+smoke; arm64 full cross SKIP with no cross toolchain, static
-  dasc/buildvm PASS); explicit obsolete/rv64 targets are accounted as
-  `EXPECTED-REMOVED`/`EXPECTED-UNIMPLEMENTED` with no build. Historical
-  enhancement-tooling all-target `pass=14 skip=5 fail=0` predates the policy
-  cutover. Actual results still depend on available toolchains/QEMU.
+- Current integrated-tree validation (remote x64 Docker, `v3-integ`
+  `ce48013e`): default `x64 arm64` gives `pass=4 skip=1 fail=0
+  expected_removed=0 expected_unimplemented=0` (x64 native full+smoke; arm64
+  full cross SKIP with no cross toolchain, static dasc/buildvm PASS); explicit
+  obsolete/rv64 targets are accounted as `EXPECTED-REMOVED`/
+  `EXPECTED-UNIMPLEMENTED` with no build. Historical enhancement-tooling
+  all-target `pass=14 skip=5 fail=0` predates the policy cutover. Actual
+  results still depend on available toolchains/QEMU.
 - `TARGET_LJARCH` is derived from `TARGET_TESTARCH` (preprocessing `lj_arch.h`
   with `TARGET_CC`); passing `TARGET_LJARCH=...` alone is not complete.
 - `CROSS=<prefix>` prefixes target tools (`$(CROSS)gcc`, `ar`, `strip`).
@@ -408,8 +410,10 @@ separate H-T1–H-T8 and M0c loader checks). `ctfe_memory.lua`,
 `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`, and `dump_compat.lua` are
 covered by the normal gate only and are not selected by `asan.sh`; the twelve
 `xi_ssa_*.lua` files (including `xi_ssa_preload_diff.lua`, M3, M4, and
-implementation-owned `xi_ssa_m4_diff.lua`) are selected and included in the 59;
-the independent verifier branch replaces/owns the M4 diff harness. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
+verifier-owned `xi_ssa_m4_diff.lua`) are selected and included in the 59;
+final integrated tree ASan/UBSan run at `ce48013e` passed 59×2=118 (0 ASan/
+LSan, 2151 recover-mode UBSan tolerated, `V3_ASAN_SKIP_SELFHOST=1`). Any
+`AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
 `ASAN_DETECT_LEAKS=1` makes leak findings fail. UBSan recover-mode
 diagnostics are counted and tolerated unless `V3_ASAN_STRICT_UB=1`.
 
