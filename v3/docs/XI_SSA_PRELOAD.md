@@ -1,10 +1,11 @@
 # XI-SSA canonical preload/serialization tooling slice
 
-Status: experimental tooling follow-on to XI-SSA M2, **not M3** and not the
-shared XI→trace-IR JIT slice. It serializes the existing immutable `LXIR`
-sidecar to a canonical blob and re-attaches a verified sidecar to a matching
-Lua prototype. It does not add a JIT consumer, does not persist XI IR into
-`string.dump` output, and does not claim a stable cross-version format.
+Status: experimental tooling follow-on to XI-SSA M2, now carrying the
+`LXIR_VERSION=4` (`XIB1` format 2) def→slot/natural-loop metadata introduced by
+M3. Preload tooling itself still attaches a verified M2 interpreter sidecar;
+M3's opt-in `xi.jit.compile` is a separate API/consumer. It does not persist
+XI IR into `string.dump` output and does not claim a stable cross-version
+format.
 
 ## API
 
@@ -36,7 +37,7 @@ Lua prototype. It does not add a JIT consumer, does not persist XI IR into
 runtime/fallback semantics are unchanged. Preloaded IR executes only through
 the normal M2 XI interpreter path.
 
-## Canonical blob format (`XIB1`, format 1)
+## Canonical blob format (`XIB1`, format 2)
 
 All integers are little-endian; the blob has no host padding and no GC
 pointers. The 48-byte header is:
@@ -44,28 +45,32 @@ pointers. The 48-byte header is:
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 4 | magic `0x31424958` (`"XIB1"`) |
-| 4 | 4 | blob format = `1` |
-| 8 | 4 | `LXIR_VERSION` (currently `3`) |
+| 4 | 4 | blob format = `2` |
+| 8 | 4 | `LXIR_VERSION` (currently `4`) |
 | 12 | 4 | payload byte length |
 | 16 | 4 | CRC-32 (IEEE, tableless) over payload bytes only |
 | 20 | 4 | `proto_sizebc` |
 | 24 | 4 | `proto_sizekgc` |
 | 28 | 4 | `numparams` |
 | 32 | 4 | `framesize` |
-| 36 | 4 | `LXIR.flags` (must be `0` in format 1) |
+| 36 | 4 | `LXIR.flags` (must be `0`; transient eligibility flags are not serialized) |
 | 40 | 8 | 64-bit FNV-1a prototype fingerprint |
 
 The payload is a fixed sequence with no alignment padding:
 
-1. nine `u32`: `entry`, `nblocks`, `ninsns`, `nphis`, `nphiargs`, `npreds`,
-   `nconsts`, `ndefs`, `nopargs`;
+1. eleven `u32`: `entry`, `nblocks`, `ninsns`, `nphis`, `nphiargs`, `npreds`,
+   `nconsts`, `ndefs`, `nopargs`, `ndefslots`, `nloops`;
 2. `nblocks` × 11 `u32` (`XIBlock` fields);
 3. `ninsns` × 7 `u32` (`XIInsn` fields, `line` bit-cast);
 4. `nphis` × 4 `u32` (`XIPhi` fields);
 5. `nphiargs` × `u32`; `npreds` × `u32`;
 6. `nconsts` × (`u32 tag`, `u32 idx`, `u64` IEEE-754 double bits);
 7. `nopargs` × `u32`;
-8. `numparams` bytes of entry parameter guard bits (`XI_PREQ_*`).
+8. `numparams` bytes of entry parameter guard bits (`XI_PREQ_*`);
+9. `ndefslots` × (`u32 slot`, `u32 nslots`) v4 def→slot metadata;
+10. `nloops` × five `u32` (`header`, `latch`, `loop_pc`, `entry_pc`, `flags`)
+    natural-loop metadata (recomputed and verified against CFG/bytecode on
+    load; transient eligibility flags are recomputed).
 
 The prototype fingerprint hashes prototype layout metadata (`numparams`,
 `framesize`, persistent flags, `sizebc`, `sizekn`, `sizekgc`, `sizeuv`),
@@ -78,7 +83,9 @@ tables are memoized/cycle-bounded. Transient flags such as `PROTO_NOJIT` and
 debug line information are excluded. JIT-patched bytecode variants
 (`BC_IFUNCF`/`BC_JFUNCF`, `BC_ILOOP`, `BC_JFORI`, etc.) are normalized; a
 `BC_JLOOP` patch is resolved to the trace's original `startins` when the trace
-is present. A blob from a prototype with different constants or bytecode is
+is present. The same normalization is used by v4 lowering/verifier, so dumping
+or preloading an existing sidecar after JIT patching remains stable; unresolved
+patches without an owning trace fail closed. A blob from a prototype with different constants or bytecode is
 rejected even when the XI IR shape is otherwise identical.
 
 ## Validation and failure behavior
@@ -146,13 +153,14 @@ invocations RC=0, 0 FAIL. ASan/UBSan validation is recorded in
 
 ## Honest limits
 
-- This is **not** the M3 shared JIT / XI→trace-IR numeric-loop slice; there is
-  no JIT consumer and no mcode generated from XI IR.
+- This tooling is separate from M3's opt-in numeric-loop JIT consumer; it does
+  not by itself generate mcode, and `xi.preload` executes through the M2 XI
+  interpreter unless the caller separately invokes `xi.jit.compile`.
 - `xi.dump`/`xi.preload` are explicit tooling APIs. XI IR is still not
   serialized by `string.dump`, not auto-loaded from bytecode, and not stored in
   a separate package format.
-- Blob format 1 is tied to `LXIR_VERSION` and the prototype fingerprint of the
-  current build; cross-version/cross-build compatibility is not promised.
+- Blob format 2 is tied to `LXIR_VERSION=4` and the prototype fingerprint of
+  the current build; cross-version/cross-build compatibility is not promised.
 - The prototype fingerprint hashes canonical template-table contents rather
   than internal table layout, but it is a binding check for this build's
   prototype constants, not a general cross-implementation table
@@ -160,9 +168,9 @@ invocations RC=0, 0 FAIL. ASan/UBSan validation is recorded in
 - `xi.preload` performs a full prototype re-lowering for provenance checking;
   it is not a compile-free shortcut and still uses the M2 XI interpreter, not
   a JIT consumer.
-- Dumping/preloading an uncompiled prototype whose bytecode is currently
-  JIT-patched may reject because lowering requires unpatched bytecode; flush
-  or disable JIT for that prototype first. Dumping an existing sidecar after
-  JIT patching uses normalized fingerprint bytecode.
+- JIT-patched bytecode variants are normalized from the owning trace's
+  `startins` when available; unresolved patches (for example after a trace was
+  flushed while stale patched bytecode remains) fail closed. Dumping an existing
+  sidecar after JIT patching uses normalized bytecode and stable fingerprint.
 - Same-build x64 validation only; ARM64/RV64 runtime and cross-arch blob
   interchange are unverified.

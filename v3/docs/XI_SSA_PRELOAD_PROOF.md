@@ -364,3 +364,41 @@ longjmp cleanup is documented as not promised in `XI_SSA_PRELOAD.md`; the
 implementation does not claim OOM recovery. Cross-process D1b determinism is
 covered by the canonical table hash and by harness D1a/D1c; no separate
 multi-process fuzz was re-run here.
+
+
+## 8. Integration with XI-SSA M3 (`LXIR_VERSION=4`, `XIB1` format 2)
+
+After merging the XI-SSA M3 candidate into `v3-integ`, the canonical blob
+layout became `XIB1` format 2 / `LXIR_VERSION=4` (11 payload counts plus
+trailing `defslots`/`loops` metadata). The preload tooling fixes and D1/D2
+checks remain intact; the independent harness was adapted in place (not
+weakened) to parse/validate the format-2 layout and the stricter v4 verifier.
+Additional integration fixes found while running the combined tree:
+
+- `lj_xi_norm_bc()` normalizes JIT-patched bytecode (`BC_JLOOP`/`BC_JLOOP`-family
+  via trace `startins`, interpreter patch opcodes directly) for v4 lowering and
+  verifier; `xi_ssa_preload.lua` JIT-patched dump/preload now passes.
+- `lj_xi_verify()` CFG edge checking bounds-checks the target block's
+  predecessor range before indexing `preds`; ASan previously caught an OOB read
+  on a malformed mutated payload.
+- `lj_xi_ir_equal()` now compares `ndefslots`/`nloops` and the packed
+  `XIDefSlot`/`XILoop` arrays in addition to executable IR/constants.
+- `xi_ssa_preload_diff.lua` parses format 2, validates `ndefslots==ndefs` and
+  loop metadata, and adapts the ndefs+1 rejection needle to the earlier
+  count/layout error; D1/D2 and all provenance/fingerprint checks still run.
+
+Integrated-tree remote result (x64 Docker builder, `luajit3_core`, commit
+`6ca03cb` code tree, epoch `1798347067`):
+
+| Item | Result |
+| --- | --- |
+| `xi_ssa_preload.lua` default / `-joff` | PASS / PASS |
+| `xi_ssa_preload_diff.lua` default | `PASS xi_ssa_preload_diff checks=1131 failures=0` |
+| `xi_ssa_preload_diff.lua` `-joff` | `PASS xi_ssa_preload_diff checks=1131 failures=0` |
+| Full `test/v3/run.sh` (56 scripts × 2) | RC=0 |
+| ASan/UBSan selector (57 files × 2) | `ASAN/UBSAN CHECKS PASSED` |
+
+The historical 1123-check result in §7 remains the record of the original
+preload-fix candidate; the 1131-check result above is the current integrated
+format-2 harness. Format-2 adaptation is a compatibility change, not a new
+security/authentication claim.
