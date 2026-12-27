@@ -2122,6 +2122,7 @@ static void build_subroutines(BuildCtx *ctx)
   |    st_vmstate CARG4w
   |  cmn CARG1w, #17			// Static dispatch?
   |  beq >5
+  |  add TMP1, GL, INS, uxtb #3	// Keep hook static re-dispatch slot valid.
   |  cmp RBw, #BC_FUNCF			// Function header?
   |  blo >6
   |  cmp RBw, #BC_IDIV			// Appended normal op?
@@ -2142,8 +2143,7 @@ static void build_subroutines(BuildCtx *ctx)
   |  br_auth RB
   |
   |6:  // Normal instruction dispatch.
-  |  add TMP0, GL, RB, uxtb #3
-  |  ldr RB, [TMP0, #GG_G2DISP]
+  |  ldr RB, [TMP1, #GG_G2DISP]
   |   decode_RA RA, INS
   |   decode_RD RC, INS
   |  br_auth RB

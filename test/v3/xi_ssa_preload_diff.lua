@@ -564,13 +564,23 @@ local function independent_fingerprint(fn)
     if ins < 0 then ins = ins + 4294967296 end
     feed32(ins)
   end
+  -- Dual-number builds (currently ARM64) keep integral constants as
+  -- TValue/int and hash them with tag 3 + int32; single-number builds
+  -- (x86-64 GC64) hash all numeric constants with tag 4 + double bits.
+  local dualnum = jit and jit.arch == "arm64"
   for i = 0, info.nconsts - 1 do
     local v = jutil.funck(fn, i)
     if type(v) ~= "number" then return nil, "non-number knum" end
-    feed32(4) -- single-number build: XI_C_NUM tag in xih_tvalue
-    local bytes = double_bytes(v)
-    if not bytes then return nil, "ffi failed" end
-    hi, lo = fnv_u64_bytes(hi, lo, bytes)
+    if dualnum and v >= -2147483648 and v <= 2147483647 and
+       v == math.floor(v) then
+      feed32(3) -- XI_C_INT tag in xih_tvalue
+      feed32(v)
+    else
+      feed32(4) -- single-number build: XI_C_NUM tag in xih_tvalue
+      local bytes = double_bytes(v)
+      if not bytes then return nil, "ffi failed" end
+      hi, lo = fnv_u64_bytes(hi, lo, bytes)
+    end
   end
   for i = 0, info.gcconsts - 1 do
     local v = jutil.funck(fn, -(i + 1))

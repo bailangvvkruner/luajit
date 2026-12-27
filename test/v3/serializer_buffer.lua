@@ -51,8 +51,17 @@ eq(nil_val, nil, "decode nil")
 eq(buffer.decode("\1"), false)
 eq(buffer.decode("\2"), true)
 eq(buffer.decode(buffer.encode(42)), 42)
-eq(#buffer.encode(42), 9, "number encoding size")
-eq(buffer.encode(42):byte(1), 7, "num tag")
+-- ARM64's dual-number VM stores integral literals as TValue/int
+-- (SER_TAG_INT: 1+4 bytes); x64 GC64 single-number stores TValue/num
+-- (SER_TAG_NUM: 1+8 bytes).
+local dualnum = jit and jit.arch == "arm64"
+if dualnum then
+  eq(#buffer.encode(42), 5, "int number encoding size")
+  eq(buffer.encode(42):byte(1), 6, "int num tag")
+else
+  eq(#buffer.encode(42), 9, "number encoding size")
+  eq(buffer.encode(42):byte(1), 7, "num tag")
+end
 eq(buffer.decode(string.char(6, 42, 0, 0, 0)), 42,
    "decode explicit int32 tag")
 eq(#buffer.encode(1.5), 9, "double encoding size")

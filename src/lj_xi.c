@@ -60,6 +60,20 @@ static LJ_AINLINE lua_Number xi_tonum(cTValue *o)
   return numV(o);
 }
 
+#if LJ_DUALNUM
+/* Floor-modulo matching the dual-number integer VM handler. */
+static LJ_AINLINE int32_t xi_modi32(int32_t a, int32_t b)
+{
+  uint32_t ua, ub, y;
+  ua = a < 0 ? ~(uint32_t)a + 1u : (uint32_t)a;
+  ub = b < 0 ? ~(uint32_t)b + 1u : (uint32_t)b;
+  y = ua % ub;
+  if (y != 0 && (a ^ b) < 0) y = y - ub;
+  if (((int32_t)y ^ b) < 0) y = ~y + 1u;
+  return (int32_t)y;
+}
+#endif
+
 static LJ_AINLINE int xi_truthy(cTValue *o)
 {
   return !tvisnil(o) && !tvisfalse(o);
@@ -479,6 +493,28 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
 	int aop;
 	if (!tvisnumber(&vals[in->a]) || !tvisnumber(&vals[in->b]))
 	  return XI_EXEC_FALLBACK;
+#if LJ_DUALNUM
+	if (op != XI_OP_DIV &&
+	    tvisint(&vals[in->a]) && tvisint(&vals[in->b])) {
+	  int32_t ia = intV(&vals[in->a]);
+	  int32_t ib = intV(&vals[in->b]);
+	  if (op == XI_OP_MOD) {
+	    if (ib != 0) {
+	      setintV(&vals[def], xi_modi32(ia, ib));
+	      break;
+	    }
+	  } else {
+	    int64_t r;
+	    if (op == XI_OP_ADD) r = (int64_t)ia + (int64_t)ib;
+	    else if (op == XI_OP_SUB) r = (int64_t)ia - (int64_t)ib;
+	    else r = (int64_t)ia * (int64_t)ib;
+	    if (r >= -2147483648LL && r <= 2147483647LL) {
+	      setintV(&vals[def], (int32_t)r);
+	      break;
+	    }
+	  }
+	}
+#endif
 	x = xi_tonum(&vals[in->a]);
 	y = xi_tonum(&vals[in->b]);
 	switch (op) {
@@ -494,6 +530,18 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
       case XI_OP_UNM:
 	if (!tvisnumber(&vals[in->a]))
 	  return XI_EXEC_FALLBACK;
+#if LJ_DUALNUM
+	if (tvisint(&vals[in->a])) {
+	  int32_t v = intV(&vals[in->a]);
+	  if (v == 0)
+	    setnumV(&vals[def], -0.0);
+	  else if (v == -2147483647 - 1)
+	    setnumV(&vals[def], 2147483648.0);
+	  else
+	    setintV(&vals[def], -v);
+	  break;
+	}
+#endif
 	setnumV(&vals[def], -xi_tonum(&vals[in->a]));
 	break;
       case XI_OP_EQ: case XI_OP_NE: {

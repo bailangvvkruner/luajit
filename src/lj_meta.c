@@ -286,10 +286,12 @@ static TValue *meta_bitop_aux(lua_State *L, TValue *ra, cTValue *rb,
       lj_carith_checkbit64(L, rc, op >= BC_BSHL ? &id_ignore : &id);
     if (id) {
       if (tvisnumber(rb)) {
-	b = id == CTID_UINT64 ? lj_num2u64(numV(rb)) : (uint64_t)lj_num2i64(numV(rb));
+	lua_Number nb = numberVnum(rb);
+	b = id == CTID_UINT64 ? lj_num2u64(nb) : (uint64_t)lj_num2i64(nb);
       }
       if (tvisnumber(rc)) {
-	c = id == CTID_UINT64 ? lj_num2u64(numV(rc)) : (uint64_t)lj_num2i64(numV(rc));
+	lua_Number nc = numberVnum(rc);
+	c = id == CTID_UINT64 ? lj_num2u64(nc) : (uint64_t)lj_num2i64(nc);
       }
     }
     switch (op) {

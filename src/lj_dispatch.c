@@ -44,9 +44,13 @@ void lj_dispatch_init(GG_State *GG)
 {
   uint32_t i;
   ASMFunction *disp = GG->dispatch;
-  for (i = 0; i < GG_LEN_SDISP; i++)
-    disp[GG_LEN_DDISP+i] = disp[i] = makeasmfunc(lj_bc_ofs[i]);
-  for (i = GG_LEN_SDISP; i < GG_LEN_DDISP; i++)
+  /* Static slots cover all bytecode ops, including the appended extended ops. */
+  for (i = 0; i < BC__MAX; i++) {
+    ASMFunction f = makeasmfunc(lj_bc_ofs[i]);
+    disp[GG_LEN_DDISP+i] = f;
+    disp[i] = f;
+  }
+  for (i = BC__MAX; i < GG_LEN_DDISP; i++)
     disp[i] = makeasmfunc(lj_bc_ofs[i]);
   /* The JIT engine is off by default. luaopen_jit() turns it on. */
   disp[BC_FORL] = disp[BC_IFORL];
@@ -104,6 +108,7 @@ void LJ_FASTCALL lj_dispatch_update(global_State *g, int nolock)
   if (oldmode != mode) {  /* Mode changed? */
     ASMFunction *disp = G2GG(g)->dispatch;
     ASMFunction f_forl, f_iterl, f_itern, f_loop, f_funcf, f_funcv;
+    uint32_t i;
     g->dispatchmode = mode;
 
     /* Hotcount if JIT is on, but not while recording. */
@@ -133,7 +138,9 @@ void LJ_FASTCALL lj_dispatch_update(global_State *g, int nolock)
       /* Need to update the whole table. */
       if (!(mode & DISPMODE_INS)) {  /* No ins dispatch? */
 	/* Copy static dispatch table to dynamic dispatch table. */
-	memcpy(&disp[0], &disp[GG_LEN_DDISP], GG_LEN_SDISP*sizeof(ASMFunction));
+	for (i = 0; i < BC__MAX; i++)
+	  if (bc_isnormal((BCOp)i))
+	    disp[i] = disp[GG_LEN_DDISP+i];
 	/* Overwrite with dynamic return dispatch. */
 	if ((mode & DISPMODE_RET)) {
 	  disp[BC_RETM] = lj_vm_rethook;
@@ -145,9 +152,9 @@ void LJ_FASTCALL lj_dispatch_update(global_State *g, int nolock)
 	/* The recording dispatch also checks for hooks. */
 	ASMFunction f = (mode & DISPMODE_PROF) ? lj_vm_profhook :
 			(mode & DISPMODE_REC) ? lj_vm_record : lj_vm_inshook;
-	uint32_t i;
-	for (i = 0; i < GG_LEN_SDISP; i++)
-	  disp[i] = f;
+	for (i = 0; i < BC__MAX; i++)
+	  if (bc_isnormal((BCOp)i))
+	    disp[i] = f;
       }
     } else if (!(mode & DISPMODE_INS)) {
       /* Otherwise set dynamic counting ins. */
@@ -171,12 +178,16 @@ void LJ_FASTCALL lj_dispatch_update(global_State *g, int nolock)
 
     /* Set dynamic call dispatch. */
     if ((oldmode ^ mode) & DISPMODE_CALL) {  /* Update the whole table? */
-      uint32_t i;
       if ((mode & DISPMODE_CALL) == 0) {  /* No call hooks? */
-	for (i = GG_LEN_SDISP; i < GG_LEN_DDISP; i++)
+	/* Function headers and ASM fast functions, not extended normal ops. */
+	for (i = BC_FUNCF; i < BC_IDIV; i++)
+	  disp[i] = makeasmfunc(lj_bc_ofs[i]);
+	for (i = BC__MAX; i < GG_LEN_DDISP; i++)
 	  disp[i] = makeasmfunc(lj_bc_ofs[i]);
       } else {
-	for (i = GG_LEN_SDISP; i < GG_LEN_DDISP; i++)
+	for (i = BC_FUNCF; i < BC_IDIV; i++)
+	  disp[i] = lj_vm_callhook;
+	for (i = BC__MAX; i < GG_LEN_DDISP; i++)
 	  disp[i] = lj_vm_callhook;
       }
     }
