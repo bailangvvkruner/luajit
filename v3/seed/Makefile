@@ -1,4 +1,4 @@
-# LuaJIT v3 selfhost seed M0b -- generic VM engine + guest data Makefile.
+# LuaJIT v3 selfhost seed M0b/M0c -- generic VM engine + guest data Makefile.
 #
 # This Makefile never touches src/ and never links host LuaJIT/liblua.  It
 # compiles the owned kernel C files, the generic VM engine, the generated

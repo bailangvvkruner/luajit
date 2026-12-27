@@ -55,6 +55,7 @@
 | `v3/core-seed-m0` / `v3/core-seed-m0-verify` | `1d3434c`..`143c940`,`211187c` (merge `c9ec638`,`a59ea36`) | **核心 Selfhost Seed M0a**：独立 ELF（仅 libc，不链接宿主 LuaJIT）、构建期 guest SSA→C generator、自有 kernel/GC/roots/字符串/表；独立 144 checks H-S1–H-S8 全 PASS |
 | `v3/core-xi-m2` / `v3/core-xi-m2-verify` | `08edfd8`,`13e36a9`,`4a0ddb6`,`de974c5`,`1384aa1`,`a7b93ef` (merge `079e6ce`,`06c3c99`) | **核心 XI-SSA M2**：只读 upvalue 活值读取、严格 XI-to-XI 嵌套调用（固定参数、0/1 结果；安全 abort 回退原调用者）、固定多返回 RET0/RET1/RETN、verifier/selftest；独立 M2 5262 checks、改编 M0/M1 13410/8442 checks，H19–H27 全 PASS |
 | `v3/core-seed-m0b` / `v3/core-seed-m0b-verify` | `2793a38`,`4da1ff7`,`bbec7b9`,`f308a26` (merge `1e2ce34`,`ab73b35`) | **核心 Selfhost Seed M0b**：通用数据驱动独立 C VM 引擎 + 确定性 guest IR 数据；多函数/调用帧/PHI/0/1/2+ 返回/闭包/可变 upvalue/递归 cap 256/表字符串/GC roots；9 custom guests 共用同一 normalized 引擎代码；独立 366 checks H-T1–H-T8 全 PASS |
+| `v3/core-seed-m0c` | `dc8374f`,`e941b0d` + 文档提交 | **核心 Selfhost Seed M0c**：可选外部 `VmProgram` 序列化 loader（`--program`/`--load-program`）；确定性 `LJ3VM` 小端格式（magic/format+program version/CRC-32/固定 13 section 表/规范紧凑布局/限制）；`vm_loader.{h,c}` 在创建 kernel/执行前完整校验 header/边界/规范 slice/值 id/常量/字符串/闭包/PHI/term 等不变量并拥有 libc 元数据；`ssa2c.lua` 可发 `.vmprog`/`.lj3vm`，`SEED_PROG`/Makefile `PROG`；默认 M0b 内置路线不变（生成 C SHA-256 相同） |
 | `v3/platform-baseline-policy` | Stage A policy branch | **平台基线政策 Stage A**：manifest/helper、默认拒绝 obsolete 目标与 legacy non-GC64 x64、crossbuild/CI 裁到 x64/arm64、obsolete/rv64 诚实计数；36 checks PASS；未删后端/未实现新 baseline 后端 |
 | `v3/core-xi-preload` | `xi.dump`/`xi.preload` canonical blob + prototype fingerprint + strict verify | **XI-SSA Preload 工具切片**：`XIB1` LE blob、CRC-32、64-bit 原型指纹、严格解码/`lj_xi_verify`；不改 M2 stats/`string.dump`；`test/v3/xi_ssa_preload.lua` 双模式 PASS；不是 M3 shared JIT |
 | `v3-integ` | `a21c347` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2+Preload + Selfhost Seed M0a/M0b + Platform Policy Stage A**；远程 clean build/test/v3 53×2、matrix、ASan、独立 XI/seed harness 已验证（见 §2.11–§2.17 与 §3） |
@@ -429,6 +430,58 @@
 - **历史 M0a** 归档于 `v3/seed/m0a_legacy/` 与 `v3/seed/verify/`（旧 `verify_seed.sh`
   只针对 base `e6e9477` 的 specialized CFG 快照，不在当前 M0b 默认树上运行）。
 
+### 2.18 核心进展：Selfhost standalone seed M0c 外部序列化 `VmProgram` loader（`v3/core-seed-m0c`）
+
+> M0c 是 M0b 之上的**可选外部程序文件加载器**：**不是官方 LuaJIT 字节码 VM、
+> 自举固定点或 `dasc` 淘汰**；默认 M0b 编译内置数据路线保持不变。
+
+- **可选边界**：无 `--program` 时 `lj3_seed` 仍只执行编译进 `generated_guest.c` 的
+  `VmProgram`（默认输出/统计/压力/重复/负例行为不变；主 guest 生成 C 仍 13,046 字节
+  SHA-256 `6c301830...aec2f5`）；加 `--program FILE`（别名 `--load-program`）时由
+  `v3/seed/vm_loader.{h,c}` 在创建 kernel 状态/执行前解码并验证文件，再由同一通用
+  `vm_engine.c`/kernel 执行。`--dump-ir --program FILE`、`--stress`/`--repeat`/
+  `--gc-stats` 均支持，加载/校验错误统一 exit 2、stderr 单条
+  `lj3_seed: program error: ...`、无 stdout/无执行。
+- **确定性 `LJ3VM` v1 格式**：64 字节头（8 字节 magic `LJ3VM\0\0\0`、format
+  version、program version、header size 272、flags=0、精确 total_size、整文件
+  CRC-32（checksum 字段置零计算）、entry_proto、精确 max_phis、section_count=13、
+  保留字段=0）+ 13×16 字节 section 表（offset/byte_length/count/reserved=0）+ 固定
+  顺序紧凑 section（protos/consts/blocks/instrs/phis/phiargs/terms/params/callargs/
+  retvals/closuresrcs/strdata/childids），无主机指针/padding；`VmConst` 线上 20 字节
+  （kind u32 + num_bits u64 LE + str_off/str_len u32）。加载器强制 section 连续无
+  空隙/重叠/尾随、count×elem==byte_length、文件<=16 MiB 及各表上限。
+- **不变量/不可信输入校验**：magic/version/header/flags/reserved/size/CRC/section
+  布局；entry proto（`nupvals=0`、`nparams=1`）；每个 proto/block/PHI/instr/term
+  slice 规范且无未引用/尾随项；常量 kind/未用字段规范/字符串 slice；参数与目标值
+  id（可写 >nconst）及源值 id（1..nvalues）；block 0 无 PHI、PHI pred 范围/去重；
+  仅 M0b 子集 opcode 且操作数/未用字段/slice/upvalue/CLOSURE child/源/参数/返回
+  规范；`max_phis` 精确；未知/不支持 opcode 与畸形记录在加载期拒绝，不进入执行。
+  Loader 元数据用 libc `malloc/calloc` 独立拥有并在成功/所有失败路径
+  `lj3_seed_vm_program_free` 释放（非 kernel GC 对象、不计入 `KStats`；kernel
+  `KVal`/GC/roots 记账与 M0b 相同，运行后 live/roots=0）。
+- **生成/构建/测试**：`ssa2c.lua` 增加 `--prog <out>` 与 `.vmprog`/`.lj3vm` 输出
+  （保留原 C/meta 接口与字节；原子写、失败清理所有输出）；`seed_build.sh` 支持
+  `SEED_PROG`，Makefile 支持 `PROG`；新增 `v3/seed/test_m0c_loader.sh` +
+  `vmprog_test_tool.lua`（host LuaJIT 仅构建期测试工具）及
+  `v3/scripts/seed_check.sh` 的 M0c 组：确定性程序字节、默认/alternate/自定义
+  simple/multi/closure/depth 的 compiled-in vs loaded vs stock、`--dump-ir`/stats/
+  stress/repeat、34 类 malformed/truncated/corrupt/未知版本/越界拒绝、clean-env/
+  strace/ELF/linkage/source audit、`SEED_REGEN=0`/repro/失败清理、ASan/UBSan/LSan
+  loaded+malformed。远程 `SEED_CHECK_ASAN=1 seed_check.sh` 35 PASS 组/0 FAIL
+  （`CHECK_RC=0`），默认 program 6,598 B SHA-256
+  `7c724c5a...802a1fef`，alternate program 3,509 B SHA-256
+  `a1f428e7...d6776b94`，ELF 78,560 B SHA-256
+  `b52745c0...c15a95e`，ASan ELF 1,157,544 B SHA-256
+  `a1e77e0b...9b06fc3`；日志 `/workspace/seed_m0c_check.log`、
+  `/workspace/seed_m0c_host_build.log`、`/workspace/seed_m0c_evidence.txt`（远端
+  `luajit3_seed_m0c`）。
+- **诚实边界**：M0c 仅是本 seed 窄 IR 子集的可选外部 `VmProgram` 文件 loader，
+  不是官方 LuaJIT 字节码 loader/VM、不是自举固定点、不是通用不可信代码沙箱；
+  构建期仍需宿主 LuaJIT generator/verifier/oracle，默认内置 M0b 路线未移除/未回归；
+  x86-64 Linux、256 帧递归上限、STW GC（无增量/写屏障/弱表/finalizer）、kernel
+  OOM/type 错误进程级 exit 2 等 M0b 限制不变；CRC-32 仅完整性非认证。详见
+  `v3/docs/SELFHOST_SEED_M0C.md`。
+
 ### 2.13 核心进展：Selfhost standalone seed M0a（历史/归档，`v3/core-seed-m0`）
 
 > M0a 是真实独立 ELF 的**垂直切片**：**不是完整 selfhost VM/自举固定点，也未淘汰 `dasc`**。
@@ -522,6 +575,13 @@
     warning；独立 `verify_m0b.sh` **checks=366 failures=0**、`SEED M0b INDEPENDENT
     VERIFICATION PASSED`（H-T1–H-T8）；`SEED_CHECK_ASAN=1 seed_check.sh` RC=0；日志
     `/workspace/seed_m0b_verify_final.log`、`/workspace/seed_m0b_impl_final.log`（远端）。
+  - **Seed M0c 工作树远程验证**（`v3/core-seed-m0c`，实现提交 `e941b0d`，宿主
+    LuaJIT `2.1.1798340170`）：clean build 0 warning；`SEED_CHECK_ASAN=1
+    seed_check.sh` **CHECK_RC=0、35 PASS、0 FAIL**（默认 M0b 全部保持通过，新增
+    M0c loader/程序文件/负例/ASan 组）；默认生成 C 哈希仍
+    `6c301830...aec2f5`；日志 `/workspace/seed_m0c_check.log`、
+    `/workspace/seed_m0c_host_build.log`、`/workspace/seed_m0c_evidence.txt`
+    （远端工作区 `luajit3_seed_m0c`）。
   - **Platform baseline Stage A 远程验证**（`v3/platform-baseline-policy`）：
     clean build 0 warning；`test_platform_policy.sh` **pass=36 fail=0**；
     `crossbuild.sh` 默认 `x64 arm64` **pass=4 skip=1 fail=0 expected_removed=0
@@ -531,10 +591,12 @@
 
 ## 3. 验证与测试计数（final integration tree）
 
-> Seed M0a/M0b 不新增 `test/v3/*.lua` 或 `v3/selfhost/tests` 脚本：验证入口为
-> `v3/scripts/seed_check.sh`（当前默认 M0b）、独立 `v3/seed/verify_m0b/verify_m0b.sh`
-> （M0b 366 checks）；M0a 历史验证器 `v3/seed/verify/verify_seed.sh`（144 checks）
-> 仅针对 base `e6e9477` 的归档快照；`test/v3` 计数保持 53 脚本。
+> Seed M0a/M0b/M0c 不新增 `test/v3/*.lua` 或 `v3/selfhost/tests` 脚本：验证入口为
+> `v3/scripts/seed_check.sh`（当前默认 M0b + 可选 M0c loader）、独立
+> `v3/seed/verify_m0b/verify_m0b.sh`（M0b 366 checks）及
+> `v3/seed/test_m0c_loader.sh`（M0c 外部程序文件 loader）；M0a 历史验证器
+> `v3/seed/verify/verify_seed.sh`（144 checks）仅针对 base `e6e9477` 的归档快照；
+> `test/v3` 计数保持 53 脚本。
 
 ### 构建/运行环境
 - 各合并分支报告使用 Linux Docker builder（`make clean && make -j1 && make -j2`、
@@ -596,12 +658,14 @@
   已有纯 Lua selfhost SSA IR 与官方 trace JIT fallback 改进；不声称已替换官方 C
   解释器/JIT。
 - **自托管淘汰手写 `*.dasc`**：未完成；纯 Lua 原型运行在宿主 LuaJIT 上（host
-  `loadfile`/io/os/arg、lib primitives、VM0 为宿主 Lua），无独立 IR loader/自举固定点；
-  **seed M0a/M0b** 已实现不链接宿主 LuaJIT 的独立 ELF + 自有 kernel/GC/roots；
+  `loadfile`/io/os/arg、lib primitives、VM0 为宿主 Lua），无宿主独立自举固定点；
+  **seed M0a/M0b/M0c** 已实现不链接宿主 LuaJIT 的独立 ELF + 自有 kernel/GC/roots；
   M0a 为 specialized CFG 子集（H-S1–H-S8），M0b 为通用数据驱动 IR VM 引擎，支持
-  多函数/调用帧/PHI/多返回/闭包/可变 upvalue/递归 cap 256（H-T1–H-T8），但两者构建期
-  仍需宿主 LuaJIT generator/verifier/oracle，均非官方字节码 VM/固定点 seed，子集较窄、
-  无外部 IR loader，且未淘汰 `dasc`。
+  多函数/调用帧/PHI/多返回/闭包/可变 upvalue/递归 cap 256（H-T1–H-T8）；M0c 增加
+  可选外部 `VmProgram` 文件 loader（确定性 `LJ3VM` 格式、加载期完整校验不可信数据、
+  `--program`/`--load-program`，默认 M0b 内置路线不变）；但三者构建期仍需宿主
+  LuaJIT generator/verifier/oracle，均非官方字节码 VM/固定点 seed，子集较窄，且未
+  淘汰 `dasc`。
   全模块固定点只证明 C0/C1/C2 对同一源生成相同确定性 IR dump + verifier 通过，codec
   smoke 的 verify 仍绑定宿主 `ir0`。未覆盖完整 GC/弱表/coroutine/io/os/debug/ffi/load，
   builtins 为子集；pattern 为有界纯 Lua 回溯、`string.format` 依赖 native primitive
@@ -657,8 +721,8 @@
   非回归；最终集成树已在 Docker builder 中重跑构建、门禁、matrix、crossbuild 与
   focused ASan（日志见 `/workspace/luajit3/*_final2.log`）。
 - **长期未做**：完整 XI-SSA C 引擎/替换 VM、自托管完整 guest VM/官方字节码执行/
-  外部独立 IR loader/bootstrap 固定点（当前仅 seed M0a/M0b 垂直切片，未淘汰
-  `dasc`）、完整 builtins/GC/
+  宿主独立 bootstrap 固定点（当前仅 seed M0a/M0b/M0c 垂直切片；M0c 为可选外部
+  `VmProgram` loader，仍非官方字节码/固定点且未淘汰 `dasc`）、完整 builtins/GC/
   coroutine/cross-arch runtime、x64-v3 / ARM64+Crypto / RV64 RVA23 新后端、完整
   128 位 ABI/callback/JIT IR、完整 Extensible Compiler/CTFE 集成、Pattern JIT、
   mcode 断点、GC finalizer/shrink 重新设计、C serializer 信封/流式/schema、完整
@@ -687,7 +751,8 @@ bash v3/scripts/doc_check.sh                          # 文档一致性（当前
 ./src/luajit test/v3/serializer_fuzz.lua
 ./src/luajit test/v3/ctfe_memory.lua
 LUAJIT=./src/luajit sh v3/selfhost/run_tests.sh
-SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh   # standalone seed M0b + kernel/GC
+SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh   # standalone seed M0b/M0c + kernel/GC
+bash v3/seed/test_m0c_loader.sh                   # M0c external program loader tests
 bash v3/seed/verify_m0b/verify_m0b.sh             # independent H-T1..H-T8 verifier
 # historical M0a verifier only for base e6e9477 snapshot: v3/seed/verify/verify_seed.sh
 ```

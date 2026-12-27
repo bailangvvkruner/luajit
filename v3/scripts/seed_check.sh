@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Differential + standalone validation for the selfhost seed M0b slice.
+# Differential + standalone validation for the selfhost seed M0b/M0c slice.
 #
-# Builds/validates the generic VM engine + generated guest data, generator
+# Builds/validates the generic VM engine + generated guest data/program files,
 # determinism/negatives, standalone ELF/linkage/no-host audit, isolated run,
 # vectors vs stock LuaJIT -joff/JIT, GC stress, alternate/custom guest data,
 # recursion-depth error handling, CLI negatives and optional ASan+UBSan/LSan.

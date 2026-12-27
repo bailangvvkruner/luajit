@@ -1,9 +1,11 @@
 /*
-** LuaJIT v3 selfhost seed M0b -- standalone CLI.
+** LuaJIT v3 selfhost seed M0b/M0c -- standalone CLI.
 **
-** Runs the linked generic VmProgram data over the owned kernel runtime and
-** generic VM engine.  No host LuaJIT executable, library, object, child
-** process or file/network input is used at runtime.
+** Runs the linked generic VmProgram data (default M0b compiled-in route) or,
+** with opt-in --program/--load-program FILE, a validated immutable VmProgram
+** decoded from the canonical external LJ3VM file by vm_loader.c.  No host
+** LuaJIT executable, library, object, child process or network input is used
+** at runtime; --program only opens the explicitly requested program file.
 */
 #include <errno.h>
 #include <float.h>

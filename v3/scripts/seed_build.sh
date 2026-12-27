@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the standalone selfhost seed M0b binary (generic VM engine + guest data).
+# Build the standalone selfhost seed M0b/M0c binary (generic VM engine + guest data).
 #
 # Build-time vs runtime boundary:
 #   * host repo LuaJIT (default src/luajit) runs v3/seed/ssa2c.lua to turn
