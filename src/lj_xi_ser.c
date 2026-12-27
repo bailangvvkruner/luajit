@@ -297,6 +297,41 @@ static uint64_t xih_table_canon(GCtab *t, XIHTableCtx *ctx, uint32_t depth)
   return h;
 }
 
+/* Top-level scalar encoding kept byte-compatible with the original
+** fingerprint stream for numeric constants (the independent verifier
+** recomputes this FNV-1a stream for table-free prototypes).
+*/
+static void xih_tvalue_scalar(XIH *h, cTValue *o)
+{
+  if (tvisnil(o)) {
+    xih_u32(h, 0);
+  } else if (tvisfalse(o)) {
+    xih_u32(h, 1);
+  } else if (tvistrue(o)) {
+    xih_u32(h, 2);
+  } else if (tvisint(o)) {
+    xih_u32(h, 3);
+    xih_u32(h, (uint32_t)intV(o));
+  } else if (tvisnum(o)) {
+    uint64_t bits;
+    lua_Number n = numV(o);
+    memcpy(&bits, &n, sizeof(bits));
+    xih_u32(h, 4);
+    xih_u64(h, bits);
+  } else if (tvisstr(o)) {
+    GCstr *s = strV(o);
+    xih_u32(h, 5);
+    xih_u32(h, s->len);
+    xih_bytes(h, strdata(s), s->len);
+  } else if (tvistab(o)) {
+    xih_u32(h, 6);
+    xih_u32(h, 0xdeadbeefu);
+  } else {
+    xih_u32(h, 7);
+    xih_u32(h, (uint32_t)itype(o));
+  }
+}
+
 static BCIns xih_norm_bc(lua_State *L, GCproto *pt, BCPos i)
 {
   BCIns ins = proto_bc(pt)[i];
@@ -351,7 +386,7 @@ static uint64_t xi_proto_hash(lua_State *L, GCproto *pt)
   for (i = 0; i < pt->sizebc; i++)
     xih_u32(&h, (uint32_t)xih_norm_bc(L, pt, i));
   for (i = 0; i < pt->sizekn; i++)
-    xih_u64(&h, xih_value_canon(proto_knumtv(pt, i), &tctx, 0));
+    xih_tvalue_scalar(&h, proto_knumtv(pt, i));
   for (i = 0; i < pt->sizekgc; i++) {
     GCobj *o = xi_kgc(pt, i);
     if (o->gch.gct == ~LJ_TSTR) {
