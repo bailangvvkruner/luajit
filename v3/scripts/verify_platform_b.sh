@@ -2,10 +2,13 @@
 # Independent adversarial verification harness for Platform Baseline Stage B.
 #
 # Candidate scope:
-#   commit a0032a3fcaffc4582f6de8d8d2bb32e2e31fd1fb (v3/platform-baseline-remove)
-#   docs-only qualifier fix on Stage B removal candidate 760fba53 (docs commit
-#   epoch 1798356386; original removal candidate epoch 1798353162).
-#   Base dab1c711 on v3-integ; code/tree identical to 760fba53 except 4 docs.
+#   integrated v3-integ HEAD 06c69c17c2f93acb204656907dd631d4eec52b41
+#   (Stage B a0032a3f + XI-SSA M4 7b0264f5/9ccbe1e3 + audit fix ce48013e;
+#   final docs 06c69c17; integrated commit epoch 1798360141; historical Stage B candidate a0032a3f
+#   epoch 1798356386 and original removal 760fba53 epoch 1798353162).
+#   Base dab1c711 on v3-integ. Historical candidate PASS (164 checks) is
+#   preserved in v3/docs/PLATFORM_B_PROOF.md; this harness default targets the
+#   integrated tree while retaining V3_VERIFY_EXPECT_EPOCH override for history.
 #
 # This harness is verifier-owned. It does not modify implementation-owned
 # sources, manifest, policy scripts, docs or tests. It builds in the current
@@ -14,15 +17,15 @@
 # It prints PASS/FAIL per check and exits nonzero on any failed check.
 #
 # Typical remote use (exclusive workspace, numeric .relver materialized):
-#   printf '%s\n' 1798356386 > .relver
-#   SOURCE_DATE_EPOCH=1798356386 V3_JOBS=8 bash v3/scripts/verify_platform_b.sh
+#   printf '%s\n' 1798360141 > .relver
+#   SOURCE_DATE_EPOCH=1798360141 V3_JOBS=8 bash v3/scripts/verify_platform_b.sh
 #
 # Optional env:
 #   V3_JOBS=8                  make jobs (default 8)
 #   V3_VERIFY_QUICK=1          debug mode: skip long build/test/matrix/cross/gate
 #   V3_VERIFY_SKIP_GATE=1      skip the slow selfhost+v3 gate.sh run
-#   V3_VERIFY_EXPECT_EPOCH=... expected candidate epoch (default 1798356386;
-#                              use 1798353162 for original 760fba53 removal commit)
+#   V3_VERIFY_EXPECT_EPOCH=... expected candidate epoch (default 1798360141;
+#                              override for historical a0032a3f/760fba53 trees)
 #   V3_VERIFY_KEEP=1           keep temporary work directory on exit
 set -u
 export LC_ALL=C
@@ -39,9 +42,12 @@ WORKFLOW="$ROOT/.github/workflows/v3.yml"
 JOBS="${V3_JOBS:-${V3_VERIFY_JOBS:-8}}"
 QUICK="${V3_VERIFY_QUICK:-0}"
 SKIP_GATE="${V3_VERIFY_SKIP_GATE:-0}"
-EXPECTED_EPOCH="${V3_VERIFY_EXPECT_EPOCH:-1798356386}"
-EXPECTED_DEP_SHA="cd8eec10ef6d5c67a3f85d383ef043f7585c6c6d1c326eb6fb06e5f34e6f98e3"
+EXPECTED_EPOCH="${V3_VERIFY_EXPECT_EPOCH:-1798360141}"
+EXPECTED_DEP_SHA="f530bd75a36351809a906866ac10982fddcef80cd7488fd1cf4a43cb4ec62454"
 EXPECTED_MAKEFILE_SHA="f436433c11e59e95d199d27a86f5f594074da11170a96f75894f1fe8395887ac"
+EXPECTED_TEST_SCRIPTS=58
+EXPECTED_XI_SCRIPTS=12
+EXPECTED_ASAN_SELECTOR=59
 
 PASS=0
 FAIL=0
@@ -186,6 +192,17 @@ for spec in \
   fi
 done
 
+# Current integrated-tree test inventory (fail-closed exact counts; doc_check
+# independently cross-checks documentation count consistency).
+TEST_V3_SCRIPT_COUNT="$(find "$ROOT/test/v3" -maxdepth 1 -type f -name '*.lua' | wc -l | tr -d ' ')"
+TEST_V3_XI_COUNT="$(find "$ROOT/test/v3" -maxdepth 1 -type f -name 'xi_ssa_*.lua' | wc -l | tr -d ' ')"
+if [ "$TEST_V3_SCRIPT_COUNT" = "$EXPECTED_TEST_SCRIPTS" ] && [ "$TEST_V3_XI_COUNT" = "$EXPECTED_XI_SCRIPTS" ] && \
+   [ -f "$ROOT/test/v3/xi_ssa_m4.lua" ] && [ -f "$ROOT/test/v3/xi_ssa_m4_diff.lua" ]; then
+  pass "integrated test/v3 inventory exact: $EXPECTED_TEST_SCRIPTS scripts, xi $EXPECTED_XI_SCRIPTS (including M4)"
+else
+  fail "integrated test/v3 inventory mismatch: scripts=$TEST_V3_SCRIPT_COUNT xi=$TEST_V3_XI_COUNT expected=$EXPECTED_TEST_SCRIPTS/$EXPECTED_XI_SCRIPTS"
+fi
+
 RETAINED="src/vm_x64.dasc src/vm_arm64.dasc src/lj_target_x86.h src/lj_target_arm64.h
 src/lj_emit_x86.h src/lj_emit_arm64.h src/lj_asm_x86.h src/lj_asm_arm64.h
 dynasm/dasm_x86.lua dynasm/dasm_x86.h dynasm/dasm_x64.lua dynasm/dasm_arm64.lua dynasm/dasm_arm64.h
@@ -202,9 +219,23 @@ fi
 
 DEP_SHA="$(sha256sum "$ROOT/src/Makefile.dep" | awk '{print $1}')"
 if [ "$DEP_SHA" = "$EXPECTED_DEP_SHA" ]; then
-  pass "src/Makefile.dep untouched hash matches base/candidate ($DEP_SHA)"
+  pass "src/Makefile.dep matches expected integrated audit-fixed hash ($DEP_SHA)"
 else
   fail "src/Makefile.dep hash changed: $DEP_SHA expected $EXPECTED_DEP_SHA"
+fi
+LJ_XI_DEPS="$(awk '/^lj_xi\.o:/{f=1} f{printf "%s ",$0} f && !/\\$/{exit}' "$ROOT/src/Makefile.dep")"
+LJAMALG_DEPS="$(awk '/^ljamalg\.o:/{f=1} f{printf "%s ",$0} f && !/\\$/{exit}' "$ROOT/src/Makefile.dep")"
+DEPS_OK=1
+for dep in lj_xi.c lj_xi.h lj_trace.h lj_jit.h lj_dispatch.h lj_traceerr.h; do
+  case " $LJ_XI_DEPS " in *" $dep "*) ;; *) DEPS_OK=0 ;; esac
+done
+for dep in ljamalg.c lj_xi.h lj_xi_lower.c lj_xi_ser.c; do
+  case " $LJAMALG_DEPS " in *" $dep "*) ;; *) DEPS_OK=0 ;; esac
+done
+if [ "$DEPS_OK" = 1 ] && grep -q '#include "lj_trace.h"' "$ROOT/src/lj_xi.c" && grep -q '#include "lj_xi_ser.c"' "$ROOT/src/ljamalg.c"; then
+  pass "src/Makefile.dep includes audit-added lj_xi.o trace/jit/dispatch/traceerr and ljamalg.o lj_xi_ser.c dependencies"
+else
+  fail "src/Makefile.dep missing audit-added lj_xi.o/ljamalg.o dependencies (deps_ok=$DEPS_OK)"
 fi
 MF_SHA="$(sha256sum "$ROOT/src/Makefile" | awk '{print $1}')"
 if [ "$MF_SHA" = "$EXPECTED_MAKEFILE_SHA" ]; then
@@ -882,17 +913,20 @@ LUA
     fail "native binary missing; runtime checks skipped"
   fi
 
-  # Direct test/v3/run.sh default (expect 56 x 2 = 112 calls, rc 0).
+  # Direct test/v3/run.sh default (expect integrated 58 x 2 = 116 calls, rc 0).
   SCRIPT_COUNT="$(find "$ROOT/test/v3" -maxdepth 1 -type f -name '*.lua' | wc -l | tr -d ' ')"
+  XI_SCRIPT_COUNT="$(find "$ROOT/test/v3" -maxdepth 1 -type f -name 'xi_ssa_*.lua' | wc -l | tr -d ' ')"
   LOG="$TMP/run_tests.log"
   timeout 900 env LUA_PATH= LUA_INIT= sh "$ROOT/test/v3/run.sh" >"$LOG" 2>&1; RC=$?
   CALL_COUNT="$(grep -c '^== test/v3/' "$LOG" 2>/dev/null || true)"
   TEST_FAIL_COUNT="$(grep -c '^FAIL ' "$LOG" 2>/dev/null || true)"
+  EXPECTED_CALLS=$((EXPECTED_TEST_SCRIPTS * 2))
   echo "--- test/v3/run.sh log ---"; cat "$LOG"; echo "--- end test/v3/run.sh log ---"
-  if [ "$SCRIPT_COUNT" = 56 ] && [ "$CALL_COUNT" = 112 ] && [ "$TEST_FAIL_COUNT" = 0 ] && [ "$RC" -eq 0 ]; then
-    pass "sh test/v3/run.sh default: 56 scripts x2 = 112 invocations, RC=0, no flakes"
+  if [ "$SCRIPT_COUNT" = "$EXPECTED_TEST_SCRIPTS" ] && [ "$XI_SCRIPT_COUNT" = "$EXPECTED_XI_SCRIPTS" ] && \
+     [ "$CALL_COUNT" = "$EXPECTED_CALLS" ] && [ "$TEST_FAIL_COUNT" = 0 ] && [ "$RC" -eq 0 ]; then
+    pass "sh test/v3/run.sh default: $EXPECTED_TEST_SCRIPTS scripts (xi $EXPECTED_XI_SCRIPTS) x2 = $EXPECTED_CALLS invocations, RC=0, no flakes"
   else
-    fail "sh test/v3/run.sh mismatch: scripts=$SCRIPT_COUNT calls=$CALL_COUNT FAIL=$TEST_FAIL_COUNT rc=$RC"
+    fail "sh test/v3/run.sh mismatch: scripts=$SCRIPT_COUNT xi=$XI_SCRIPT_COUNT calls=$CALL_COUNT expected=$EXPECTED_TEST_SCRIPTS/$EXPECTED_XI_SCRIPTS/$EXPECTED_CALLS FAIL=$TEST_FAIL_COUNT rc=$RC"
   fi
 
   # matrix.sh default/noffi/gc64.
@@ -962,10 +996,15 @@ LUA
   LOG="$TMP/doc_check.log"
   timeout 120 bash "$DOC_CHECK" >"$LOG" 2>&1; RC=$?
   echo "--- doc_check.sh log ---"; cat "$LOG"; echo "--- end doc_check.sh log ---"
-  if [ "$RC" -eq 0 ] && grep -qx 'doc_check: failures=0' "$LOG" && grep -qx 'DOC CHECK PASSED' "$LOG" && ! grep -q '^FAIL ' "$LOG"; then
-    pass "doc_check.sh reports failures=0 / DOC CHECK PASSED"
+  if [ "$RC" -eq 0 ] && grep -qx 'doc_check: failures=0' "$LOG" && grep -qx 'DOC CHECK PASSED' "$LOG" && ! grep -q '^FAIL ' "$LOG" && \
+     grep -qx "doc_check: tree test/v3 scripts=$EXPECTED_TEST_SCRIPTS xi=$EXPECTED_XI_SCRIPTS quick=$((EXPECTED_TEST_SCRIPTS - 2))" "$LOG" && \
+     grep -qx "doc_check: tree ASan selector files=$EXPECTED_ASAN_SELECTOR invocations=$((EXPECTED_ASAN_SELECTOR * 2))" "$LOG" && \
+     grep -qx 'PASS no stale claim: stale removed-backend claims (non-proof docs)' "$LOG" && \
+     grep -qx 'PASS no stale claim: root README unqualified obsolete-backend runtime validation' "$LOG" && \
+     grep -qx 'PASS no stale claim: stale M3-only JIT rejection message' "$LOG"; then
+    pass "doc_check.sh reports failures=0 / DOC CHECK PASSED; tree $EXPECTED_TEST_SCRIPTS/xi$EXPECTED_XI_SCRIPTS/quick$((EXPECTED_TEST_SCRIPTS - 2)), ASan $EXPECTED_ASAN_SELECTOR x2=$((EXPECTED_ASAN_SELECTOR * 2)), Stage B/M3 stale-doc guards pass"
   else
-    fail "doc_check.sh failed (rc=$RC)"
+    fail "doc_check.sh failed or count/guard mismatch (rc=$RC)"
   fi
 
   # gate.sh reasonable env (selfhost + v3 JIT + test/v3 + docs).
@@ -1008,7 +1047,7 @@ if grep -q '非 #1092 共识' "$ROOT/v3/docs/V3_STATUS.md" && grep -q '不是上
 else
   fail "V3_STATUS missing consensus/upstream/nonclaim/runtime honesty wording"
 fi
-if grep -q '非 #1092 共识' "$ROOT/README.md" && grep -q '非上游 #1092 共识' "$ROOT/README.md" &&    { grep -q 'No ARM64/RV64' "$ROOT/v3/README.md" || grep -q '无 ARM64/RV64' "$ROOT/v3/README.md"; }; then
+if grep -q '非 #1092 共识' "$ROOT/README.md" && grep -Eq '非上游 #1092 共识|不是上游 #1092 共识' "$ROOT/README.md" &&    { grep -q 'No ARM64/RV64' "$ROOT/v3/README.md" || grep -q '无 ARM64/RV64' "$ROOT/v3/README.md"; }; then
   pass "root/v3 README carry not #1092/not upstream/no ARM64-RV64 runtime non-claims"
 else
   fail "root/v3 README non-claim wording missing"
@@ -1085,6 +1124,18 @@ done
 if grep -q 'v3/scripts/test_platform_policy.sh' "$WORKFLOW"; then pass "workflow shell-syntax coverage includes policy scripts"; else fail "workflow shell syntax coverage missing policy scripts"; fi
 if bash -n "$ROOT/v3/scripts/verify_platform_b.sh"; then pass "verify_platform_b.sh passes bash -n syntax check"; else fail "verify_platform_b.sh syntax check failed"; fi
 if command -v sh >/dev/null 2>&1 && sh -n "$ROOT/test/v3/run.sh"; then pass "test/v3/run.sh passes sh -n syntax check"; else fail "test/v3/run.sh syntax check failed"; fi
+
+# Audit fix fail-closed doc_check guards remain present.
+DOC_GUARD_OK=1
+grep -q 'if ! command -v awk' "$ROOT/v3/scripts/doc_check.sh" || DOC_GUARD_OK=0
+grep -q 'stale_removed_backend=' "$ROOT/v3/scripts/doc_check.sh" || DOC_GUARD_OK=0
+grep -q 'x86-32 multilib 运行验证' "$ROOT/v3/scripts/doc_check.sh" || DOC_GUARD_OK=0
+grep -q 'stale M3-only JIT rejection message' "$ROOT/v3/scripts/doc_check.sh" || DOC_GUARD_OK=0
+if [ "$DOC_GUARD_OK" = 1 ]; then
+  pass "doc_check.sh retains fail-closed awk guard and Stage B/M3 stale-doc guards"
+else
+  fail "doc_check.sh missing fail-closed awk guard or Stage B/M3 stale-doc guards"
+fi
 
 # Stage C verifier-owned harness/proof freshness after Stage B.
 # Historical Stage C FAIL->fix PASS record must remain preserved.

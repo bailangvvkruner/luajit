@@ -1,6 +1,11 @@
 # Platform Baseline Stage B — Independent Verification Proof
 
-**Final verdict: PASS — docs-fix re-verification on candidate
+> **Integrated-tree addendum (base `06c69c17`, docs commit of `ce48013e`):**
+> Independent full Stage B re-verification PASS — harness `pass=167 fail=0`,
+> `doc_check.sh failures=0`. The historical candidate `a0032a3f` proof
+> (`pass=164 fail=0`) is preserved below and in §8.
+
+**Historical candidate verdict: PASS — docs-fix re-verification on candidate
 `a0032a3fcaffc4582f6de8d8d2bb32e2e31fd1fb` (`a0032a3f`), independent harness
 `pass=164 fail=0`.**
 
@@ -353,3 +358,165 @@ No remote publication was performed; local branch commits only.
   quick harness (`pass=152 fail=0`) after proof updates, with log 16 run on the
   exact committed proof tree. The full functional evidence remains the
   `12_verify_a0032a3f_full.log` run on the identical non-proof tree.
+
+## 8. Final integrated-tree Stage B re-verification (`06c69c17`, docs-only on `ce48013e`)
+
+**Verdict: PASS — independent harness `pass=167 fail=0` (`HARNESS_RC=0`),
+explicit `doc_check.sh failures=0` (`DOC_RC=0`); no new Stage B defect and
+historical `a0032a3f` 164/0 record preserved above.**
+
+### 8.1 Base and worktree
+
+- New worktree `/workspace/luajit3/wt_platform_b_verify_integ` on new branch
+  `v3/platform-baseline-remove-verify-integ`; verifier artifacts committed
+  locally only on top of the integrated base.
+- Base commit initially created from `ce48013e1eaf53cce7438d8a7a67c4a3eb74ff50`;
+  after lead update, branch reset to final integrated docs commit
+  `06c69c17c2f93acb204656907dd631d4eec52b41` (`06c69c17`, epoch `1798360141`),
+  parent `ce48013e`, message `docs: record final Stage B+M4 integrated
+  verification and verifier-owned harnesses`.
+- `ce48013e` integration contents: Stage B `a0032a3f` + XI-SSA M4 implementation
+  `7b0264f5` and verifier `9ccbe1e3` (merges `5014e03e`/`e536eae3`) + audit
+  fixes (`src/Makefile.dep` `lj_xi.o`/`ljamalg.o` deps, `UNUSED(pt)` no-JIT
+  branch, `doc_check.sh` fail-closed/Stage B guards). `ce48013e..06c69c17`
+  changes only 6 documentation files (193 insertions, 101 deletions); code and
+  policy hashes are unchanged.
+- Exclusive remote workspace: `luajit3_verify_platform_b_integ` (never used
+  legacy `luajit3_core`/other workspaces); clean sync with
+  `--clean --exclude .git --exclude '*.o' --exclude src/luajit --exclude '*.a'`.
+- Numeric `.relver` materialized to `1798360141` (epoch from
+  `git show -s --format=%ct HEAD` of the base; remote container has no `.git`
+  because sync excludes it); `SOURCE_DATE_EPOCH=1798360141` and
+  `V3_VERIFY_EXPECT_EPOCH=1798360141` used for the run.
+
+### 8.2 Harness adaptations for the integrated tree (no weakening)
+
+`v3/scripts/verify_platform_b.sh` was updated as verifier-owned code; all
+fail-closed checks for 31 deletions, obsolete targets/backends/files, manifest
+schema, policy override rejection, crossbuild/test accounting, docs honesty,
+workflow audit, Stage C historical guard and source integrity were retained:
+
+- Default expected epoch changed to integrated `1798360141` (header updated);
+  `V3_VERIFY_EXPECT_EPOCH` override still supports historical candidate trees.
+- `src/Makefile.dep` expected SHA-256 updated to integrated audit-fixed
+  `f530bd75a36351809a906866ac10982fddcef80cd7488fd1cf4a43cb4ec62454`; in
+  addition to the exact hash, the harness now explicitly verifies the
+  audit-added `lj_xi.o` dependencies (`lj_trace.h`, `lj_jit.h`, `lj_dispatch.h`,
+  `lj_traceerr.h`) and `ljamalg.o` dependency `lj_xi_ser.c`, plus matching
+  source includes in `src/lj_xi.c` and `src/ljamalg.c`. `src/Makefile` hash
+  remains the expected `f436433c...` Stage B value.
+- Current tree inventory is asserted fail-closed: `test/v3` **58** scripts,
+  **12** XI tests including `xi_ssa_m4.lua` and `xi_ssa_m4_diff.lua`.
+- `sh test/v3/run.sh` expected **58 scripts ×2 = 116 invocations**, RC=0, 0 FAIL
+  (dynamic count variables cross-checked against exact current values).
+- `doc_check.sh` check now also requires exact dynamic counts
+  `scripts=58 xi=12 quick=56` and `ASan selector files=59 invocations=118`, the
+  Stage B stale removed-backend guards, root README guard and M3-only message
+  guard PASS lines, and a fail-closed status. Separate harness checks confirm
+  `doc_check.sh` retains the `awk` fail-closed guard and Stage B/M3 stale-doc
+  guards.
+- Root/v3 README non-claim check accepts the equivalent current Chinese wording
+  `不是上游 #1092 共识` alongside `非上游 #1092 共识`; other non-claim checks
+  unchanged. This adaptation fixed one verifier-owned stale wording assertion
+  on the integrated docs (see logs 18/20), not a candidate defect.
+- Clean-synced tree pre-build checks resolved the lead-observed residue issues:
+  0 generated artifacts pre-existed, deleted-file reference count was exactly 4
+  (generated `src/lj_vm.S` absent pre-build), and all 31 obsolete files were
+  absent.
+
+### 8.3 Commands and logs
+
+Logs under `/workspace/luajit3/coord/platform_b_verify_logs/` (new numbered
+integrated logs; historical candidate logs 01–16 preserved):
+
+| Log | Scope / result |
+|---|---|
+| `17_sync_integ_06c69c17.log` | clean sync for integrated workspace: `OWBUILD_SYNC_OK` |
+| `18_integ_quick_doc_06c69c17.log` | initial quick check: `doc_check failures=0`; quick harness `pass=154 fail=1` due verifier-owned root README wording check (candidate docs use `不是上游 #1092 共识`) |
+| `19_sync_integ_harness2.log` | clean sync after harness equivalence fix: `OWBUILD_SYNC_OK` |
+| `20_integ_quick_doc_06c69c17.log` | quick re-check: `doc_check failures=0`; quick harness `pass=155 fail=0`, `QUICK_RC=0` |
+| `21_sync_integ_full_06c69c17.log` | clean sync immediately before full run: `OWBUILD_SYNC_OK` |
+| `22_integ_full_06c69c17.log` | **official full independent harness + explicit doc_check**: `pass=167 fail=0`, `PLATFORM B VERIFICATION PASSED`, `HARNESS_RC=0`; `doc_check: failures=0`, `DOC_CHECK PASSED`, `DOC_RC=0` |
+
+Full run command (remote command itself executed inside container with `cd
+/workspace && printf ... > .relver && SOURCE_DATE_EPOCH=1798360141
+V3_VERIFY_EXPECT_EPOCH=1798360141 V3_JOBS=8 bash
+v3/scripts/verify_platform_b.sh; echo HARNESS_RC=$?; bash
+v3/scripts/doc_check.sh; echo DOC_RC=$?`, wrapped locally in `timeout 2400
+flock /workspace/luajit3/run.lock -c ...`).
+
+### 8.4 Independent results on integrated tree (`22_integ_full_06c69c17.log`)
+
+- Harness: `verify_platform_b: pass=167 fail=0`,
+  `PLATFORM B VERIFICATION PASSED`, `HARNESS_RC=0`; explicit
+  `bash v3/scripts/doc_check.sh`: `failures=0`, `DOC CHECK PASSED`,
+  `DOC_RC=0`.
+- Stage B deletion/retention: all 31 obsolete files absent; retained families
+  exact (`vm_arm64.dasc`/`vm_x64.dasc`; x86/arm64 target/emit/asm; DynASM
+  x86/x64/arm64+proto; disassemblers x86/x64/arm64/arm64be; console `.bat`
+  five allowed); shared x64/x86+ARM64 files retained/non-empty.
+- Hashes/audit:
+  - `src/Makefile.dep` = `f530bd75a36351809a906866ac10982fddcef80cd7488fd1cf4a43cb4ec62454`
+    with audit-added `lj_xi.o` (`lj_trace.h`/`lj_jit.h`/`lj_dispatch.h`/
+    `lj_traceerr.h`) and `ljamalg.o` (`lj_xi_ser.c`) deps verified;
+  - `src/Makefile` = `f436433c11e59e95d199d27a86f5f594074da11170a96f75894f1fe8395887ac`;
+  - manifest hash unchanged `0c125cd8...`; policy scripts unchanged.
+- Fail-closed audits: no obsolete `LJ_TARGET_*`/SOFTFP macros in
+  `src/dynasm/Makefile`; obsolete `LUAJIT_ARCH_*` only in 5 Makefile rejection
+  diagnostics; deleted filenames only in 4 explicit diagnostic/comment lines;
+  no fake RV64/backend/capability leak; `host/buildvm.c` includes only
+  proto+x86+arm64; root `FILES_JITLIB`/`bcsave.lua` map_arch trimmed; generated
+  build residue absent pre-build; source integrity all pre-existing files
+  unchanged after run.
+- Manifest/policy: 8 rows × 11 fields; baseline 3 rows `implemented=0` /
+  `capability_implemented=0`; 5 obsolete rows `deprecated_by_policy`; all
+  schema negative tests fail closed; helper/probe read-only/no mutation;
+  candidate `test_platform_policy.sh` reproduced `pass=72 fail=0`; all
+  obsolete/legacy non-GC64 x64/RV64/unknown/override make and preprocessor
+  negative tests passed.
+- Clean native x64 build (`make clean && make -j8`): rc=0, 0 warning/error
+  lines, no `ROLLING`/version warning; version
+  `LuaJIT 2.1.1798360141 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/`;
+  native binary SHA-256
+  `5495a9675e73dc22198210f6e52cb9810c55e0bca981a0316e0ce0dfb28b038d`,
+  size `867392` bytes. (Lead's `ce48013e` build at epoch `1798359117` reported
+  binary SHA-256 `77b9f53e...10b3`; `06c69c17` is docs-only, and the binary
+  embeds the release-version epoch, so SHA differs solely with that epoch.)
+  Runtime smoke:
+  `runtime_smoke_ok version=LuaJIT 2.1.1798360141 arch=x64 gc64=true ffi_64bit=true ffi_gc64=true`
+  plus `jit.arch=x64`/dump roundtrip pass.
+- `sh test/v3/run.sh`: 58 scripts (xi 12) ×2 = 116 invocations, RC=0, 0 FAIL,
+  no flakes (including M4/M3 updated diffs).
+- `matrix.sh`: `pass=60 skip=3 fail=0`; `crossbuild.sh` default x64+arm64:
+  `pass=4 skip=1 fail=0` (ARM64 static generation only, full cross-build SKIP,
+  no runtime claim); explicit obsolete+RV64 with/without override:
+  `expected_removed=5 expected_unimplemented=1`, no make/gcc/buildvm/PASS/SKIP.
+- `doc_check.sh`: `failures=0`, dynamic counts 58 scripts / xi 12 / quick 56 /
+  ASan 59×2=118, Stage B stale-removed-backend guards PASS, root README
+  obsolete-runtime guard PASS, M3-only message guard PASS.
+- `gate.sh`: `ALL GATE CHECKS PASSED` (selfhost, v3 JIT tests, test/v3,
+  docs). Workflow audit unchanged: exactly 6 jobs incl. `platform-policy`/
+  sanitizer; cross-arch x64/arm64 only; no fake RV64 job; install/doc non-claim
+  checks pass.
+- Stage C historical mark: `verify_platform_c.sh`/`PLATFORM_C_PROOF.md`
+  retained (guard still historical Stage B-aware, original FAIL→fix PASS record
+  preserved).
+- No new defects found; no implementation-owned file was modified by the
+  verifier. ASan/UBSan was not rerun in this integrated pass (per efficiency
+  instruction; lead's remote `ce48013e` ASan 59×2=118 result is recorded in
+  integrated docs as context, not independent Stage B verifier evidence).
+
+### 8.5 Integrated limits and residual risks
+
+- Remote execution host remains x86-64; ARM64 remains static preprocessor/
+  DynASM/VM generation only, no ARM64/RV64 runtime/QEMU validation.
+- ASan/UBSan was not independently rerun on the integrated M4/audit tree in
+  this pass; earlier sanitizer proof covered pre-M4 code. The lead-reported
+  integrated ASan 59×2 PASS remains context only.
+- Full integration includes M4 code (`src/lj_xi*.c/h`, `test/v3/xi_ssa_m4*`),
+  which is outside the Stage B deletion/policy scope; Stage B harness executed
+  the full test/v3 suite including M4 tests and doc_check but did not perform a
+  dedicated M4 proof.
+- `21_sync_integ_full_06c69c17.log` and `22_integ_full_06c69c17.log` are the
+  evidence for the clean-synced full run; logs 17–20 document sync/quick
+  iterations and the verifier-only wording fix.
