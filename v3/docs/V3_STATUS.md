@@ -507,6 +507,13 @@ policy tests 70 checks；Stage C 初始候选 55 checks、Stage A 历史 36 chec
     运行时检查，非形式化 C 等价证明；M3 仍 closed numeric-loop 子集，无性能/
     零 warmup/零字节码声明。报告 `coord/xi_m3_track.md`，proof
     `v3/docs/XI_SSA_M3_PROOF.md`，日志 `coord/xi_m3_verify_logs/`。
+- **最终集成树主代理复验**（`bdc05f97`，`LuaJIT 2.1.1798349057`，binary
+  SHA-256 `0d146412e7c6e6a3337400ff73c4812be423c61c74db52bf663a1c316f2b448d`）：
+  clean build 0 warnings/errors；full `test/v3/run.sh` RC=0（56×2=112，含
+  `xi_ssa_m3_diff` 909 checks 双模式同 stdout SHA-256
+  `b9b73c1635fc99af893f731d46b04647e49324a5ad62f0187728030c6242724f`）；
+  `v3/verify_m3/trace_audit.lua` 674 checks / 0 fail；`doc_check.sh` failures=0。
+  日志 `/workspace/luajit3/coord/xi_m3_final_integ_{run,extra}.log`。
 
 ### 2.15 核心进展：Selfhost standalone seed M0b 通用 VM 引擎（`v3/core-seed-m0b`）
 
