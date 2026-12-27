@@ -1,11 +1,13 @@
-# Platform baseline policy (Stage A + C) — experimental v3 direction
+# Platform baseline policy (Stage B + C) — experimental v3 direction
 
 > This is a proposed experimental integration direction following the #1092
 > target-platform discussion, **not #1092 consensus** and not a claim that the
-> new baseline backends exist. Stage A changes policy/build/CI accounting only.
-> Stage C adds capability placeholder records and read-only prerequisite probes;
-> no x64-v3/ARM64+Crypto/RV64-RVA23 backend, feature detection, JIT or runtime
-> support is implemented.
+> new baseline backends exist. Stage A added the policy/build/CI accounting;
+> Stage B removes the obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/
+> disassembler backends and their host buildvm branches, leaving x64 (GC64) and
+> arm64 as the only targets. Stage C adds capability placeholder records and
+> read-only prerequisite probes; no x64-v3/ARM64+Crypto/RV64-RVA23 backend,
+> feature detection, JIT or runtime support is implemented.
 
 ## 1. Policy manifest and capability records
 
@@ -18,7 +20,7 @@ candidates, and explicit Stage C capability records (appended columns
 | `x64-v3` | `x64` | `x64_v3` | `baseline_planned` / `planned_unimplemented` | 0 | 0 | `vm_x64.dasc` (legacy x86-64 bootstrap) | `x64_v3_prereq` |
 | `arm64-crypto` | `arm64` | `arm64_crypto` | `baseline_provisional` / `planned_unimplemented` | 0 | 0 | `vm_arm64.dasc` (provisional ARMv8 bootstrap) | `arm64_crypto_prereq` |
 | `rv64-rva23` | `rv64` | `rv64_rva23` | `baseline_planned` / `planned_unimplemented` | 0 | 0 | none | `rv64_rva23_unimplemented` |
-| `x86`, `arm`, `ppc`, `mips`, `mips64` | same | `-` | `deprecated_by_policy` | 0 | 0 | legacy files still present until a later removal stage | none |
+| `x86`, `arm`, `ppc`, `mips`, `mips64` | same | `-` | `deprecated_by_policy` | 0 | 0 | backend/DynASM/emitter/disassembler files removed in Stage B | none |
 
 The `required_features` column lists the proposed probe check lists
 (`x86-64-v3:avx,avx2,bmi1,bmi2,f16c,fma,movbe,lzcnt`,
@@ -61,24 +63,33 @@ targets, implemented baseline targets, capability implemented targets and
 obsolete target list from the manifest rather than hardcoding them; output for
 the valid manifest is preserved.
 
-## 2. Stage A build/crossbuild behavior
+## 2. Stage B build/crossbuild behavior
 
-- `src/Makefile` rejects obsolete `TARGET_LJARCH` values (`x86`, `arm`, `ppc`,
-  `mips`, `mips64`) and the legacy non-GC64 x64 configuration
-  (`LUAJIT_DISABLE_GC64` / no `LJ_FR2`) by default with an explicit policy
-  diagnostic.
-- `LUAJIT_ALLOW_OBSOLETE_TARGET=1` is an explicit compatibility override: it
-  warns and restores the old path for manual verification only. It is not used
-  by normal CI or baseline accounting.
-- Default x64 (GC64) and provisional arm64 remain buildable unchanged; backend
-  source files are **not** deleted or renamed in Stage A.
+- Stage B deleted the obsolete VM/DynASM/emitter/assembler/target/disassembler
+  backends (`vm_x86.dasc`, `vm_arm.dasc`, `vm_ppc.dasc`, `vm_mips.dasc`,
+  `vm_mips64.dasc`, related `lj_target_*`/`lj_emit_*`/`lj_asm_*` headers,
+  `dynasm/dasm_{arm,ppc,mips,mips64}.*`, `src/jit/dis_{arm,ppc,mips*}.lua`,
+  and console build scripts `xedkbuild.bat`/`psvitabuild.bat`), and trimmed
+  shared core/buildvm conditionals to x64 and arm64. Shared x64/x86 helpers
+  (`vm_x64.dasc`, `lj_target_x86.h`, `lj_emit_x86.h`, `lj_asm_x86.h`,
+  `dasm_x86.*`, `dasm_x64.lua`, `dis_x86.lua`, `dis_x64.lua`) and the ARM64
+  files (`vm_arm64.dasc`, `dasm_arm64.*`, `dis_arm64*.lua`) are kept.
+- `src/Makefile` and `src/lj_arch.h` reject obsolete targets (`x86`, `arm`,
+  `ppc`, `mips`, `mips64`) and the legacy non-GC64 x64 configuration
+  (`LUAJIT_DISABLE_GC64` / no `LJ_FR2`) with explicit Stage B policy
+  diagnostics. `LUAJIT_ALLOW_OBSOLETE_TARGET=1` no longer restores a removed
+  backend: there is no compatibility override, and the old warning-only path is
+  gone.
+- Default x64 (GC64) and provisional arm64 remain buildable; x64 GC64 is the
+  only full native runtime target validated here, while arm64 has static
+  DynASM/buildvm generation coverage only.
 - `v3/scripts/crossbuild.sh` defaults to `x64 arm64`:
   - `rv64` is reported as `EXPECTED-UNIMPLEMENTED` (policy-only, no build, never
     PASS/SKIP);
   - obsolete targets explicitly requested are reported as `EXPECTED-REMOVED`
     with a separate summary count and no `make`/`dasc`/`buildvm` invocation;
-  - with `LUAJIT_ALLOW_OBSOLETE_TARGET=1`, the old compatibility path remains
-    available with a warning and is outside the baseline gate.
+    `LUAJIT_ALLOW_OBSOLETE_TARGET=1` has no effect;
+  - the legacy non-GC64 x64 path is likewise rejected by the build policy.
 - `.github/workflows/v3.yml` has a `platform-policy` job and trims the
   `cross-arch` matrix to `x64` and `arm64` (no obsolete toolchain installs and
   no fake `rv64` build job).
@@ -120,15 +131,19 @@ Stage C is deliberately read-only/non-behavioral:
   a v3-capable compiler/CPU) does **not** mean x64-v3 runtime/JIT/backend
   support exists; all three capabilities remain `implemented=0`.
 
-`v3/scripts/test_platform_policy.sh` covers Stage A rejection/override/
-crossbuild accounting plus the Stage C capability records, probes, RV64
-negative checks, source non-leak checks and `implemented=0` non-claims
-(70 checks total). Default make rejection and override-warning checks cover all
-five obsolete targets (`x86`, `arm`, `ppc`, `mips`, `mips64`) and legacy
-non-GC64 x64, using `CC`/detected `gcc`/`clang`/`cc` rather than a hardcoded
-compiler. Isolated negative manifest tests cover truncated, comment-only,
-tampered `implemented=1`/`capability_implemented=1` and duplicate rows without
-mutating the real manifest.
+`v3/scripts/test_platform_policy.sh` covers Stage B rejection (including the
+ignored compatibility override), the obsolete/shared backend deletion and
+retention audits, crossbuild accounting, and the Stage C capability records,
+probes, RV64 negative checks, source non-leak checks and `implemented=0`
+non-claims (72 checks total). Default make rejection and `override_rejected`
+checks cover all five obsolete targets (`x86`, `arm`, `ppc`, `mips`, `mips64`)
+and legacy non-GC64 x64, using `CC`/detected `gcc`/`clang`/`cc` rather than a
+hardcoded compiler. Obsolete targets/legacy x64 must fail with the Stage B
+policy diagnostic even when `LUAJIT_ALLOW_OBSOLETE_TARGET=1`; the obsolete
+backend/DynASM/disassembler files must be absent and the shared x64/x86 and
+ARM64 files must remain present. Isolated negative manifest tests cover
+truncated, comment-only, tampered `implemented=1`/`capability_implemented=1`
+and duplicate rows without mutating the real manifest.
 
 ## 4. Validation record
 
@@ -179,7 +194,7 @@ Remote x64 Docker builder (`luajit3_platform_c`, serialized with
   `pass=60 skip=3 fail=0`; explicit `x86 mips rv64` accounting
   `expected_removed=2 expected_unimplemented=1`.
 
-### 4.2 Fix branch validation (`v3/platform-baseline-probe-fix`)
+### 4.2 Fix branch validation (`v3/platform-baseline-probe-fix`) — historical
 
 Remote x64 Docker builder workspace `luajit3_platform_c_fix` (serialized with
 `flock`/`timeout`, clean build after sync; logs under
@@ -207,18 +222,64 @@ Remote x64 Docker builder workspace `luajit3_platform_c_fix` (serialized with
   `platform_c_fix_doc_final.log`, `platform_c_fix_crossbuild_final.log`,
   `platform_c_fix_verify_final2.log`.
 
+### 4.3 Stage B branch validation (`v3/platform-baseline-remove`)
+
+Remote x64 Docker builder workspace `luajit3_platform_b` (serialized with
+`flock`/`timeout`, clean sync after commit; branch based on `v3-integ`
+`dab1c711`; logs under `/workspace/luajit3/coord/platform_b_logs/`):
+
+- `make clean && make -j8` with `.relver` materialized from the validated HEAD
+  epoch: rc 0, 0 warning/error lines, x64 GC64 default build
+  (`LuaJIT 2.1.<validated-commit-epoch>`; exact epoch is recorded in
+  `coord/platform_b_impl.md`).
+- `sh test/v3/run.sh`: rc 0, all 56 scripts × JIT/-joff (112 calls) pass.
+- `bash v3/scripts/test_platform_policy.sh`: `pass=72 fail=0`,
+  `PLATFORM POLICY TESTS PASSED` (includes `override_rejected` for all five
+  obsolete targets plus legacy non-GC64 x64, obsolete-file deletion audit,
+  shared x64/x86+ARM64 retention audit, and isolated malformed/tampered
+  manifest negatives).
+- `bash v3/scripts/matrix.sh`: `pass=60 skip=3 fail=0`,
+  `MATRIX CHECKS PASSED` (default/noffi/gc64).
+- default `bash v3/scripts/crossbuild.sh`: `pass=4 skip=1 fail=0
+  expected_removed=0 expected_unimplemented=0`, `CROSSBUILD CHECKS PASSED`
+  (x64 native full+smoke PASS; arm64 full cross SKIP with no cross toolchain;
+  arm64 static preprocessor and dasc/buildvm generation PASS; static
+  generation is not runtime validation).
+- `bash v3/scripts/doc_check.sh`: `failures=0`, `DOC CHECK PASSED`.
+- `V3_CHECK_LJ2=0 V3_CHECK_LJ3=0 V3_CHECK_51=0 V3_CHECK_BENCH=0
+  V3_CHECK_SELFHOST=1 V3_CHECK_DOCS=1 ./v3/scripts/gate.sh ./src/luajit`:
+  selfhost tests, v3 JIT tests, test/v3 and documentation consistency pass.
+- ASan/UBSan selector (`ASAN_OPTIONS=detect_leaks=0
+  V3_ASAN_SKIP_SELFHOST=1 bash v3/scripts/asan.sh`) is **not claimed as clean
+  green** for Stage B: a run hit an intermittent `xi_ssa_m3.lua` default-mode
+  trace-build assertion (`descending_gt`/`eq_loop` trace built/linked; 2
+  checks) together with recoverable core x86 emitter UBSan diagnostics. The
+  same intermittent assertion was reproduced on the untouched `dab1c711` base
+  (1/50 runs), so it is not attributed to Stage B; all other selected
+  ASan/UBSan tests passed in that run, selfhost was skipped. See
+  `16_asan.log`, `19_asan_debug_loop.log`, `22_base_asan_loop.log`.
+- The verifier-owned Stage C-era `v3/scripts/verify_platform_c.sh` is not
+  edited here and fails on stale pre-Stage-B expectations (old manifest note,
+  hardcoded old `src/Makefile` SHA-256, checks that obsolete backend files are
+  still present, old compatibility-override log check). Exact failures are
+  recorded in `coord/platform_b_impl.md`; they are not passing evidence.
+
 ## 5. Honest boundaries / non-claims
 
-- Not #1092 consensus; not a completed platform cleanup. Legacy backend files
-  (`vm_x86.dasc`, `vm_arm.dasc`, `vm_ppc.dasc`, `vm_mips.dasc`,
-  `vm_mips64.dasc`) and host buildvm emitters remain until a later removal
-  stage (Stage B) is reviewed and merged.
+- Not #1092 consensus; Stage B is an experimental v3 tree cleanup, not an
+  upstream LuaJIT removal or an agreed platform baseline. The obsolete backend
+  files and their host buildvm branches are removed in this Stage B tree; no
+  fake replacement backend was added.
 - x64-v3, ARM64+Crypto and RV64 RVA23 feature detection/codegen/new backends are
   **not implemented** (`implemented=0`). Existing x64/arm64 are legacy
   bootstrap backends, not new baseline backends. Stage C changes no VM/JIT/C/
   DynASM backend source; the only build-policy change is the explicit Makefile
-  rejection of fake `rv64` selection.
+  rejection of fake `rv64` selection. Stage B itself removes obsolete backends
+  and does not implement any new baseline feature.
 - No ARM64/RV64 runtime or QEMU validation was performed here; only x64 native
   runtime, static arm64 DynASM/buildvm generation, and read-only prerequisite
   probes were checked. Static generation and probe facts are not runtime proof.
-- No XI-SSA, seed or runtime behavior was changed by this slice.
+  No ARM64/RV64 runtime validation is claimed.
+- No XI-SSA, seed or runtime feature semantics were changed by this slice;
+  Stage B only removes dead target backends/conditionals and updates the
+  platform policy/tests/docs.

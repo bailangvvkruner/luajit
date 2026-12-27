@@ -84,10 +84,6 @@ local nexitsym = 0
 local function fillsymtab_tr(tr, nexit)
   local t = {}
   symtabmt.__index = t
-  if jit.arch:sub(1, 4) == "mips" then
-    t[traceexitstub(tr, 0)] = "exit"
-    return
-  end
   for i=0,nexit-1 do
     local addr = traceexitstub(tr, i)
     if addr < 0 then addr += 2^32 end
@@ -101,12 +97,10 @@ end
 local function fillsymtab(tr, nexit)
   local t = symtab
   if nexitsym == 0 then
-    local maskaddr = jit.arch == "arm" and -2
     local ircall = vmdef.ircall
     for i=0,#ircall do
       local addr = ircalladdr(i)
       if addr != 0 then
-	if maskaddr then addr &= maskaddr end
 	if addr < 0 then addr += 2^32 end
 	t[addr] = ircall[i]
       end
@@ -370,8 +364,6 @@ local function printsnap(tr, snap)
       local ref = (sn & 0xffff) - 0x8000 -- REF_BIAS
       if ref < 0 then
 	out:write(formatk(tr, ref, sn))
-      elseif sn & 0x80000 != 0 then -- SNAP_SOFTFPNUM
-	out:write(colorize(format("%04d/%04d", ref, ref+1), 14))
       else
 	local m, ot, op1, op2 = traceir(tr, ref)
 	out:write(colorize(format("%04d", ref), ot & 31, sn & 0x100000 != 0))
@@ -622,35 +614,19 @@ end
 
 ------------------------------------------------------------------------------
 
-local gpr64 = jit.arch:match("64")
-local fprmips32 = jit.arch == "mips" or jit.arch == "mipsel"
-
+-- Both supported targets (x64 and arm64) use 64-bit GPR dump formatting.
 -- Dump taken trace exits.
 local function dump_texit(tr, ex, ngpr, nfpr, ...)
   out:write("---- TRACE ", tr, " exit ", ex, "\n")
   if dumpmode.X then
     local regs = {...}
-    if gpr64 then
-      for i=1,ngpr do
-	out:write(format(" %016x", regs[i]))
-	if i % 4 == 0 then out:write("\n") end
-      end
-    else
-      for i=1,ngpr do
-	out:write(" ", tohex(regs[i]))
-	if i % 8 == 0 then out:write("\n") end
-      end
+    for i=1,ngpr do
+      out:write(format(" %016x", regs[i]))
+      if i % 4 == 0 then out:write("\n") end
     end
-    if fprmips32 then
-      for i=1,nfpr,2 do
-	out:write(format(" %+17.14g", regs[ngpr+i]))
-	if i % 8 == 7 then out:write("\n") end
-      end
-    else
-      for i=1,nfpr do
-	out:write(format(" %+17.14g", regs[ngpr+i]))
-	if i % 4 == 0 then out:write("\n") end
-      end
+    for i=1,nfpr do
+      out:write(format(" %+17.14g", regs[ngpr+i]))
+      if i % 4 == 0 then out:write("\n") end
     end
   end
 end

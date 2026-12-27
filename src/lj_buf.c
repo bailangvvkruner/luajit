@@ -189,12 +189,8 @@ SBuf * LJ_FASTCALL lj_buf_putstr_lower(SBuf *sb, GCstr *s)
   const char *q = strdata(s);
   for (; w < e; w++, q++) {
     uint32_t c = *(unsigned char *)q;
-#if LJ_TARGET_PPC
-    *w = c + ((c >= 'A' && c <= 'Z') << 5);
-#else
     if (c >= 'A' && c <= 'Z') c += 0x20;
     *w = c;
-#endif
   }
   sb->w = w;
   return sb;
@@ -207,12 +203,8 @@ SBuf * LJ_FASTCALL lj_buf_putstr_upper(SBuf *sb, GCstr *s)
   const char *q = strdata(s);
   for (; w < e; w++, q++) {
     uint32_t c = *(unsigned char *)q;
-#if LJ_TARGET_PPC
-    *w = c - ((c >= 'a' && c <= 'z') << 5);
-#else
     if (c >= 'a' && c <= 'z') c -= 0x20;
     *w = c;
-#endif
   }
   sb->w = w;
   return sb;

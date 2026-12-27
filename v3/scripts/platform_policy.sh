@@ -664,8 +664,8 @@ case "$cmd" in
     done < "$MANIFEST"
     echo "buildable_bootstrap_targets: x64 arm64"
     printf 'obsolete_rejected_by_default: %s\n' "$(list_or_none "$obsolete_list")"
-    echo "obsolete_override_env: LUAJIT_ALLOW_OBSOLETE_TARGET=1"
-    echo "note: obsolete backend files remain until a later removal stage; capability probes are read-only and do not claim runtime/JIT support"
+    echo "obsolete_override_env: none (LUAJIT_ALLOW_OBSOLETE_TARGET is ignored; obsolete backends were removed in Stage B)"
+    echo "note: obsolete VM/DynASM/emitter/disassembler files were removed in Stage B; capability probes are read-only and do not claim runtime/JIT support"
     ;;
   capability)
     if [ "$#" -ne 2 ]; then echo "usage: platform_policy.sh capability CAPABILITY_OR_TARGET" >&2; exit 2; fi

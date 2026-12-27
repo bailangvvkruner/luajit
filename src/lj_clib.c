@@ -310,22 +310,6 @@ static void *clib_getsym(CLibrary *cl, const char *name)
 
 /* -- C library indexing -------------------------------------------------- */
 
-#if LJ_TARGET_X86 && LJ_ABI_WIN
-/* Compute argument size for fastcall/stdcall functions. */
-static CTSize clib_func_argsize(CTState *cts, CType *ct)
-{
-  CTSize n = 0;
-  while (ct->sib) {
-    CType *d;
-    ct = ctype_get(cts, ct->sib);
-    if (ctype_isfield(ct->info)) {
-      d = ctype_rawchild(cts, ct);
-      n += ((d->size + 3) & ~3);
-    }
-  }
-  return n;
-}
-#endif
 
 /* Get redirected or mangled external symbol. */
 static const char *clib_extsym(CTState *cts, CType *ct, GCstr *name)
@@ -365,20 +349,6 @@ TValue *lj_clib_index(lua_State *L, CLibrary *cl, GCstr *name)
       GCcdata *cd;
       lj_assertCTS(ctype_isfunc(ct->info) || ctype_isextern(ct->info),
 		   "unexpected ctype %08x in clib", ct->info);
-#if LJ_TARGET_X86 && LJ_ABI_WIN
-      /* Retry with decorated name for fastcall/stdcall functions. */
-      if (!p && ctype_isfunc(ct->info)) {
-	CTInfo cconv = ctype_cconv(ct->info);
-	if (cconv == CTCC_FASTCALL || cconv == CTCC_STDCALL) {
-	  CTSize sz = clib_func_argsize(cts, ct);
-	  const char *symd = lj_strfmt_pushf(L,
-			       cconv == CTCC_FASTCALL ? "@%s@%d" : "_%s@%d",
-			       sym, sz);
-	  L->top--;
-	  p = clib_getsym(cl, symd);
-	}
-      }
-#endif
       if (!p)
 	clib_error(L, "cannot resolve symbol " LUA_QS ": %s", sym);
 #if LJ_TARGET_WINDOWS

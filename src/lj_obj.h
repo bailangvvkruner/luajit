@@ -667,13 +667,6 @@ typedef struct global_State {
   lua_Alloc allocf;	/* Memory allocator. */
   void *allocd;		/* Memory allocator data. */
   GCState gc;		/* Garbage collector. */
-#if LJ_TARGET_ARM
-  /* Keep DISPATCH_GL(strempty/tmpbuf/tmptv) encodable as ARM rotated
-  ** immediates after the appended GCState extensions. With 9 bytes here
-  ** their dispatch-relative offsets are 2976/2896/2880.
-  */
-  uint8_t arm_disp_pad0[9];
-#endif
   GCstr strempty;	/* Empty string. */
   uint8_t stremptyz;	/* Zero terminator of empty string. */
   uint8_t hookmask;	/* Effective hook/dispatch mask. */
@@ -1082,27 +1075,8 @@ LJ_ASMF LJ_CONSTF int64_t lj_vm_num2int_check(double x);
 LJ_ASMF LJ_CONSTF int64_t lj_vm_num2i64(double x);
 LJ_ASMF LJ_CONSTF uint64_t lj_vm_num2u64(double x);
 
-#if LJ_TARGET_X86
-
-LJ_ASMF LJ_CONSTF int64_t lj_vm_num2i64_sse3(double x);
-LJ_ASMF LJ_CONSTF uint64_t lj_vm_num2u64_sse3(double x);
-LJ_ASMF int64_t (*lj_vm_num2i64_ptr)(double x);
-LJ_ASMF uint64_t (*lj_vm_num2u64_ptr)(double x);
-static LJ_AINLINE int64_t lj_num2i64(double x)
-{
-  return (*lj_vm_num2i64_ptr)(x);
-}
-static LJ_AINLINE uint64_t lj_num2u64(double x)
-{
-  return (*lj_vm_num2u64_ptr)(x);
-}
-
-#else
-
 #define lj_num2i64(x)		(lj_vm_num2i64((x)))
 #define lj_num2u64(x)		(lj_vm_num2u64((x)))
-
-#endif
 
 /* Lua BitOp conversion semantics use the 2^52 + 2^51 trick. */
 LJ_ASMF LJ_CONSTF int32_t lj_vm_tobit(double x);

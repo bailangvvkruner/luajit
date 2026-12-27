@@ -12,61 +12,6 @@
 #include "lj_jit.h"
 #endif
 
-#if LJ_TARGET_MIPS
-/* Need our own global offset table for the dreaded MIPS calling conventions. */
-
-#ifndef _LJ_VM_H
-LJ_ASMF int32_t LJ_FASTCALL lj_vm_modi(int32_t a, int32_t b);
-#endif
-
-#if LJ_SOFTFP
-#ifndef _LJ_IRCALL_H
-extern double __adddf3(double a, double b);
-extern double __subdf3(double a, double b);
-extern double __muldf3(double a, double b);
-extern double __divdf3(double a, double b);
-#endif
-#define SFGOTDEF(_)	_(sqrt) _(__adddf3) _(__subdf3) _(__muldf3) _(__divdf3)
-#else
-#define SFGOTDEF(_)
-#endif
-#if LJ_HASJIT
-#define JITGOTDEF(_)	_(lj_err_trace) _(lj_trace_exit) _(lj_trace_hot)
-#else
-#define JITGOTDEF(_)
-#endif
-#if LJ_HASFFI
-#define FFIGOTDEF(_) \
-  _(lj_meta_equal_cd) _(lj_ccallback_enter) _(lj_ccallback_leave)
-#else
-#define FFIGOTDEF(_)
-#endif
-#define GOTDEF(_) \
-  _(floor) _(ceil) _(trunc) _(log) _(log10) _(exp) _(sin) _(cos) _(tan) \
-  _(asin) _(acos) _(atan) _(sinh) _(cosh) _(tanh) _(frexp) _(modf) _(atan2) \
-  _(pow) _(fmod) _(ldexp) _(lj_vm_modi) \
-  _(lj_dispatch_call) _(lj_dispatch_ins) _(lj_dispatch_stitch) \
-  _(lj_dispatch_profile) _(lj_err_throw) \
-  _(lj_ffh_coroutine_wrap_err) _(lj_func_closeuv) _(lj_func_newL_gc) \
-  _(lj_gc_barrieruv) _(lj_gc_step) _(lj_gc_step_fixtop) _(lj_meta_arith) \
-  _(lj_meta_bitop) _(lj_meta_compound) _(lj_meta_vargt) \
-  _(lj_meta_call) _(lj_meta_cat) _(lj_meta_comp) _(lj_meta_equal) \
-  _(lj_meta_for) _(lj_meta_istype) _(lj_meta_len) _(lj_meta_tget) \
-  _(lj_meta_tset) _(lj_state_growstack) _(lj_strfmt_number) \
-  _(lj_str_new) _(lj_tab_dup) _(lj_tab_get) _(lj_tab_getinth) _(lj_tab_len) \
-  _(lj_tab_new) _(lj_tab_newkey) _(lj_tab_next) _(lj_tab_reasize) \
-  _(lj_tab_setinth) _(lj_buf_putstr_reverse) _(lj_buf_putstr_lower) \
-  _(lj_buf_putstr_upper) _(lj_buf_tostr) \
-  JITGOTDEF(_) FFIGOTDEF(_) SFGOTDEF(_)
-
-enum {
-#define GOTENUM(name) LJ_GOT_##name,
-GOTDEF(GOTENUM)
-#undef GOTENUM
-  LJ_GOT__MAX
-};
-#endif
-
 /* Type of hot counter. Must match the code in the assembler VM. */
 /* 16 bits are sufficient. Only 0.0015% overhead with maximum slot penalty. */
 typedef uint16_t HotCount;
@@ -90,20 +35,9 @@ typedef uint16_t HotCount;
 typedef struct GG_State {
   lua_State L;				/* Main thread. */
   global_State g;			/* Global state. */
-#if LJ_TARGET_ARM && !LJ_TARGET_NX
-  /* Make g reachable via K12 encoded DISPATCH-relative addressing. */
-  uint8_t align1[(16-sizeof(global_State))&15];
-#endif
-#if LJ_TARGET_MIPS
-  ASMFunction got[LJ_GOT__MAX];		/* Global offset table. */
-#endif
 #if LJ_HASJIT
   jit_State J;				/* JIT state. */
   HotCount hotcount[HOTCOUNT_SIZE];	/* Hot counters. */
-#if LJ_TARGET_ARM && !LJ_TARGET_NX
-  /* Ditto for J. */
-  uint8_t align2[(16-sizeof(jit_State)-sizeof(HotCount)*HOTCOUNT_SIZE)&15];
-#endif
 #endif
   ASMFunction dispatch[GG_LEN_DISP];	/* Instruction dispatch tables. */
   BCIns bcff[GG_NUM_ASMFF];		/* Bytecode for ASM fast functions. */
@@ -126,35 +60,6 @@ typedef struct GG_State {
 #define GG_DISP2J	(GG_OFS(J) - GG_OFS(dispatch))
 #define GG_DISP2HOT	(GG_OFS(hotcount) - GG_OFS(dispatch))
 #define GG_DISP2STATIC	(GG_LEN_DDISP*(int)sizeof(ASMFunction))
-
-#if LJ_TARGET_ARM && !LJ_TARGET_NX
-/* ARM32 VM code uses rotated 8-bit immediates for DISPATCH_GL() offsets,
-** notably the sub instructions for strempty/tmpbuf/tmptv.  An 8-bit value
-** rotated right by an even number of bits is encodable iff all set bits lie
-** within one of these 8-bit rotated masks.  Assert the relevant dispatch
-** offsets stay encodable for every LJ_TARGET_ARM build so layout drift is a
-** compile-time failure instead of a delayed DynASM error.
-*/
-#define LJ_ARM_IMM_MASK(v, mask) (((unsigned)(v) & ~(unsigned)(mask)) == 0)
-#define LJ_ARM_IMM_ENC(v) ( \
-  LJ_ARM_IMM_MASK(v, 0x000000ffu) || LJ_ARM_IMM_MASK(v, 0x000003fcu) || \
-  LJ_ARM_IMM_MASK(v, 0x00000ff0u) || LJ_ARM_IMM_MASK(v, 0x00003fc0u) || \
-  LJ_ARM_IMM_MASK(v, 0x0000ff00u) || LJ_ARM_IMM_MASK(v, 0x0003fc00u) || \
-  LJ_ARM_IMM_MASK(v, 0x000ff000u) || LJ_ARM_IMM_MASK(v, 0x003fc000u) || \
-  LJ_ARM_IMM_MASK(v, 0x00ff0000u) || LJ_ARM_IMM_MASK(v, 0x03fc0000u) || \
-  LJ_ARM_IMM_MASK(v, 0x0ff00000u) || LJ_ARM_IMM_MASK(v, 0x3fc00000u) || \
-  LJ_ARM_IMM_MASK(v, 0xff000000u) || LJ_ARM_IMM_MASK(v, 0xfc000003u) || \
-  LJ_ARM_IMM_MASK(v, 0xf000000fu) || LJ_ARM_IMM_MASK(v, 0xc000003fu))
-#define LJ_ARM_DISP_DIST(field) \
-  ((int)(offsetof(GG_State, dispatch) - offsetof(GG_State, g) - \
-         offsetof(global_State, field)))
-LJ_STATIC_ASSERT(LJ_ARM_IMM_ENC(LJ_ARM_DISP_DIST(strempty)));
-LJ_STATIC_ASSERT(LJ_ARM_IMM_ENC(LJ_ARM_DISP_DIST(tmpbuf)));
-LJ_STATIC_ASSERT(LJ_ARM_IMM_ENC(LJ_ARM_DISP_DIST(tmptv)));
-#undef LJ_ARM_DISP_DIST
-#undef LJ_ARM_IMM_ENC
-#undef LJ_ARM_IMM_MASK
-#endif
 
 #define hotcount_get(gg, pc) \
   (gg)->hotcount[(u32ptr(pc)>>2) & (HOTCOUNT_SIZE-1)]

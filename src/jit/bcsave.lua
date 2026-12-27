@@ -90,18 +90,9 @@ local map_type = {
 }
 
 local map_arch = {
-  x86 =		{ e = "le", b = 32, m = 3, p = 0x14c, },
   x64 =		{ e = "le", b = 64, m = 62, p = 0x8664, },
-  arm =		{ e = "le", b = 32, m = 40, p = 0x1c0, },
   arm64 =	{ e = "le", b = 64, m = 183, p = 0xaa64, },
   arm64be =	{ e = "be", b = 64, m = 183, },
-  ppc =		{ e = "be", b = 32, m = 20, },
-  mips =	{ e = "be", b = 32, m = 8, f = 0x50001006, },
-  mipsel =	{ e = "le", b = 32, m = 8, f = 0x50001006, },
-  mips64 =	{ e = "be", b = 64, m = 8, f = 0x80000007, },
-  mips64el =	{ e = "le", b = 64, m = 8, f = 0x80000007, },
-  mips64r6 =	{ e = "be", b = 64, m = 8, f = 0xa0000407, },
-  mips64r6el =	{ e = "le", b = 64, m = 8, f = 0xa0000407, },
 }
 
 local map_os = {
@@ -166,7 +157,7 @@ extern "C"
 #endif
 #ifdef _WIN32
 __declspec(dllexport)
-#elif (defined(__ELF__) || defined(__MACH__) || defined(__psp2__)) && !((defined(__sun__) && defined(__svr4__)) || defined(__CELLOS_LV2__))
+#elif (defined(__ELF__) || defined(__MACH__)) && !(defined(__sun__) && defined(__svr4__))
 __attribute__((visibility("default")))
 #endif
 const unsigned char %s%s[] = {

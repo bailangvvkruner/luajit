@@ -98,8 +98,6 @@ static MSize snapshot_slots(jit_State *J, SnapEntry *map, BCReg nslots)
 	    (ir->op2 & (IRSLOAD_READONLY|IRSLOAD_PARENT)) != IRSLOAD_PARENT)
 	  sn |= SNAP_NORESTORE;
       }
-      if (LJ_SOFTFP32 && irt_isnum(ir->t))
-	sn |= SNAP_SOFTFPNUM;
       map[n++] = sn;
     }
   }
@@ -424,8 +422,6 @@ IRIns *lj_snap_regspmap(jit_State *J, GCtrace *T, SnapNo snapno, IRIns *ir)
 	  break;
 	}
       }
-    } else if (LJ_SOFTFP32 && ir->o == IR_HIOP) {
-      ref++;
     } else if (ir->o == IR_PVAL) {
       ref = ir->op1 + REF_BIAS;
     } else {
@@ -537,7 +533,6 @@ void lj_snap_replay(jit_State *J, GCtrace *T)
     } else {
       IRType t = irt_type(ir->t);
       uint32_t mode = IRSLOAD_INHERIT|IRSLOAD_PARENT;
-      if (LJ_SOFTFP32 && (sn & SNAP_SOFTFPNUM)) t = IRT_NUM;
       if (ir->o == IR_SLOAD) mode |= (ir->op2 & IRSLOAD_READONLY);
       if ((sn & SNAP_KEYINDEX)) mode |= IRSLOAD_KEYINDEX;
       tr = emitir_raw(IRT(IR_SLOAD, t), s, mode);
@@ -576,7 +571,7 @@ void lj_snap_replay(jit_State *J, GCtrace *T)
 	    if (irs->r == RID_SINK && snap_sunk_store(T, ir, irs)) {
 	      if (snap_pref(J, T, map, nent, seen, irs->op2) == 0)
 		snap_pref(J, T, map, nent, seen, T->ir[irs->op2].op1);
-	      else if ((LJ_SOFTFP32 || (LJ_32 && LJ_HASFFI)) &&
+	      else if ((LJ_32 && LJ_HASFFI) &&
 		       irs+1 < irlast && (irs+1)->o == IR_HIOP)
 		snap_pref(J, T, map, nent, seen, (irs+1)->op2);
 	    }
@@ -656,11 +651,9 @@ void lj_snap_replay(jit_State *J, GCtrace *T)
 			   refp - REF_BIAS, irc->o);
 		val = snap_pref(J, T, map, nent, seen, irc->op1);
 		val = emitir(IRTN(IR_CONV), val, IRCONV_NUM_INT);
-	      } else if ((LJ_SOFTFP32 || (LJ_32 && LJ_HASFFI)) &&
+	      } else if ((LJ_32 && LJ_HASFFI) &&
 			 irs+1 < irlast && (irs+1)->o == IR_HIOP) {
 		IRType t = IRT_I64;
-		if (LJ_SOFTFP32 && irt_type((irs+1)->t) == IRT_SOFTFP)
-		  t = IRT_NUM;
 		lj_needsplit(J);
 		if (irref_isk(irs->op2) && irref_isk((irs+1)->op2)) {
 		  uint64_t k = (uint32_t)T->ir[irs->op2].i +
@@ -719,10 +712,8 @@ static void snap_restoreval(jit_State *J, GCtrace *T, ExitState *ex,
     int32_t *sps = &ex->spill[regsp_spill(rs)];
     if (irt_isinteger(t)) {
       setintV(o, *sps);
-#if !LJ_SOFTFP32
     } else if (irt_isnum(t)) {
       o->u64 = *(uint64_t *)sps;
-#endif
 #if LJ_64 && !LJ_GC64
     } else if (irt_islightud(t)) {
       /* 64 bit lightuserdata which may escape already has the tag bits. */
@@ -742,13 +733,8 @@ static void snap_restoreval(jit_State *J, GCtrace *T, ExitState *ex,
       return;
     } else if (irt_isinteger(t)) {
       setintV(o, (int32_t)ex->gpr[r-RID_MIN_GPR]);
-#if !LJ_SOFTFP
     } else if (irt_isnum(t)) {
       setnumV(o, ex->fpr[r-RID_MIN_FPR]);
-#elif LJ_64  /* && LJ_SOFTFP */
-    } else if (irt_isnum(t)) {
-      o->u64 = ex->gpr[r-RID_MIN_GPR];
-#endif
 #if LJ_64 && !LJ_GC64
     } else if (irt_is64(t)) {
       /* 64 bit values that already have the tag bits. */
@@ -794,26 +780,17 @@ static void snap_restoredata(jit_State *J, GCtrace *T, ExitState *ex,
     } else {
       Reg r = regsp_reg(rs);
       if (ra_noreg(r)) {
-	/* Note: this assumes CNEWI is never used for SOFTFP split numbers. */
+	/* Note: this assumes CNEWI is never used for a split number. */
 	lj_assertJ(sz == 8 && ir->o == IR_CONV && ir->op2 == IRCONV_NUM_INT,
 		   "restore from IR %04d has no reg", ref - REF_BIAS);
 	snap_restoredata(J, T, ex, snapno, rfilt, ir->op1, dst, 4);
 	*(lua_Number *)dst = (lua_Number)*(int32_t *)dst;
 	return;
       }
-#if !LJ_SOFTFP
       if (r >= RID_MAX_GPR) {
 	src = (int32_t *)&ex->fpr[r-RID_MIN_FPR];
-#if LJ_TARGET_PPC
-	if (sz == 4) {  /* PPC FPRs are always doubles. */
-	  *(float *)dst = (float)*(double *)src;
-	  return;
-	}
-#else
 	if (LJ_BE && sz == 4) src++;
-#endif
       } else
-#endif
       {
 	src = (int32_t *)&ex->gpr[r-RID_MIN_GPR];
 	if (LJ_64 && LJ_BE && sz == 4) src++;
@@ -932,10 +909,6 @@ static void snap_unsink(jit_State *J, GCtrace *T, ExitState *ex,
 	  val = lj_tab_set(J->L, t, &tmp);
 	  /* NOBARRIER: The table is new (marked white). */
 	  snap_restoreval(J, T, ex, snapno, rfilt, irs->op2, val);
-	  if (LJ_SOFTFP32 && irs+1 < T->ir + T->nins && (irs+1)->o == IR_HIOP) {
-	    snap_restoreval(J, T, ex, snapno, rfilt, (irs+1)->op2, &tmp);
-	    val->u32.hi = tmp.u32.lo;
-	  }
 	}
       }
   }
@@ -996,17 +969,14 @@ const BCIns *lj_snap_restore(jit_State *J, void *exptr)
 	continue;
       }
       snap_restoreval(J, T, ex, snapno, rfilt, ref, o);
-      if (LJ_SOFTFP32 && (sn & SNAP_SOFTFPNUM) && tvisint(o)) {
-	TValue tmp;
-	snap_restoreval(J, T, ex, snapno, rfilt, ref+1, &tmp);
-	o->u32.hi = tmp.u32.lo;
 #if !LJ_FR2
-      } else if ((sn & (SNAP_CONT|SNAP_FRAME))) {
+      if ((sn & (SNAP_CONT|SNAP_FRAME))) {
 	/* Overwrite tag with frame link. */
 	setframe_ftsz(o, snap_slot(sn) != 0 ? (int32_t)*flinks-- : ftsz0);
 	L->base = o+1;
+      } else
 #endif
-      } else if ((sn & SNAP_KEYINDEX)) {
+      if ((sn & SNAP_KEYINDEX)) {
 	/* A IRT_INT key index slot is restored as a number. Undo this. */
 	o->u32.lo = (uint32_t)(LJ_DUALNUM ? intV(o) : lj_num2int(numV(o)));
 	o->u32.hi = LJ_KEYINDEX;

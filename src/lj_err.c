@@ -218,9 +218,6 @@ static void *err_unwind(lua_State *L, void *stopcf, int errcode)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-#if LJ_TARGET_X86
-typedef void *UndocumentedDispatcherContext;  /* Unused on x86. */
-#else
 /* Taken from: http://www.nynaeve.net/?p=99 */
 typedef struct UndocumentedDispatcherContext {
   ULONG64 ControlPc;
@@ -235,7 +232,6 @@ typedef struct UndocumentedDispatcherContext {
   ULONG ScopeIndex;
   ULONG Fill0;
 } UndocumentedDispatcherContext;
-#endif
 
 /* Another wild guess. */
 extern void __DestructExceptionObject(EXCEPTION_RECORD *rec, int nothrow);
@@ -252,9 +248,7 @@ extern void __DestructExceptionObject(EXCEPTION_RECORD *rec, int nothrow);
 LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
   void *f, CONTEXT *ctx, UndocumentedDispatcherContext *dispatch)
 {
-#if LJ_TARGET_X86
-  void *cf = (char *)f - CFRAME_OFS_SEH;
-#elif LJ_TARGET_ARM64
+#if LJ_TARGET_ARM64
   void *cf = (char *)f - CFRAME_SIZE;
 #else
   void *cf = f;
@@ -279,9 +273,7 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
   } else {
     void *cf2 = err_unwind(L, cf, 0);
     if (cf2) {  /* We catch it, so start unwinding the upper frames. */
-#if !LJ_TARGET_X86
       EXCEPTION_RECORD rec2;
-#endif
       if (rec->ExceptionCode == LJ_MSVC_EXCODE ||
 	  rec->ExceptionCode == LJ_GCC_EXCODE) {
 #if !LJ_TARGET_CYGWIN
@@ -292,18 +284,6 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
 	/* Don't catch access violations etc. */
 	return 1;  /* ExceptionContinueSearch */
       }
-#if LJ_TARGET_X86
-      UNUSED(ctx);
-      UNUSED(dispatch);
-      /* Call all handlers for all lower C frames (including ourselves) again
-      ** with EH_UNWINDING set. Then call the specified function, passing cf
-      ** and errcode.
-      */
-      lj_vm_rtlunwind(cf, (void *)rec,
-	(cframe_unwind_ff(cf2) && errcode != LUA_YIELD) ?
-	(void *)lj_vm_unwind_ff : (void *)lj_vm_unwind_c, errcode);
-      /* lj_vm_rtlunwind does not return. */
-#else
       if (LJ_EXCODE_CHECK(rec->ExceptionCode)) {
 	/* For unwind purposes, wrap the EXCEPTION_RECORD in something that
 	** looks like a longjmp, so that MSVC will execute C++ destructors in
@@ -328,7 +308,6 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
 		  rec, (void *)(uintptr_t)errcode, dispatch->ContextRecord,
 		  dispatch->HistoryTable);
       /* RtlUnwindEx should never return. */
-#endif
     }
   }
   return 1;  /* ExceptionContinueSearch */
@@ -383,7 +362,7 @@ static void err_raise_ext(global_State *g, int errcode)
     return;  /* Unwinding failed. */
   }
 #elif LJ_HASJIT
-  /* Cannot catch on-trace errors for Windows/x86 SEH. Unwind to interpreter. */
+  /* Cannot catch on-trace errors without Windows JIT unwinder. Unwind to interpreter. */
   setmref(g->jit_base, NULL);
 #endif
   UNUSED(g);
@@ -411,8 +390,6 @@ typedef struct _Unwind_Context _Unwind_Context;
 #define LJ_UEXCLASS_MAKE(c)	(LJ_UEXCLASS | (uint64_t)(c))
 #define LJ_UEXCLASS_CHECK(cl)	(((cl) ^ LJ_UEXCLASS) <= 0xff)
 #define LJ_UEXCLASS_ERRCODE(cl)	((int)((cl) & 0xff))
-
-#if !LJ_TARGET_ARM
 
 typedef struct _Unwind_Exception
 {
@@ -534,13 +511,7 @@ static int err_unwind_jit(int version, int actions,
     lj_assertG(tvref(g->jit_base), "unexpected throw across mcode frame");
     if (stub) {  /* Jump to side exit to unwind the trace. */
       G2J(g)->exitcode = LJ_UEXCLASS_ERRCODE(uexclass);
-#ifdef LJ_TARGET_MIPS
-      _Unwind_SetGR(ctx, 4, stub);
-      _Unwind_SetGR(ctx, 5, exitno);
-      _Unwind_SetIP(ctx, (uintptr_t)(void *)lj_vm_unwind_stub);
-#else
       _Unwind_SetIP(ctx, stub);
-#endif
       return _URC_INSTALL_CONTEXT;
     }
     return _URC_FATAL_PHASE2_ERROR;
@@ -636,112 +607,6 @@ void lj_err_deregister_mcode(void *base, size_t sz, uint8_t *info)
 }
 #endif
 
-#else /* LJ_TARGET_ARM */
-
-#define _US_VIRTUAL_UNWIND_FRAME	0
-#define _US_UNWIND_FRAME_STARTING	1
-#define _US_ACTION_MASK			3
-#define _US_FORCE_UNWIND		8
-
-typedef struct _Unwind_Control_Block _Unwind_Control_Block;
-#define UNWIND_EXCEPTION_TYPE	_Unwind_Control_Block
-
-struct _Unwind_Control_Block {
-  uint64_t exclass;
-  uint32_t misc[20];
-};
-
-extern int _Unwind_RaiseException(_Unwind_Control_Block *);
-extern int __gnu_unwind_frame(_Unwind_Control_Block *, _Unwind_Context *);
-extern int _Unwind_VRS_Set(_Unwind_Context *, int, uint32_t, int, void *);
-extern int _Unwind_VRS_Get(_Unwind_Context *, int, uint32_t, int, void *);
-
-static inline uint32_t _Unwind_GetGR(_Unwind_Context *ctx, int r)
-{
-  uint32_t v;
-  _Unwind_VRS_Get(ctx, 0, r, 0, &v);
-  return v;
-}
-
-static inline void _Unwind_SetGR(_Unwind_Context *ctx, int r, uint32_t v)
-{
-  _Unwind_VRS_Set(ctx, 0, r, 0, &v);
-}
-
-extern void lj_vm_unwind_ext(void);
-
-/* ARM unwinder personality handler referenced from interpreter .ARM.extab. */
-LJ_FUNCA int lj_err_unwind_arm(int state, _Unwind_Control_Block *ucb,
-			       _Unwind_Context *ctx)
-{
-  void *cf = (void *)_Unwind_GetGR(ctx, 13);
-  lua_State *L = cframe_L(cf);
-  int errcode;
-
-  switch ((state & _US_ACTION_MASK)) {
-  case _US_VIRTUAL_UNWIND_FRAME:
-    if ((state & _US_FORCE_UNWIND)) break;
-    return _URC_HANDLER_FOUND;
-  case _US_UNWIND_FRAME_STARTING:
-    if (LJ_UEXCLASS_CHECK(ucb->exclass)) {
-      errcode = LJ_UEXCLASS_ERRCODE(ucb->exclass);
-    } else {
-      errcode = LUA_ERRRUN;
-      setstrV(L, L->top++, lj_err_str(L, LJ_ERR_ERRCPP));
-    }
-    cf = err_unwind(L, cf, errcode);
-    if ((state & _US_FORCE_UNWIND) || cf == NULL) break;
-    _Unwind_SetGR(ctx, 15, (uint32_t)lj_vm_unwind_ext);
-    _Unwind_SetGR(ctx, 0, (uint32_t)ucb);
-    _Unwind_SetGR(ctx, 1, (uint32_t)errcode);
-    _Unwind_SetGR(ctx, 2, cframe_unwind_ff(cf) ?
-			    (uint32_t)lj_vm_unwind_ff_eh :
-			    (uint32_t)lj_vm_unwind_c_eh);
-    return _URC_INSTALL_CONTEXT;
-  default:
-    return _URC_FAILURE;
-  }
-  if (__gnu_unwind_frame(ucb, ctx) != _URC_OK)
-    return _URC_FAILURE;
-#ifdef LUA_USE_ASSERT
-  /* We should never get here unless this is a forced unwind aka backtrace. */
-  if (_Unwind_GetGR(ctx, 0) == 0xff33aa77) {
-    _Unwind_SetGR(ctx, 0, 0xff33aa88);
-  }
-#endif
-  return _URC_CONTINUE_UNWIND;
-}
-
-#if LJ_UNWIND_EXT && defined(LUA_USE_ASSERT)
-typedef int (*_Unwind_Trace_Fn)(_Unwind_Context *, void *);
-extern int _Unwind_Backtrace(_Unwind_Trace_Fn, void *);
-
-static int err_verify_bt(_Unwind_Context *ctx, int *got)
-{
-  if (_Unwind_GetGR(ctx, 0) == 0xff33aa88) { *got = 2; }
-  else if (*got == 0) { *got = 1; _Unwind_SetGR(ctx, 0, 0xff33aa77); }
-  return _URC_OK;
-}
-
-/* Verify that external error handling actually has a chance to work. */
-void lj_err_verify(void)
-{
-  int got = 0;
-  _Unwind_Backtrace((_Unwind_Trace_Fn)err_verify_bt, &got);
-  lj_assertX(got == 2, "broken build: external frame unwinding enabled, but missing -funwind-tables");
-}
-#endif
-
-/*
-** Note: LJ_UNWIND_JIT is not implemented for 32 bit ARM.
-**
-** The quirky ARM unwind API doesn't have __register_frame().
-** A potential workaround might involve _Unwind_Backtrace.
-** But most 32 bit ARM targets don't qualify for LJ_UNWIND_EXT, anyway,
-** since they are built without unwind tables by default.
-*/
-
-#endif /* LJ_TARGET_ARM */
 
 
 #if LJ_UNWIND_EXT

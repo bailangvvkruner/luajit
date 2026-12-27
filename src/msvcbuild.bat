@@ -1,11 +1,10 @@
 @rem Script to build LuaJIT with MSVC.
 @rem Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 @rem
-@rem Open a "Visual Studio Command Prompt" (either x86 or x64).
+@rem Open a "Visual Studio Command Prompt" (x64 or arm64 host).
 @rem Then cd to this directory and run this script. Use the following
 @rem options (in order), if needed. The default is a dynamic release build.
 @rem
-@rem   nogc64        disable LJ_GC64 mode for x64
 @rem   lua52compat   enable extra Lua 5.2 extensions
 @rem   debug         emit debug symbols
 @rem   amalg         amalgamated build
@@ -46,24 +45,18 @@ if exist minilua.exe.manifest^
 
 @set DASMFLAGS=-D WIN -D JIT -D FFI -D ENDIAN_LE -D FPU -D P64
 @set LJARCH=x64
-@minilua
-@if errorlevel 8 goto :NO32
-@set DASC=vm_x86.dasc
-@set DASMFLAGS=-D WIN -D JIT -D FFI -D ENDIAN_LE -D FPU
-@set LJARCH=x86
-@set LJCOMPILE=%LJCOMPILE% /arch:SSE2
+@if "%1" equ "nogc64" goto :NOGC64
+@if "%VSCMD_ARG_TGT_ARCH%" equ "arm64" goto :ARM64
 @goto :DA
-:NO32
-@if "%VSCMD_ARG_TGT_ARCH%" neq "arm64" goto :X64
+:ARM64
 @set DASC=vm_arm64.dasc
 @set DASMTARGET=-D LUAJIT_TARGET=LUAJIT_ARCH_ARM64
 @set LJARCH=arm64
 @goto :DA
-:X64
-@if "%1" neq "nogc64" goto :DA
-@shift
-@set DASC=vm_x86.dasc
-@set LJCOMPILE=%LJCOMPILE% /DLUAJIT_DISABLE_GC64
+:NOGC64
+@echo Legacy non-GC64 x64 builds were removed in experimental v3 platform baseline Stage B.
+@echo Use the default GC64 x64 build; x64 and arm64 are the only available targets.
+@goto :FAIL
 :DA
 @if "%1" neq "lua52compat" goto :NOLUA52COMPAT
 @shift

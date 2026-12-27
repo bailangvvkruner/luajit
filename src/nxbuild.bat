@@ -3,9 +3,7 @@
 @rem
 @rem To run this script you must open a "Native Tools Command Prompt for VS".
 @rem
-@rem Either the x86 version for NX32, or x64 for the NX64 target.
-@rem This is because the pointer size of the LuaJIT host tools (buildvm.exe)
-@rem must match the cross-compiled target (32 or 64 bits).
+@rem Use the x64 command prompt for the NX64 (arm64) target.
 @rem
 @rem Then cd to this directory and run this script.
 @rem
@@ -22,21 +20,12 @@
 @if not defined NINTENDO_SDK_ROOT goto :FAIL
 @if not defined PLATFORM goto :FAIL
 
-@if "%platform%" == "x86" goto :DO_NX32
-@if "%platform%" == "x64" goto :DO_NX64
-
-@echo Error: Current host platform is %platform%!
-@echo.
-@goto :FAIL
+@if "%platform%" neq "x64" (
+  @echo Error: Current host platform is %platform%! Use the x64 command prompt.
+  @goto :FAIL
+)
 
 @setlocal
-
-:DO_NX32
-@set DASC=vm_arm.dasc
-@set DASMFLAGS= -D HFABI -D FPU
-@set DASMTARGET= -D LUAJIT_TARGET=LUAJIT_ARCH_ARM
-@set HOST_PTR_SIZE=4
-goto :BEGIN
 
 :DO_NX64
 @set DASC=vm_arm64.dasc
@@ -60,12 +49,11 @@ goto :BEGIN
 if exist minilua.exe.manifest^
   %LJMT% -manifest minilua.exe.manifest -outputresource:minilua.exe
 
-@rem Check that we have the right 32/64 bit host compiler to generate the right virtual machine files.
+@rem Check for a 64-bit host compiler to generate the right virtual machine files.
 @minilua
-@if "%ERRORLEVEL%" == "%HOST_PTR_SIZE%" goto :PASSED_PTR_CHECK
+@if "%ERRORLEVEL%" == "8" goto :PASSED_PTR_CHECK
 
-@echo The pointer size of the host in bytes (%HOST_PTR_SIZE%) does not match the expected value (%errorlevel%).
-@echo Check that the script is being ran under the correct x86/x64 VS prompt.
+@echo The pointer size of the host does not match the expected 64-bit host.
 @goto :BAD
 
 :PASSED_PTR_CHECK
@@ -100,20 +88,11 @@ buildvm -m folddef -o lj_folddef.h lj_opt_fold.c
 
 @rem ---- Cross compiler ----
 @set NXCOMPILER_ROOT="%NINTENDO_SDK_ROOT%\Compilers\NintendoClang"
-@if "%platform%" neq "x64" goto :NX32_CROSSBUILD
 @set LJCOMPILE="%NXCOMPILER_ROOT%\bin\clang" --target=aarch64-nintendo-nx-elf -Wall -I%NINTENDO_SDK_ROOT%\Include %DASMTARGET% -DLUAJIT_OS=LUAJIT_OS_OTHER -DLUAJIT_DISABLE_JIT -DLUAJIT_DISABLE_FFI -DLUAJIT_USE_SYSMALLOC -c
 @set LJLIB="%NXCOMPILER_ROOT%\bin\llvm-ar" rc
 @set TARGETLIB_SUFFIX=nx64
 
 %NXCOMPILER_ROOT%\bin\clang --target=aarch64-nintendo-nx-elf -o lj_vm.o -c lj_vm.s
-goto :DEBUGCHECK
-
-:NX32_CROSSBUILD
-@set LJCOMPILE="%NXCOMPILER_ROOT%\bin\clang" --target=armv7l-nintendo-nx-eabihf -Wall -I%NINTENDO_SDK_ROOT%\Include %DASMTARGET% -DLUAJIT_OS=LUAJIT_OS_OTHER -DLUAJIT_DISABLE_JIT -DLUAJIT_DISABLE_FFI -DLUAJIT_USE_SYSMALLOC -c
-@set LJLIB="%NXCOMPILER_ROOT%\bin\llvm-ar" rc
-@set TARGETLIB_SUFFIX=nx32
-
-%NXCOMPILER_ROOT%\bin\clang --target=armv7l-nintendo-nx-eabihf -o lj_vm.o -c lj_vm.s
 :DEBUGCHECK
 
 @if "%1" neq "debug" goto :NODEBUG
@@ -155,11 +134,7 @@ for %%f in (lj_*.c lib_*.c) do (
 @echo *******************************************************
 @goto :END
 :FAIL
-@echo To run this script you must open a "Native Tools Command Prompt for VS".
-@echo.
-@echo Either the x86 version for NX32, or x64 for the NX64 target.
-@echo This is because the pointer size of the LuaJIT host tools (buildvm.exe)
-@echo must match the cross-compiled target (32 or 64 bits).
+@echo To run this script you must open the x64 "Native Tools Command Prompt for VS".
 @echo.
 @echo Keep in mind that NintendoSDK + NX Addon must be installed, too.
 :END

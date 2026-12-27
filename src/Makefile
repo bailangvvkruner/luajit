@@ -43,15 +43,11 @@ CCOPT= -O2 -fomit-frame-pointer
 #
 # Target-specific compiler options:
 #
-# x86/x64 only: For GCC 4.2 or higher and if you don't intend to distribute
+# x64/arm64 only: For GCC 4.2 or higher and if you don't intend to distribute
 # the binaries to a different machine you could also use: -march=native
 #
-CCOPT_x86= -march=i686 -msse -msse2 -mfpmath=sse
 CCOPT_x64=
-CCOPT_arm=
 CCOPT_arm64=
-CCOPT_ppc=
-CCOPT_mips=
 #
 CCDEBUG=
 # Uncomment the next line to generate debug information:
@@ -103,13 +99,14 @@ XCFLAGS=
 # Disable the JIT compiler, i.e. turn LuaJIT into a pure interpreter.
 #XCFLAGS+= -DLUAJIT_DISABLE_JIT
 #
-# Some architectures (e.g. PPC) can use either single-number (1) or
-# dual-number (2) mode. Uncomment one of these lines to override the
-# default mode. Please see LJ_ARCH_NUMMODE in lj_arch.h for details.
+# Some architectures can use either single-number (1) or dual-number (2)
+# mode. Uncomment one of these lines to override the default mode. Please see
+# LJ_ARCH_NUMMODE in lj_arch.h for details.
 #XCFLAGS+= -DLUAJIT_NUMMODE=1
 #XCFLAGS+= -DLUAJIT_NUMMODE=2
 #
-# Disable LJ_GC64 mode for x64.
+# Legacy non-GC64 x64 builds are no longer supported: the obsolete vm_x86.dasc
+# backend was removed in Stage B. Keep the default GC64 x64 build.
 #XCFLAGS+= -DLUAJIT_DISABLE_GC64
 #
 ##############################################################################
@@ -183,9 +180,9 @@ endif
 #   LIBS     HOST_LIBS     TARGET_LIBS
 #   CROSS    HOST_SYS      TARGET_SYS      TARGET_FLAGS
 #
-# Cross-compilation examples:
-#   make HOST_CC="gcc -m32" CROSS=i586-mingw32msvc- TARGET_SYS=Windows
-#   make HOST_CC="gcc -m32" CROSS=powerpc-linux-gnu-
+# Cross-compilation examples (Stage B supports only 64-bit x64/arm64 targets):
+#   make CROSS=x86_64-w64-mingw32- TARGET_SYS=Windows
+#   make CROSS=aarch64-linux-gnu-
 
 ASOPTIONS= $(CCOPT) $(CCWARN) $(XCFLAGS) $(CFLAGS)
 CCOPTIONS= $(CCDEBUG) $(ASOPTIONS)
@@ -233,15 +230,35 @@ TARGET_ALDFLAGS= $(LDOPTIONS) $(TARGET_XLDFLAGS) $(TARGET_FLAGS) $(TARGET_LDFLAG
 TARGET_ASHLDFLAGS= $(LDOPTIONS) $(TARGET_XSHLDFLAGS) $(TARGET_FLAGS) $(TARGET_SHLDFLAGS)
 TARGET_ALIBS= $(TARGET_XLIBS) $(LIBS) $(TARGET_LIBS)
 
+# Experimental v3 platform baseline policy (Stage B). This is a proposed
+# integration direction, not #1092 consensus and not an upstream removal
+# claim. Only x64 (default GC64) and arm64 remain buildable; obsolete x86,
+# arm, ppc, mips and mips64 backends were removed, so explicit selection or
+# legacy non-GC64 x64 flags fail honestly instead of falling back to stale
+# files. LUAJIT_ALLOW_OBSOLETE_TARGET no longer enables removed backends.
+TARGET_POLICY_FLAGS:= $(TARGET_CC) $(TARGET_TCFLAGS) $(TARGET_ARCH)
+ifneq (,$(findstring LUAJIT_TARGET=LUAJIT_ARCH_X86 ,$(TARGET_POLICY_FLAGS) ))
+  $(error Obsolete target 'x86' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus). Backend files are gone; x64 and arm64 are the only available targets)
+endif
+ifneq (,$(findstring LUAJIT_TARGET=LUAJIT_ARCH_ARM ,$(TARGET_POLICY_FLAGS) ))
+  $(error Obsolete target 'arm' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus). Backend files are gone; x64 and arm64 are the only available targets)
+endif
+ifneq (,$(findstring LUAJIT_TARGET=LUAJIT_ARCH_PPC ,$(TARGET_POLICY_FLAGS) ))
+  $(error Obsolete target 'ppc' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus). Backend files are gone; x64 and arm64 are the only available targets)
+endif
+ifneq (,$(findstring LUAJIT_TARGET=LUAJIT_ARCH_MIPS ,$(TARGET_POLICY_FLAGS) ))
+  $(error Obsolete target 'mips' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus). Backend files are gone; x64 and arm64 are the only available targets)
+endif
+ifneq (,$(findstring LUAJIT_TARGET=LUAJIT_ARCH_MIPS64 ,$(TARGET_POLICY_FLAGS) ))
+  $(error Obsolete target 'mips64' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus). Backend files are gone; x64 and arm64 are the only available targets)
+endif
+ifneq (,$(findstring LUAJIT_DISABLE_GC64 ,$(TARGET_POLICY_FLAGS) ))
+  $(error Legacy non-GC64 x64 target (LUAJIT_DISABLE_GC64 / no LJ_FR2) was removed by the experimental v3 platform baseline policy (Stage B; vm_x86.dasc deleted; not #1092 consensus). Use default GC64 x64; x64 and arm64 are the only available targets)
+endif
+
 TARGET_TESTARCH:=$(shell $(TARGET_CC) $(TARGET_TCFLAGS) -E lj_arch.h -dM)
 ifneq (,$(findstring LJ_TARGET_X64 ,$(TARGET_TESTARCH)))
   TARGET_LJARCH= x64
-else
-ifneq (,$(findstring LJ_TARGET_X86 ,$(TARGET_TESTARCH)))
-  TARGET_LJARCH= x86
-else
-ifneq (,$(findstring LJ_TARGET_ARM ,$(TARGET_TESTARCH)))
-  TARGET_LJARCH= arm
 else
 ifneq (,$(findstring LJ_TARGET_ARM64 ,$(TARGET_TESTARCH)))
   ifneq (,$(findstring __AARCH64EB__ ,$(TARGET_TESTARCH)))
@@ -249,54 +266,16 @@ ifneq (,$(findstring LJ_TARGET_ARM64 ,$(TARGET_TESTARCH)))
   endif
   TARGET_LJARCH= arm64
 else
-ifneq (,$(findstring LJ_TARGET_PPC ,$(TARGET_TESTARCH)))
-  ifneq (,$(findstring LJ_LE 1,$(TARGET_TESTARCH)))
-    TARGET_ARCH= -DLJ_ARCH_ENDIAN=LUAJIT_LE
-  else
-    TARGET_ARCH= -DLJ_ARCH_ENDIAN=LUAJIT_BE
-  endif
-  TARGET_LJARCH= ppc
-else
-ifneq (,$(findstring LJ_TARGET_MIPS ,$(TARGET_TESTARCH)))
-  ifneq (,$(findstring MIPSEL ,$(TARGET_TESTARCH)))
-    TARGET_ARCH= -D__MIPSEL__=1
-  endif
-  ifneq (,$(findstring LJ_TARGET_MIPS64 ,$(TARGET_TESTARCH)))
-    TARGET_LJARCH= mips64
-  else
-    TARGET_LJARCH= mips
-  endif
-else
-  $(error Unsupported target architecture)
-endif
-endif
-endif
-endif
+  $(error Unsupported or removed target architecture (only x64 and arm64 are available; obsolete x86/arm/ppc/mips/mips64 backends were removed in Stage B))
 endif
 endif
 
-# Experimental v3 platform baseline policy (Stage A). This is a proposed
-# integration direction, not #1092 consensus: obsolete targets are rejected by
-# default while their backend files remain present until a later removal stage.
-# Set LUAJIT_ALLOW_OBSOLETE_TARGET=1 only for explicit compatibility checks.
-TARGET_LEGACY_X64_NONGC64:=
-ifeq (x64,$(TARGET_LJARCH))
-  ifeq (,$(findstring LJ_FR2 1,$(TARGET_TESTARCH)))
-    TARGET_LEGACY_X64_NONGC64:= 1
-  endif
-endif
 ifneq (,$(filter $(TARGET_LJARCH),x86 arm ppc mips mips64))
-  ifneq (1,$(LUAJIT_ALLOW_OBSOLETE_TARGET))
-    $(error Obsolete target '$(TARGET_LJARCH)' is rejected by the experimental v3 platform baseline policy (Stage A; not #1092 consensus). Backend files are still present pending a later removal stage; set LUAJIT_ALLOW_OBSOLETE_TARGET=1 only for explicit compatibility checks)
-  else
-    $(warning WARNING: building obsolete target '$(TARGET_LJARCH)' via LUAJIT_ALLOW_OBSOLETE_TARGET=1 compatibility override)
-  endif
+  $(error Obsolete target '$(TARGET_LJARCH)' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus). Backend files are gone; x64 and arm64 are the only available targets)
 endif
-ifneq (,$(TARGET_LEGACY_X64_NONGC64))
-  ifneq (1,$(LUAJIT_ALLOW_OBSOLETE_TARGET))
-    $(error Legacy non-GC64 x64 target (LUAJIT_DISABLE_GC64 / no LJ_FR2) is rejected by the experimental v3 platform baseline policy (Stage A). Use default GC64 x64; set LUAJIT_ALLOW_OBSOLETE_TARGET=1 only for explicit compatibility checks)
-  else
-    $(warning WARNING: building legacy non-GC64 x64 target via LUAJIT_ALLOW_OBSOLETE_TARGET=1 compatibility override)
+ifneq (,$(filter x64,$(TARGET_LJARCH)))
+  ifeq (,$(findstring LJ_FR2 1,$(TARGET_TESTARCH)))
+    $(error Legacy non-GC64 x64 target (LUAJIT_DISABLE_GC64 / no LJ_FR2) was removed by the experimental v3 platform baseline policy (Stage B; vm_x86.dasc deleted; not #1092 consensus). Use default GC64 x64)
   endif
 endif
 
@@ -306,13 +285,6 @@ endif
 # through to a fake/partial backend. This is not #1092 consensus.
 ifneq (,$(filter rv64 rv64-rva23,$(TARGET_LJARCH)))
   $(error Target '$(TARGET_LJARCH)' (rv64-rva23 capability) is not implemented in this tree: no target ID, VM backend, DynASM module, emitter/assembler or JIT feature detection (implemented=0; experimental v3 platform baseline policy Stage C; not #1092 consensus))
-endif
-
-ifneq (,$(findstring LJ_TARGET_PS3 1,$(TARGET_TESTARCH)))
-  TARGET_SYS= PS3
-  TARGET_ARCH+= -D__CELLOS_LV2__
-  TARGET_XCFLAGS+= -DLUAJIT_USE_SYSMALLOC
-  TARGET_XLIBS+= -lpthread
 endif
 
 TARGET_XCFLAGS+= $(CCOPT_$(TARGET_LJARCH))
@@ -377,9 +349,7 @@ else
     endif
   endif
   ifneq (SunOS,$(TARGET_SYS))
-    ifneq (PS3,$(TARGET_SYS))
-      TARGET_XLDFLAGS+= -Wl,-E
-    endif
+    TARGET_XLDFLAGS+= -Wl,-E
   endif
   ifeq (Linux,$(TARGET_SYS))
     TARGET_XLIBS+= -ldl
@@ -396,7 +366,7 @@ endif
 
 ifneq ($(HOST_SYS),$(TARGET_SYS))
   ifeq (Windows,$(TARGET_SYS))
-    HOST_XCFLAGS+= -malign-double -DLUAJIT_OS=LUAJIT_OS_WINDOWS
+    HOST_XCFLAGS+= -DLUAJIT_OS=LUAJIT_OS_WINDOWS
   else
   ifeq (Linux,$(TARGET_SYS))
     HOST_XCFLAGS+= -DLUAJIT_OS=LUAJIT_OS_LINUX
@@ -459,18 +429,8 @@ endif
 ifneq (,$(findstring LJ_DUALNUM 1,$(TARGET_TESTARCH)))
   DASM_AFLAGS+= -D DUALNUM
 endif
-ifneq (,$(findstring LJ_ARCH_HASFPU 1,$(TARGET_TESTARCH)))
-  DASM_AFLAGS+= -D FPU
-  TARGET_ARCH+= -DLJ_ARCH_HASFPU=1
-else
-  TARGET_ARCH+= -DLJ_ARCH_HASFPU=0
-endif
-ifeq (,$(findstring LJ_ABI_SOFTFP 1,$(TARGET_TESTARCH)))
-  DASM_AFLAGS+= -D HFABI
-  TARGET_ARCH+= -DLJ_ABI_SOFTFP=0
-else
-  TARGET_ARCH+= -DLJ_ABI_SOFTFP=1
-endif
+# The baseline x64 and arm64 targets always have an FPU and use the hard-float ABI.
+DASM_AFLAGS+= -D FPU -D HFABI
 ifneq (,$(findstring LJ_NO_UNWIND 1,$(TARGET_TESTARCH)))
   DASM_AFLAGS+= -D NO_UNWIND
   TARGET_ARCH+= -DLUAJIT_NO_UNWIND
@@ -490,35 +450,6 @@ endif
 DASM_AFLAGS+= -D VER=$(subst LJ_ARCH_VERSION_,,$(filter LJ_ARCH_VERSION_%,$(subst LJ_ARCH_VERSION ,LJ_ARCH_VERSION_,$(TARGET_TESTARCH))))
 ifeq (Windows,$(TARGET_SYS))
   DASM_AFLAGS+= -D WIN
-endif
-ifeq (x64,$(TARGET_LJARCH))
-  ifeq (,$(findstring LJ_FR2 1,$(TARGET_TESTARCH)))
-    DASM_ARCH= x86
-  endif
-else
-ifeq (arm,$(TARGET_LJARCH))
-  ifeq (iOS,$(TARGET_SYS))
-    DASM_AFLAGS+= -D IOS
-  endif
-else
-ifneq (,$(findstring LJ_TARGET_MIPSR6 ,$(TARGET_TESTARCH)))
-  DASM_AFLAGS+= -D MIPSR6
-endif
-ifeq (ppc,$(TARGET_LJARCH))
-  ifneq (,$(findstring LJ_ARCH_SQRT 1,$(TARGET_TESTARCH)))
-    DASM_AFLAGS+= -D SQRT
-  endif
-  ifneq (,$(findstring LJ_ARCH_ROUND 1,$(TARGET_TESTARCH)))
-    DASM_AFLAGS+= -D ROUND
-  endif
-  ifneq (,$(findstring LJ_ARCH_PPC32ON64 1,$(TARGET_TESTARCH)))
-    DASM_AFLAGS+= -D GPR64
-  endif
-  ifeq (PS3,$(TARGET_SYS))
-    DASM_AFLAGS+= -D PPE -D TOC
-  endif
-endif
-endif
 endif
 
 DASM_FLAGS= $(DASM_XFLAGS) $(DASM_AFLAGS)
@@ -617,9 +548,6 @@ ifeq (iOS,$(TARGET_SYS))
   LJVM_MODE= machasm
 endif
 ifeq (SunOS,$(TARGET_SYS))
-  BUILDMODE= static
-endif
-ifeq (PS3,$(TARGET_SYS))
   BUILDMODE= static
 endif
 

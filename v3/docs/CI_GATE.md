@@ -15,12 +15,15 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current code base for this document is `v3-integ` after the XI preload
-fix/harness, selfhost seed M0c, platform baseline Stage A+C merges (with Stage C
-schema/capability fix `v3/platform-baseline-probe-fix`), and the XI-SSA M3
-merge with integration fixes and independent verification PASS on the
-integrated tree (independent 909-check differential harness + 674-check trace
-audit; original candidate failed 2 independent probes). Counts below
+Current code base for this document is branch `v3/platform-baseline-remove`
+(Stage B experimental backend removal, based on `v3-integ` `dab1c711`) after
+the XI preload fix/harness, selfhost seed M0c, platform baseline Stage A+C
+merges (with Stage C schema/capability fix `v3/platform-baseline-probe-fix`),
+and the XI-SSA M3 merge with integration fixes and independent verification
+PASS on the integrated tree (independent 909-check differential harness +
+674-check trace audit; original candidate failed 2 independent probes). Stage B
+deletes obsolete x86/arm/ppc/mips/mips64 backends and leaves x64 GC64 +
+provisional arm64. Counts below
 were measured directly from the current tree; runtime pass results are marked as
 reported by implementation/independent verification runs or the lead remote
 validation (historical snapshots are labeled with their commits).
@@ -241,9 +244,9 @@ x64 configurations:
 | `gc64` | `-DLUAJIT_ENABLE_GC64` | build.gc64=1 |
 
 For this source tree x64 defaults to GC64 enabled; `LUAJIT_DISABLE_GC64`
-disables it (Stage A rejects this legacy non-GC64 x64 path by default; it only
-builds with `LUAJIT_ALLOW_OBSOLETE_TARGET=1`), while `LUAJIT_ENABLE_GC64` is
-accepted as an explicit request and verified through
+selects the removed legacy non-GC64 x64 path and is rejected by Stage B policy
+(`src/Makefile`/`src/lj_arch.h`), while `LUAJIT_ENABLE_GC64` is accepted as an
+explicit request and verified through
 `jit.util.vmstats().build.gc64`. `V3_MATRIX_VARIANTS` selects a
 subset (`default noffi gc64` by default). Each variant checks the build
 log/binary version, runs a runtime build-flags + FFI smoke, runs focused
@@ -262,47 +265,54 @@ message otherwise, and retain full FFI semantics when FFI is enabled.
 
 ## 6. `crossbuild.sh`
 
-Stage A platform policy (experimental, not #1092 consensus): targets are
-`x64 arm64 rv64 arm x86 ppc mips mips64` (positional args or
-`V3_CROSS_TARGETS`), with default **`x64 arm64`**. `rv64` is policy-only
-(`EXPECTED-UNIMPLEMENTED`, no build, never PASS/SKIP). Explicit obsolete
-targets (`arm x86 ppc mips mips64`) are reported as `EXPECTED-REMOVED` with a
-separate summary count and no make/dasc/buildvm invocation; setting
-`LUAJIT_ALLOW_OBSOLETE_TARGET=1` restores the old compatibility path with a
-warning outside the baseline gate. `V3_CROSS_MODE=auto` does a full native
-build for the host target, a full cross build + qemu smoke when a cross
-toolchain is detected, and otherwise explicitly `SKIP`s the full build and
-runs static VM generation validation. `V3_CROSS_MODE=static` runs only static
-validation.
+Stage B platform policy (experimental, not #1092 consensus): only `x64` and
+`arm64` are buildable; target names `x64 arm64 rv64 arm x86 ppc mips mips64`
+remain accepted for accounting, with default **`x64 arm64`**. `rv64` is
+policy-only (`EXPECTED-UNIMPLEMENTED`, no build, never PASS/SKIP). Explicit
+obsolete targets (`arm x86 ppc mips mips64`) are reported as `EXPECTED-REMOVED`
+with a separate summary count and no make/dasc/buildvm invocation because their
+backend files were deleted in Stage B; `LUAJIT_ALLOW_OBSOLETE_TARGET=1` is
+ignored and no compatibility override exists. `V3_CROSS_MODE=auto` does a full
+native build for the host target, a full cross build + qemu smoke when a cross
+toolchain is detected, and otherwise explicitly `SKIP`s the full build and runs
+static VM generation validation. `V3_CROSS_MODE=static` runs only static
+validation. A 64-bit host compiler/toolchain is required.
 
 Key facts:
 
 - `CROSS=<prefix>` prefixes target tools; `HOST_CC` builds host
-  `minilua`/`buildvm` and must match target pointer size (32-bit targets on
-  x64 need a runnable `gcc -m32`/`clang -m32` or explicit
-  `V3_CROSS_HOST_CC_32`).
+  `minilua`/`buildvm` and must be a 64-bit host compiler; 32-bit host targeting
+  and obsolete 32-bit targets are unsupported in Stage B.
 - Every copy has numeric `.relver` materialized; build logs and smoke `-v`
   outputs are checked for the expected commit epoch and absence of `ROLLING`.
 - Static target preprocessing accepts clang `-target <triplet>` or a validated
-  host-gcc fallback. The fallback now passes correct ABI defines:
-  `-U_LP64` for ppc32, `_MIPS_SIM=1/_MIPS_SIM_ABI32=1` for mips32,
-  `_MIPS_SIM=3/_MIPS_SIM_ABI64=3` for mips64, `__ARM_EABI__`/VFP/ARCH defines
-  for arm, and explicit `LUAJIT_TARGET` for all. Each candidate is accepted
-  only after verifying exact `LJ_ARCH_NAME`, `LJ_ARCH_BITS`,
-  `LJ_ARCH_ENDIAN`, `LJ_GC64`, and `LJ_HASFFI` macro values. If neither clang
-  nor a validated gcc fallback is available, the target prints `SKIP` honestly.
+  host-gcc fallback using explicit `LUAJIT_TARGET` for the retained x64/arm64
+  targets. Each candidate is accepted only after verifying exact
+  `LJ_ARCH_NAME`, `LJ_ARCH_BITS`, `LJ_ARCH_ENDIAN`, `LJ_GC64`, and `LJ_HASFFI`
+  macro values. If neither clang nor a validated gcc fallback is available, the
+  target prints `SKIP` honestly.
 - Static validation generates `vm_<arch>.dasc -> host/buildvm_arch.h` and then
   buildvm + `lj_vm.S` + `lj_*def.h`/`jit/vmdef.lua` with a pointer-size-
   compatible host compiler; real dasc/buildvm errors are `FAIL`, missing
   toolchain/host compiler/QEMU are `SKIP`.
-- Current Stage A validation (remote x64 Docker, `v3/platform-baseline-policy`):
-  default `crossbuild.sh` (`x64 arm64`) gave `pass=4 skip=1 fail=0
-expected_removed=0 expected_unimplemented=0` (x64 native full+smoke; arm64
+- Current Stage B validation (remote x64 Docker workspace
+  `luajit3_platform_b`, `v3/platform-baseline-remove`): clean x64 build 0
+  warnings/errors; `sh test/v3/run.sh` RC=0 (56×2=112 calls); default
+  `crossbuild.sh` (`x64 arm64`) gives `pass=4 skip=1 fail=0
+  expected_removed=0 expected_unimplemented=0` (x64 native full+smoke; arm64
   full cross SKIP due to no toolchain, static dasc/buildvm PASS); explicit
-  `x86 mips rv64` gave `pass=0 skip=0 fail=0 expected_removed=2
-expected_unimplemented=1`. Historical enhancement-tooling all-target
-  `pass=14 skip=5 fail=0` is superseded by the Stage A policy cutover and is
-  not a live support claim.
+  obsolete/rv64 targets are accounted as `EXPECTED-REMOVED`/
+  `EXPECTED-UNIMPLEMENTED` with no build; `test_platform_policy.sh`
+  `pass=72 fail=0`; `matrix.sh` `pass=60 skip=3 fail=0`; `doc_check.sh`
+  `failures=0`; `gate.sh` (selfhost + v3 JIT + test/v3 + docs) passes. The
+  ASan/UBSan selector is not claimed clean green for Stage B: an intermittent
+  `xi_ssa_m3.lua` trace-built assertion also reproduces on untouched base
+  `dab1c711` (1/50), alongside recoverable core x86 emitter UBSan diagnostics
+  (see `PLATFORM_BASELINE.md` §4.3 and `coord/platform_b_logs/`). Stage A historical validation
+  (`v3/platform-baseline-policy`) gave the same default counts and
+  `x86 mips rv64` accounting `expected_removed=2 expected_unimplemented=1`;
+  historical enhancement-tooling all-target `pass=14 skip=5 fail=0` predates
+  the policy cutover and is not a live support claim.
 - Full cross/QEMU execution remains environment-dependent; build success and
   tiny smoke are not a replacement for the architecture runtime test matrix.
 
@@ -364,14 +374,16 @@ Commands and semantics:
   command. Malformed, truncated, comment-only, duplicate or tampered manifests
   fail nonzero with a diagnostic instead of emitting capability summaries.
 
-`v3/scripts/test_platform_policy.sh` keeps all Stage A checks (manifest,
-obsolete rejection/override, default x64 acceptance, crossbuild accounting) and
-adds Stage C checks for capability `implemented=0`, probe non-claims, RV64
-selection rejection/no-fake-source checks, source non-leak checks and
-isolated malformed/tampered/duplicate manifest negatives (70 checks total;
-initial Stage C candidate was 55 checks). Default rejection and override
-warnings are exercised for all five obsolete targets plus legacy non-GC64 x64
-with `CC`/detected `gcc`/`clang`/`cc`. Stage C remote x64 Docker validation
+`v3/scripts/test_platform_policy.sh` exercises Stage B checks (manifest,
+obsolete/legacy-x64 rejection, `override_rejected` for all five obsolete
+targets plus legacy non-GC64 x64, default x64 acceptance, obsolete/shared file
+deletion and retention audits, crossbuild accounting) and Stage C checks for
+capability `implemented=0`, probe non-claims, RV64 selection rejection/
+no-fake-source checks, source non-leak checks and isolated malformed/tampered/
+duplicate manifest negatives (72 checks total; Stage C historical 70 checks;
+initial Stage C candidate 55 checks). Stage B remote validation records are in
+`v3/docs/PLATFORM_BASELINE.md` / `coord/platform_b_impl.md`. Stage C remote x64
+Docker validation (historical, before Stage B deletion)
 (`v3/platform-baseline-probe`, initial historical candidate `f935cd9`): policy
 tests `pass=55 fail=0`; clean x64 build rc 0 with runtime `jit.arch == "x64"`;
 `probe x64` `prereq_status=present` still `implemented=0`, `probe arm64-crypto`/
@@ -416,9 +428,9 @@ claims.
   plus quick-mode and strict-external self-tests.
 - `arena-bench`: optional external arena/benches via repository variable
   `LUAJIT_ARENA`.
-- `platform-policy`: runs `v3/scripts/test_platform_policy.sh` (Stage A/C
-  manifest, helper, capability probes/non-claims, RV64 negative checks, build
-  rejection/override and crossbuild accounting).
+- `platform-policy`: runs `v3/scripts/test_platform_policy.sh` (Stage B
+  deletion/override rejection, Stage C manifest, helper, capability probes/
+  non-claims, RV64 negative checks, build rejection and crossbuild accounting).
 - `cross-arch`: matrix `x64 arm64` with matching cross/QEMU packages and
   `crossbuild.sh` (no obsolete toolchain installs, no fake rv64 job).
 - `build-matrix`: runs `v3/scripts/matrix.sh` (default/no-FFI/GC64).
@@ -438,7 +450,8 @@ so offline use requires a prebuilt image containing the same packages.
   ~469s full runtime; gate timeouts are 300/900s.
 - Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
   can only validate static preprocessing/DynASM/buildvm generation without the
-  corresponding toolchains. PPC64 is unsupported by this source (PPC32 only).
+  corresponding toolchains. Stage B deleted obsolete x86/arm/ppc/mips/mips64
+  backends, so only x64 and arm64 can be built or statically generated.
 - Seed M0a/M0b/M0c are vertical slices, not official-bytecode guest VMs or
   bootstrap fixed points; build-time generator/verifier/oracle still requires
   host LuaJIT. Current default remains M0b compiled-in generated data
@@ -451,14 +464,14 @@ so offline use requires a prebuilt image containing the same packages.
 - `x64-v3`/`arm64-crypto`/`rv64-rva23` baseline backends are not implemented
   (`v3/platform_baseline.tsv` marks all `implemented=0`); Stage C probes are
   read-only prerequisite reports and never claim runtime/JIT/backend support.
-  Obsolete backend files still exist until a later removal stage and the policy
-  is not #1092 consensus; no Stage B deletion is claimed.
+  Stage B deleted the obsolete x86/arm/ppc/mips/mips64 backends and their
+  host buildvm branches; this experimental v3 policy is not #1092 consensus and
+  claims no ARM64/RV64 runtime validation.
 - The native x64 build matrix covers GC64 variants (`default`/`noffi`/`gc64`)
-  only; `LUAJIT_DISABLE_GC64` selects legacy non-GC64 x64 (`vm_x86.dasc`),
-  which Stage A rejects by default (`src/Makefile`); it only works with the
-  `LUAJIT_ALLOW_OBSOLETE_TARGET=1` compatibility override (with a warning) and
-  remains an unsupported matrix variant (bit-operator metamethod dispatch
-  there is left for the core-architecture work).
+  only; `LUAJIT_DISABLE_GC64` selected legacy non-GC64 x64 (`vm_x86.dasc`),
+  which was deleted in Stage B and is rejected by `src/Makefile`/`src/lj_arch.h`;
+  `LUAJIT_ALLOW_OBSOLETE_TARGET=1` no longer restores it, and it remains outside
+  the supported matrix.
 - ASan/UBSan: LeakSanitizer is disabled for one-shot buildvm and off by default
   at runtime (`ASAN_DETECT_LEAKS=1` enables it); UBSan recover-mode diagnostics
   from existing core LuaJIT are counted/tolerated unless

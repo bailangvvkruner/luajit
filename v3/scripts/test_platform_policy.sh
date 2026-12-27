@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the experimental v3 platform baseline policy (Stage A/C).
+# Tests for the experimental v3 platform baseline policy (Stage B/C).
 # Read-only wrt the source tree; negative make checks use an isolated copy.
 set -u
 
@@ -167,7 +167,7 @@ else
   printf '%s\n' "$CAPOUT" | tail -5 | sed 's/^/  /'
 fi
 
-# 3. Build-time rejection and override behavior in an isolated copy.
+# 3. Build-time rejection and ignored-override behavior in an isolated copy.
 mkdir -p "$TMP/copy"
 cp -R "$ROOT/src" "$ROOT/dynasm" "$ROOT/Makefile" "$TMP/copy/" || { echo "FAIL copy tree"; exit 2; }
 COPY="$TMP/copy"
@@ -210,27 +210,59 @@ neg_target mips '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS -D_MIPS_SIM=1 -D_MIPS_SIM_ABI3
 neg_target mips64 '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS64 -D_MIPS_SIM=3 -D_MIPS_SIM_ABI64=3' "Obsolete target 'mips64'"
 neg_target legacy-x64 '-DLUAJIT_TARGET=LUAJIT_ARCH_X64 -DLUAJIT_DISABLE_GC64' "Legacy non-GC64 x64 target"
 
-# Override path: parses and warns, without compiling.
-override_target() { # label ccflags expected-warning
+# Stage B: the compatibility override no longer resurrects removed targets.
+override_rejected() { # label ccflags expected-diagnostic
   local label="$1" ccflags="$2" expected="$3" log="$TMP/override-$1.log" rc
   make -C "$COPY/src" -n "TARGET_CC=$TEST_CC $ccflags" \
     LUAJIT_ALLOW_OBSOLETE_TARGET=1 clean >"$log" 2>&1
   rc=$?
-  if [ "$rc" -eq 0 ] &&
-     grep -q 'compatibility override' "$log" &&
-     grep -q "$expected" "$log"; then
-    pass "override allows $label with warning"
+  if [ "$rc" -ne 0 ] &&
+     grep -q 'experimental v3 platform baseline policy' "$log" &&
+     grep -q "$expected" "$log" &&
+     ! grep -q 'WARNING: building obsolete target' "$log"; then
+    pass "override does not resurrect $label"
   else
-    fail "override did not allow $label with warning (rc=$rc)"
+    fail "override resurrected or misdiagnosed $label (rc=$rc)"
     tail -5 "$log" | sed 's/^/  /'
   fi
 }
-override_target x86 '-DLUAJIT_TARGET=LUAJIT_ARCH_X86' "WARNING: building obsolete target 'x86'"
-override_target arm '-DLUAJIT_TARGET=LUAJIT_ARCH_ARM -D__ARM_ARCH=7 -D__ARM_EABI__=1 -D__ARM_PCS_VFP=1' "WARNING: building obsolete target 'arm'"
-override_target ppc '-U_LP64 -DLUAJIT_TARGET=LUAJIT_ARCH_PPC -DLJ_ARCH_ENDIAN=LUAJIT_BE' "WARNING: building obsolete target 'ppc'"
-override_target mips '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS -D_MIPS_SIM=1 -D_MIPS_SIM_ABI32=1' "WARNING: building obsolete target 'mips'"
-override_target mips64 '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS64 -D_MIPS_SIM=3 -D_MIPS_SIM_ABI64=3' "WARNING: building obsolete target 'mips64'"
-override_target legacy-x64 '-DLUAJIT_TARGET=LUAJIT_ARCH_X64 -DLUAJIT_DISABLE_GC64' "WARNING: building legacy non-GC64 x64 target"
+override_rejected x86 '-DLUAJIT_TARGET=LUAJIT_ARCH_X86' "Obsolete target 'x86'"
+override_rejected arm '-DLUAJIT_TARGET=LUAJIT_ARCH_ARM -D__ARM_ARCH=7 -D__ARM_EABI__=1 -D__ARM_PCS_VFP=1' "Obsolete target 'arm'"
+override_rejected ppc '-U_LP64 -DLUAJIT_TARGET=LUAJIT_ARCH_PPC -DLJ_ARCH_ENDIAN=LUAJIT_BE' "Obsolete target 'ppc'"
+override_rejected mips '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS -D_MIPS_SIM=1 -D_MIPS_SIM_ABI32=1' "Obsolete target 'mips'"
+override_rejected mips64 '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS64 -D_MIPS_SIM=3 -D_MIPS_SIM_ABI64=3' "Obsolete target 'mips64'"
+override_rejected legacy-x64 '-DLUAJIT_TARGET=LUAJIT_ARCH_X64 -DLUAJIT_DISABLE_GC64' "Legacy non-GC64 x64 target"
+
+# Stage B deletion audit: obsolete backends/DynASM/emitters/disassemblers are gone.
+obsolete_files="src/vm_x86.dasc src/vm_arm.dasc src/vm_ppc.dasc src/vm_mips.dasc src/vm_mips64.dasc
+src/lj_target_arm.h src/lj_target_ppc.h src/lj_target_mips.h
+src/lj_emit_arm.h src/lj_emit_ppc.h src/lj_emit_mips.h
+src/lj_asm_arm.h src/lj_asm_ppc.h src/lj_asm_mips.h
+dynasm/dasm_arm.h dynasm/dasm_arm.lua dynasm/dasm_ppc.h dynasm/dasm_ppc.lua
+dynasm/dasm_mips.h dynasm/dasm_mips.lua dynasm/dasm_mips64.lua
+src/jit/dis_arm.lua src/jit/dis_ppc.lua src/jit/dis_mips.lua src/jit/dis_mipsel.lua
+src/jit/dis_mips64.lua src/jit/dis_mips64el.lua src/jit/dis_mips64r6.lua src/jit/dis_mips64r6el.lua
+src/xedkbuild.bat src/psvitabuild.bat"
+removed_missing=""
+for f in $obsolete_files; do
+  [ ! -e "$ROOT/$f" ] || removed_missing="$removed_missing $f"
+done
+if [ -z "$removed_missing" ]; then
+  pass "obsolete backend/DynASM/emitter/disassembler files removed"
+else
+  fail "obsolete files still present:$removed_missing"
+fi
+shared_missing=""
+for f in src/vm_x64.dasc src/vm_arm64.dasc src/lj_target_x86.h src/lj_emit_x86.h src/lj_asm_x86.h \
+  dynasm/dasm_x86.lua dynasm/dasm_x86.h dynasm/dasm_x64.lua src/jit/dis_x86.lua src/jit/dis_x64.lua \
+  dynasm/dasm_arm64.h dynasm/dasm_arm64.lua src/jit/dis_arm64.lua; do
+  [ -e "$ROOT/$f" ] || shared_missing="$shared_missing $f"
+done
+if [ -z "$shared_missing" ]; then
+  pass "shared x64/x86 and arm64 backend files retained"
+else
+  fail "required shared/arm64 files missing:$shared_missing"
+fi
 
 # x64 default remains accepted by the guard (make -n clean parses target block).
 if make -C "$COPY/src" -n "TARGET_CC=$TEST_CC" clean >"$TMP/x64.log" 2>&1; then
@@ -256,7 +288,7 @@ else
   tail -20 "$CBLOG" | sed 's/^/  /'
 fi
 
-# Default target list/help reflects the Stage A cutover.
+# Default target list/help reflects the Stage B baseline.
 if grep -q 'Default targets: V3_CROSS_TARGETS or "x64 arm64"' "$CROSSBUILD"; then
   pass "crossbuild default target list is x64 arm64"
 else

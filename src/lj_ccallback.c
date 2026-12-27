@@ -58,10 +58,6 @@ static MSize CALLBACK_OFS2SLOT(MSize ofs)
 #define CALLBACK_MAX_SLOT \
   (((CALLBACK_MCODE_SIZE-CALLBACK_MCODE_HEAD)/(CALLBACK_MCODE_GROUP+128))*CALLBACK_MCODE_NSLOT)
 
-#elif LJ_TARGET_ARM
-
-#define CALLBACK_MCODE_HEAD		32
-
 #elif LJ_TARGET_ARM64
 
 #if LJ_ABI_BRANCH_TRACK
@@ -70,21 +66,8 @@ static MSize CALLBACK_OFS2SLOT(MSize ofs)
 
 #define CALLBACK_MCODE_HEAD		32
 
-#elif LJ_TARGET_PPC
-
-#define CALLBACK_MCODE_HEAD		24
-
-#elif LJ_TARGET_MIPS32
-
-#define CALLBACK_MCODE_HEAD		20
-
-#elif LJ_TARGET_MIPS64
-
-#define CALLBACK_MCODE_HEAD		52
-
 #else
-
-/* Missing support for this architecture. */
+#error "Missing callback support for this architecture"
 #define CALLBACK_SLOT2OFS(slot)	(0*(slot))
 #define CALLBACK_OFS2SLOT(ofs)	(0*(ofs))
 #define CALLBACK_MAX_SLOT	0
@@ -164,28 +147,6 @@ static void *callback_mcode_init(global_State *g, uint8_t *page)
   }
   return p;
 }
-#elif LJ_TARGET_ARM
-static void *callback_mcode_init(global_State *g, uint32_t *page)
-{
-  uint32_t *p = page;
-  void *target = (void *)lj_vm_ffi_callback;
-  MSize slot;
-  /* This must match with the saveregs macro in buildvm_arm.dasc. */
-  *p++ = ARMI_SUB|ARMF_D(RID_R12)|ARMF_N(RID_R12)|ARMF_M(RID_PC);
-  *p++ = ARMI_PUSH|ARMF_N(RID_SP)|RSET_RANGE(RID_R4,RID_R11+1)|RID2RSET(RID_LR);
-  *p++ = ARMI_SUB|ARMI_K12|ARMF_D(RID_R12)|ARMF_N(RID_R12)|CALLBACK_MCODE_HEAD;
-  *p++ = ARMI_STR|ARMI_LS_P|ARMI_LS_W|ARMF_D(RID_R12)|ARMF_N(RID_SP)|(CFRAME_SIZE-4*9);
-  *p++ = ARMI_LDR|ARMI_LS_P|ARMI_LS_U|ARMF_D(RID_R12)|ARMF_N(RID_PC);
-  *p++ = ARMI_LDR|ARMI_LS_P|ARMI_LS_U|ARMF_D(RID_PC)|ARMF_N(RID_PC);
-  *p++ = u32ptr(g);
-  *p++ = u32ptr(target);
-  for (slot = 0; slot < CALLBACK_MAX_SLOT; slot++) {
-    *p++ = ARMI_MOV|ARMF_D(RID_R12)|ARMF_M(RID_PC);
-    *p = ARMI_B | ((page-p-2) & 0x00ffffffu);
-    p++;
-  }
-  return p;
-}
 #elif LJ_TARGET_ARM64
 static void *callback_mcode_init(global_State *g, uint32_t *page)
 {
@@ -209,59 +170,9 @@ static void *callback_mcode_init(global_State *g, uint32_t *page)
   }
   return p;
 }
-#elif LJ_TARGET_PPC
-static void *callback_mcode_init(global_State *g, uint32_t *page)
-{
-  uint32_t *p = page;
-  void *target = (void *)lj_vm_ffi_callback;
-  MSize slot;
-  *p++ = PPCI_LIS | PPCF_T(RID_TMP) | (u32ptr(target) >> 16);
-  *p++ = PPCI_LIS | PPCF_T(RID_R12) | (u32ptr(g) >> 16);
-  *p++ = PPCI_ORI | PPCF_A(RID_TMP)|PPCF_T(RID_TMP) | (u32ptr(target) & 0xffff);
-  *p++ = PPCI_ORI | PPCF_A(RID_R12)|PPCF_T(RID_R12) | (u32ptr(g) & 0xffff);
-  *p++ = PPCI_MTCTR | PPCF_T(RID_TMP);
-  *p++ = PPCI_BCTR;
-  for (slot = 0; slot < CALLBACK_MAX_SLOT; slot++) {
-    *p++ = PPCI_LI | PPCF_T(RID_R11) | slot;
-    *p = PPCI_B | (((page-p) & 0x00ffffffu) << 2);
-    p++;
-  }
-  return p;
-}
-#elif LJ_TARGET_MIPS
-static void *callback_mcode_init(global_State *g, uint32_t *page)
-{
-  uint32_t *p = page;
-  uintptr_t target = (uintptr_t)(void *)lj_vm_ffi_callback;
-  uintptr_t ug = (uintptr_t)(void *)g;
-  MSize slot;
-#if LJ_TARGET_MIPS32
-  *p++ = MIPSI_LUI | MIPSF_T(RID_R3) | (target >> 16);
-  *p++ = MIPSI_LUI | MIPSF_T(RID_R2) | (ug >> 16);
 #else
-  *p++ = MIPSI_LUI  | MIPSF_T(RID_R3) | (target >> 48);
-  *p++ = MIPSI_LUI  | MIPSF_T(RID_R2) | (ug >> 48);
-  *p++ = MIPSI_ORI  | MIPSF_T(RID_R3)|MIPSF_S(RID_R3) | ((target >> 32) & 0xffff);
-  *p++ = MIPSI_ORI  | MIPSF_T(RID_R2)|MIPSF_S(RID_R2) | ((ug >> 32) & 0xffff);
-  *p++ = MIPSI_DSLL | MIPSF_D(RID_R3)|MIPSF_T(RID_R3) | MIPSF_A(16);
-  *p++ = MIPSI_DSLL | MIPSF_D(RID_R2)|MIPSF_T(RID_R2) | MIPSF_A(16);
-  *p++ = MIPSI_ORI  | MIPSF_T(RID_R3)|MIPSF_S(RID_R3) | ((target >> 16) & 0xffff);
-  *p++ = MIPSI_ORI  | MIPSF_T(RID_R2)|MIPSF_S(RID_R2) | ((ug >> 16) & 0xffff);
-  *p++ = MIPSI_DSLL | MIPSF_D(RID_R3)|MIPSF_T(RID_R3) | MIPSF_A(16);
-  *p++ = MIPSI_DSLL | MIPSF_D(RID_R2)|MIPSF_T(RID_R2) | MIPSF_A(16);
-#endif
-  *p++ = MIPSI_ORI  | MIPSF_T(RID_R3)|MIPSF_S(RID_R3) | (target & 0xffff);
-  *p++ = MIPSI_JR | MIPSF_S(RID_R3);
-  *p++ = MIPSI_ORI | MIPSF_T(RID_R2)|MIPSF_S(RID_R2) | (ug & 0xffff);
-  for (slot = 0; slot < CALLBACK_MAX_SLOT; slot++) {
-    *p = MIPSI_B | ((page-p-1) & 0x0000ffffu);
-    p++;
-    *p++ = MIPSI_LI | MIPSF_T(RID_R1) | slot;
-  }
-  return p;
-}
-#else
-/* Missing support for this architecture. */
+#error "Missing callback machine code support for this architecture"
+
 #define callback_mcode_init(g, p)	(p)
 #endif
 
@@ -367,20 +278,7 @@ size_t lj_ccallback_mcode_size(void)
 /* -- C callback entry ---------------------------------------------------- */
 
 /* Target-specific handling of register arguments. Similar to lj_ccall.c. */
-#if LJ_TARGET_X86
-
-#define CALLBACK_HANDLE_REGARG \
-  if (!isfp) {  /* Only non-FP values may be passed in registers. */ \
-    if (n > 1) {  /* Anything > 32 bit is passed on the stack. */ \
-      if (!LJ_ABI_WIN) ngpr = maxgpr;  /* Prevent reordering. */ \
-    } else if (ngpr + 1 <= maxgpr) { \
-      sp = &cts->cb.gpr[ngpr]; \
-      ngpr += n; \
-      goto done; \
-    } \
-  }
-
-#elif LJ_TARGET_X64 && LJ_ABI_WIN
+#if LJ_TARGET_X64 && LJ_ABI_WIN
 
 /* Windows/x64 argument registers are strictly positional (use ngpr). */
 #define CALLBACK_HANDLE_REGARG \
@@ -407,49 +305,6 @@ size_t lj_ccallback_mcode_size(void)
     } \
   }
 
-#elif LJ_TARGET_ARM
-
-#if LJ_ABI_SOFTFP
-
-#define CALLBACK_HANDLE_REGARG_FP1	UNUSED(isfp);
-#define CALLBACK_HANDLE_REGARG_FP2
-
-#else
-
-#define CALLBACK_HANDLE_REGARG_FP1 \
-  if (isfp) { \
-    if (n == 1) { \
-      if (fprodd) { \
-	sp = &cts->cb.fpr[fprodd-1]; \
-	fprodd = 0; \
-	goto done; \
-      } else if (nfpr + 1 <= CCALL_NARG_FPR) { \
-	sp = &cts->cb.fpr[nfpr++]; \
-	fprodd = nfpr; \
-	goto done; \
-      } \
-    } else { \
-      if (nfpr + 1 <= CCALL_NARG_FPR) { \
-	sp = &cts->cb.fpr[nfpr++]; \
-	goto done; \
-      } \
-    } \
-    fprodd = 0;  /* No reordering after the first FP value is on stack. */ \
-  } else {
-
-#define CALLBACK_HANDLE_REGARG_FP2	}
-
-#endif
-
-#define CALLBACK_HANDLE_REGARG \
-  CALLBACK_HANDLE_REGARG_FP1 \
-  if (n > 1) ngpr = (ngpr + 1u) & ~1u;  /* Align to regpair. */ \
-  if (ngpr + n <= maxgpr) { \
-    sp = &cts->cb.gpr[ngpr]; \
-    ngpr += n; \
-    goto done; \
-  } CALLBACK_HANDLE_REGARG_FP2
-
 #elif LJ_TARGET_ARM64
 
 #define CALLBACK_HANDLE_REGARG \
@@ -473,97 +328,6 @@ size_t lj_ccallback_mcode_size(void)
     } \
   }
 
-#elif LJ_TARGET_PPC
-
-#define CALLBACK_HANDLE_GPR \
-  if (n > 1) { \
-    lj_assertCTS(((LJ_ABI_SOFTFP && ctype_isnum(cta->info)) ||  /* double. */ \
-		 ctype_isinteger(cta->info)) && n == 2,  /* int64_t. */ \
-		 "bad GPR type"); \
-    ngpr = (ngpr + 1u) & ~1u;  /* Align int64_t to regpair. */ \
-  } \
-  if (ngpr + n <= maxgpr) { \
-    sp = &cts->cb.gpr[ngpr]; \
-    ngpr += n; \
-    goto done; \
-  }
-
-#if LJ_ABI_SOFTFP
-#define CALLBACK_HANDLE_REGARG \
-  CALLBACK_HANDLE_GPR \
-  UNUSED(isfp);
-#else
-#define CALLBACK_HANDLE_REGARG \
-  if (isfp) { \
-    if (nfpr + 1 <= CCALL_NARG_FPR) { \
-      sp = &cts->cb.fpr[nfpr++]; \
-      cta = ctype_get(cts, CTID_DOUBLE);  /* FPRs always hold doubles. */ \
-      goto done; \
-    } \
-  } else {  /* Try to pass argument in GPRs. */ \
-    CALLBACK_HANDLE_GPR \
-  }
-#endif
-
-#if !LJ_ABI_SOFTFP
-#define CALLBACK_HANDLE_RET \
-  if (ctype_isfp(ctr->info) && ctr->size == sizeof(float)) \
-    *(double *)dp = *(float *)dp;  /* FPRs always hold doubles. */
-#endif
-
-#elif LJ_TARGET_MIPS32
-
-#define CALLBACK_HANDLE_GPR \
-  if (n > 1) ngpr = (ngpr + 1u) & ~1u;  /* Align to regpair. */ \
-  if (ngpr + n <= maxgpr) { \
-    sp = &cts->cb.gpr[ngpr]; \
-    ngpr += n; \
-    goto done; \
-  }
-
-#if !LJ_ABI_SOFTFP	/* MIPS32 hard-float */
-#define CALLBACK_HANDLE_REGARG \
-  if (isfp && nfpr < CCALL_NARG_FPR) {  /* Try to pass argument in FPRs. */ \
-    sp = (void *)((uint8_t *)&cts->cb.fpr[nfpr] + ((LJ_BE && n==1) ? 4 : 0)); \
-    nfpr++; ngpr += n; \
-    goto done; \
-  } else {  /* Try to pass argument in GPRs. */ \
-    nfpr = CCALL_NARG_FPR; \
-    CALLBACK_HANDLE_GPR \
-  }
-#else			/* MIPS32 soft-float */
-#define CALLBACK_HANDLE_REGARG \
-  CALLBACK_HANDLE_GPR \
-  UNUSED(isfp);
-#endif
-
-#define CALLBACK_HANDLE_RET \
-  if (ctype_isfp(ctr->info) && ctr->size == sizeof(float)) \
-    ((float *)dp)[1] = *(float *)dp;
-
-#elif LJ_TARGET_MIPS64
-
-#if !LJ_ABI_SOFTFP	/* MIPS64 hard-float */
-#define CALLBACK_HANDLE_REGARG \
-  if (ngpr + n <= maxgpr) { \
-    sp = isfp ? (void*) &cts->cb.fpr[ngpr] : (void*) &cts->cb.gpr[ngpr]; \
-    ngpr += n; \
-    goto done; \
-  }
-#else			/* MIPS64 soft-float */
-#define CALLBACK_HANDLE_REGARG \
-  if (ngpr + n <= maxgpr) { \
-    UNUSED(isfp); \
-    sp = (void*) &cts->cb.gpr[ngpr]; \
-    ngpr += n; \
-    goto done; \
-  }
-#endif
-
-#define CALLBACK_HANDLE_RET \
-  if (ctype_isfp(ctr->info) && ctr->size == sizeof(float)) \
-    ((float *)dp)[1] = *(float *)dp;
-
 #else
 #error "Missing calling convention definitions for this architecture"
 #endif
@@ -582,14 +346,11 @@ static void callback_conv_args(CTState *cts, lua_State *L)
   MSize ngpr = 0, nsp = 0, maxgpr = CCALL_NARG_GPR;
 #if CCALL_NARG_FPR
   MSize nfpr = 0;
-#if LJ_TARGET_ARM
-  MSize fprodd = 0;
-#endif
 #endif
 
   if (slot < cts->cb.sizeid && (id = cts->cb.cbid[slot]) != 0) {
     ct = ctype_get(cts, id);
-    rid = ctype_cid(ct->info);  /* Return type. x86: +(spadj<<16). */
+    rid = ctype_cid(ct->info);  /* Return type. */
     fn = funcV(lj_tab_getint(cts->miscmap, (int32_t)slot));
     fntp = LJ_TFUNC;
   } else {  /* Must set up frame first, before throwing the error. */
@@ -618,15 +379,6 @@ static void callback_conv_args(CTState *cts, lua_State *L)
   lj_state_checkstack(L, LUA_MINSTACK);  /* May throw. */
   o = L->base;  /* Might have been reallocated. */
 
-#if LJ_TARGET_X86
-  /* x86 has several different calling conventions. */
-  switch (ctype_cconv(ct->info)) {
-  case CTCC_FASTCALL: maxgpr = 2; break;
-  case CTCC_THISCALL: maxgpr = 1; break;
-  default: maxgpr = 0; break;
-  }
-#endif
-
   fid = ct->sib;
   while (fid) {
     CType *ctf = ctype_get(cts, fid);
@@ -651,27 +403,13 @@ static void callback_conv_args(CTState *cts, lua_State *L)
       nsp += n;
 
     done:
-      if (LJ_BE && cta->size < CTSIZE_PTR
-#if LJ_TARGET_MIPS64
-	  && !(isfp && nsp)
-#endif
-	 )
+      if (LJ_BE && cta->size < CTSIZE_PTR)
 	sp = (void *)((uint8_t *)sp + CTSIZE_PTR-cta->size);
       gcsteps += lj_cconv_tv_ct(cts, cta, 0, o++, sp);
     }
     fid = ctf->sib;
   }
   L->top = o;
-#if LJ_TARGET_X86
-  /* Store stack adjustment for returns from non-cdecl callbacks. */
-  if (ctype_cconv(ct->info) != CTCC_CDECL) {
-#if LJ_FR2
-    (L->base-3)->u64 |= (nsp << (16+2));
-#else
-    (L->base-2)->u32.hi |= (nsp << (16+2));
-#endif
-  }
-#endif
   while (gcsteps-- > 0)
     lj_gc_check(L);
 }
@@ -683,9 +421,6 @@ static void callback_conv_result(CTState *cts, lua_State *L, TValue *o)
   CType *ctr = ctype_raw(cts, (uint16_t)(L->base-3)->u64);
 #else
   CType *ctr = ctype_raw(cts, (uint16_t)(L->base-2)->u32.hi);
-#endif
-#if LJ_TARGET_X86
-  cts->cb.gpr[2] = 0;
 #endif
   if (!ctype_isvoid(ctr->info)) {
     uint8_t *dp = (uint8_t *)&cts->cb.gpr[0];
@@ -710,19 +445,14 @@ static void callback_conv_result(CTState *cts, lua_State *L, TValue *o)
 	*(int32_t *)dp = ctr->size == 1 ? (int32_t)*(int8_t *)dp :
 					  (int32_t)*(int16_t *)dp;
     }
-#if LJ_TARGET_MIPS64 || (LJ_TARGET_ARM64 && LJ_BE)
-    /* Always sign-extend results to 64 bits. Even a soft-fp 'float'. */
-    if (ctr->size <= 4 &&
-	(LJ_ABI_SOFTFP || ctype_isinteger_or_bool(ctr->info)))
+#if LJ_TARGET_ARM64 && LJ_BE
+    /* Always sign-extend results to 64 bits. */
+    if (ctr->size <= 4 && ctype_isinteger_or_bool(ctr->info))
       *(int64_t *)dp = (int64_t)*(int32_t *)dp;
 #elif LJ_TARGET_X64
     /* Always zero-extend results to 64 bits. */
     if (ctr->size <= 4 && ctype_isinteger_or_bool(ctr->info))
       *(uint64_t *)dp = (uint64_t)*(uint32_t *)dp;
-#endif
-#if LJ_TARGET_X86
-    if (ctype_isfp(ctr->info))
-      cts->cb.gpr[2] = ctr->size == sizeof(float) ? 1 : 2;
 #endif
   }
 }

@@ -282,30 +282,16 @@ enum {
 };
 
 enum {
-#if LJ_TARGET_X86
-  DW_REG_AX, DW_REG_CX, DW_REG_DX, DW_REG_BX,
-  DW_REG_SP, DW_REG_BP, DW_REG_SI, DW_REG_DI,
-  DW_REG_RA,
-#elif LJ_TARGET_X64
+#if LJ_TARGET_X64
   /* Yes, the order is strange, but correct. */
   DW_REG_AX, DW_REG_DX, DW_REG_CX, DW_REG_BX,
   DW_REG_SI, DW_REG_DI, DW_REG_BP, DW_REG_SP,
   DW_REG_8, DW_REG_9, DW_REG_10, DW_REG_11,
   DW_REG_12, DW_REG_13, DW_REG_14, DW_REG_15,
   DW_REG_RA,
-#elif LJ_TARGET_ARM
-  DW_REG_SP = 13,
-  DW_REG_RA = 14,
 #elif LJ_TARGET_ARM64
   DW_REG_SP = 31,
   DW_REG_RA = 30,
-#elif LJ_TARGET_PPC
-  DW_REG_SP = 1,
-  DW_REG_RA = 65,
-  DW_REG_CR = 70,
-#elif LJ_TARGET_MIPS
-  DW_REG_SP = 29,
-  DW_REG_RA = 31,
 #else
 #error "Unsupported target architecture"
 #endif
@@ -371,18 +357,10 @@ static const ELFheader elfhdr_template = {
   .eabiversion = 0,
   .epad = { 0, 0, 0, 0, 0, 0, 0 },
   .type = 1,
-#if LJ_TARGET_X86
-  .machine = 3,
-#elif LJ_TARGET_X64
+#if LJ_TARGET_X64
   .machine = 62,
-#elif LJ_TARGET_ARM
-  .machine = 40,
 #elif LJ_TARGET_ARM64
   .machine = 183,
-#elif LJ_TARGET_PPC
-  .machine = 20,
-#elif LJ_TARGET_MIPS
-  .machine = 8,
 #else
 #error "Unsupported target architecture"
 #endif
@@ -535,11 +513,7 @@ static void LJ_FASTCALL gdbjit_ehframe(GDBJITctx *ctx)
     DB(DW_REG_RA);		/* Return address register. */
     DB(1); DB(DW_EH_PE_textrel|DW_EH_PE_udata4);  /* Augmentation data. */
     DB(DW_CFA_def_cfa); DUV(DW_REG_SP); DUV(sizeof(uintptr_t));
-#if LJ_TARGET_PPC
-    DB(DW_CFA_offset_extended_sf); DB(DW_REG_RA); DSV(-1);
-#else
     DB(DW_CFA_offset|DW_REG_RA); DUV(1);
-#endif
     DALIGNNOP(sizeof(uintptr_t));
   )
 
@@ -550,12 +524,7 @@ static void LJ_FASTCALL gdbjit_ehframe(GDBJITctx *ctx)
     DU32(ctx->szmcode);		/* Machine code length. */
     DB(0);			/* Augmentation data. */
     /* Registers saved in CFRAME. */
-#if LJ_TARGET_X86
-    DB(DW_CFA_offset|DW_REG_BP); DUV(2);
-    DB(DW_CFA_offset|DW_REG_DI); DUV(3);
-    DB(DW_CFA_offset|DW_REG_SI); DUV(4);
-    DB(DW_CFA_offset|DW_REG_BX); DUV(5);
-#elif LJ_TARGET_X64
+#if LJ_TARGET_X64
     DB(DW_CFA_offset|DW_REG_BP); DUV(2);
     DB(DW_CFA_offset|DW_REG_BX); DUV(3);
     DB(DW_CFA_offset|DW_REG_15); DUV(4);
@@ -563,33 +532,12 @@ static void LJ_FASTCALL gdbjit_ehframe(GDBJITctx *ctx)
     /* Extra registers saved for JIT-compiled code. */
     DB(DW_CFA_offset|DW_REG_13); DUV(LJ_GC64 ? 10 : 9);
     DB(DW_CFA_offset|DW_REG_12); DUV(LJ_GC64 ? 11 : 10);
-#elif LJ_TARGET_ARM
-    {
-      int i;
-      for (i = 11; i >= 4; i--) { DB(DW_CFA_offset|i); DUV(2+(11-i)); }
-    }
 #elif LJ_TARGET_ARM64
     {
       int i;
       DB(DW_CFA_offset|31); DUV(2);
       for (i = 28; i >= 19; i--) { DB(DW_CFA_offset|i); DUV(3+(28-i)); }
       for (i = 15; i >= 8; i--) { DB(DW_CFA_offset|32|i); DUV(28-i); }
-    }
-#elif LJ_TARGET_PPC
-    {
-      int i;
-      DB(DW_CFA_offset_extended); DB(DW_REG_CR); DUV(55);
-      for (i = 14; i <= 31; i++) {
-	DB(DW_CFA_offset|i); DUV(37+(31-i));
-	DB(DW_CFA_offset|32|i); DUV(2+2*(31-i));
-      }
-    }
-#elif LJ_TARGET_MIPS
-    {
-      int i;
-      DB(DW_CFA_offset|30); DUV(2);
-      for (i = 23; i >= 16; i--) { DB(DW_CFA_offset|i); DUV(26-i); }
-      for (i = 30; i >= 20; i -= 2) { DB(DW_CFA_offset|32|i); DUV(42-i); }
     }
 #else
 #error "Unsupported target architecture"
