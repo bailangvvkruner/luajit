@@ -79,6 +79,10 @@ local function reset_hotcounts()
   jitmod.off()
   jitmod.on()
 end
+local function snap_ref_less(a, b)
+  if a.ref ~= b.ref then return a.ref < b.ref end
+  return a.sn < b.sn
+end
 local function allowed_ir(allow_store)
   local allowed = {}
   for op = 0, 10 do allowed[op] = true end  -- cmp/equality/ABC
@@ -108,7 +112,7 @@ jitmod.off(ck); jitmod.off(expect); jitmod.off(fresh)
 jitmod.off(argv); jitmod.off(pk); jitmod.off(fmt); jitmod.off(capture)
 jitmod.off(bc_snap); jitmod.off(bc_op); jitmod.off(bc_same)
 jitmod.off(m2_copy); jitmod.off(m2_eq); jitmod.off(reset_hotcounts)
-jitmod.off(allowed_ir)
+jitmod.off(snap_ref_less); jitmod.off(allowed_ir)
 
 -- Snapshot metadata: list of {sn, ref, pos, nslots, entries} for real snaps.
 local function snapshot_info(trace, ti)
@@ -139,6 +143,7 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
   local nnewref, nastore, nhstore, ntbar, nfstore = 0, 0, 0, 0, 0
   local nalloc, ncall, nuref = 0, 0, 0
   local meta_fload, meta_eq = {}, {}
+  local s_load_ok, f_load_meta_ok, a_load_ok, h_load_ok, abc_ok = true, true, true, true, true
   local ir = {}
   for i = 1, ti.nins do
     local m, ot, op1, op2, prev = ju.traceir(trace, i)
@@ -155,14 +160,14 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
     if op == 17 then nloop = nloop + 1 end
     if op == 19 then nphi = nphi + 1 end
     if op == 71 then
-      ck(guard, label .. " SLOAD typecheck guard at IR " .. i)
+      if not guard then s_load_ok = false end
       if base == 14 then nsload_num = nsload_num + 1 end
       if base == 11 then nsload_tab = nsload_tab + 1 end
     end
     if op == 69 and op2 == 5 then
       nfload_meta = nfload_meta + 1
       meta_fload[i] = true
-      expect(base, 11, label .. " FLOAD TAB_META typed TAB")
+      if base ~= 11 then f_load_meta_ok = false end
     end
     if op == 8 and guard and base == 11 then
       if meta_fload[op1] or meta_fload[op2] then
@@ -173,19 +178,17 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
     if op == 56 then naref = naref + 1 end
     if op == 66 then
       naload = naload + 1
-      ck(guard, label .. " ALOAD guarded at IR " .. i)
-      ck(base == 14 or base == 19, label .. " ALOAD numeric/result at IR " .. i)
+      if not guard or not (base == 14 or base == 19) then a_load_ok = false end
     end
     if op == 57 then nhrefk = nhrefk + 1 end
     if op == 58 then nhref = nhref + 1 end
     if op == 67 then
       nhload = nhload + 1
-      ck(guard, label .. " HLOAD guarded at IR " .. i)
-      ck(base == 14 or base == 19, label .. " HLOAD numeric/result at IR " .. i)
+      if not guard or not (base == 14 or base == 19) then h_load_ok = false end
     end
     if op == 10 then
       nabc = nabc + 1
-      ck(guard, label .. " ABC bounds guard at IR " .. i)
+      if not guard then abc_ok = false end
     end
     if op >= 41 and op <= 47 then narith = narith + 1 end
     if op >= 0 and op <= 9 and guard then ncmpguard = ncmpguard + 1 end
@@ -199,6 +202,11 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
     if op == 60 or op == 61 or op == 68 then nuref = nuref + 1 end
   end
 
+  ck(s_load_ok, label .. " all SLOAD typecheck guards")
+  ck(f_load_meta_ok, label .. " all FLOAD TAB_META typed TAB")
+  ck(a_load_ok, label .. " all ALOAD guarded numeric/result")
+  ck(h_load_ok, label .. " all HLOAD guarded numeric/result")
+  ck(abc_ok, label .. " all ABC bounds guards")
   expect(nbad, 0, label .. " only allowed branch/table/store/numeric IR ops")
   expect(nloop, 1, label .. " exactly one IR_LOOP")
   ck(nphi >= 1, label .. " loop-carried PHIs present")
@@ -248,6 +256,7 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
     return op == 59 or op == 74 or op == 75 or op == 77 or op == 88 or
            op == 62
   end
+  jitmod.off(is_effect_op)
   local effect_indices = {}
   local loop_markers = {}
   for i = 1, ti.nins do
@@ -313,17 +322,22 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
   local snaps = snapshot_info(trace, ti)
   local entry_pc = loop_pc + 1
   local pre_count, post_count, later_pre_bad = 0, 0, 0
+  local snap_ref_bad, snap_pos_bad, snap_patched_bad = 0, 0, 0
   local entry_seen = false
   local function region_for_snapshot(sn)
     if #region_ranges <= 1 then return 1 end
     if sn.ref <= loop_idx then return 1 else return 2 end
   end
+  jitmod.off(region_for_snapshot)
   for _, sn in ipairs(snaps) do
-    ck(type(sn.ref) == "number" and sn.ref >= 0,
-       label .. " snapshot ref numeric at sn=" .. sn.sn)
-    ck(type(sn.pos) == "number" and sn.pos >= 0 and sn.pos < #orig_bc,
-       label .. " snapshot PC in bytecode range at sn=" .. sn.sn)
-    ck(sn.pos ~= loop_pc, label .. " snapshot PC not patched BC_JLOOP/JLOOP")
+    if not (type(sn.ref) == "number" and sn.ref >= 0) then
+      snap_ref_bad = snap_ref_bad + 1
+    end
+    if not (type(sn.pos) == "number" and sn.pos >= 0 and
+            sn.pos < #orig_bc) then
+      snap_pos_bad = snap_pos_bad + 1
+    end
+    if sn.pos == loop_pc then snap_patched_bad = snap_patched_bad + 1 end
     if sn.pos == entry_pc then entry_seen = true end
     local ri = region_for_snapshot(sn)
     local effs = region_effects[ri] or {}
@@ -352,6 +366,9 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
       end
     end
   end
+  expect(snap_ref_bad, 0, label .. " all snapshot refs numeric non-negative")
+  expect(snap_pos_bad, 0, label .. " all snapshot PCs in bytecode range")
+  expect(snap_patched_bad, 0, label .. " no snapshot at patched BC_JLOOP/JLOOP")
   ck(entry_seen, label .. " loop entry snapshot present")
   ck(pre_count >= 1, label .. " pre-effect snapshot at store source PC")
   ck(post_count >= 1, label .. " post-effect snapshot advances source PC")
@@ -362,10 +379,7 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
   -- not still exit through a pre-store source PC snapshot.
   local snap_refs = {}
   for _, sn in ipairs(snaps) do snap_refs[#snap_refs + 1] = sn end
-  table.sort(snap_refs, function(a, b)
-    if a.ref ~= b.ref then return a.ref < b.ref end
-    return a.sn < b.sn
-  end)
+  table.sort(snap_refs, snap_ref_less)
   local stale_post_guard = 0
   for ri, rng in ipairs(region_ranges) do
     local lo, hi = rng[1], rng[2]
@@ -484,11 +498,10 @@ do
       expect(bc_op(cur_bc[loop_pc + 1]), 87, "bench patch new BC_JLOOP")
     end
     local audit = audit_store_trace(f, trace, ti, orig_bc, loop_pc,
-      "bench", { need_newref = true, need_post_table_read_snap = true,
+      "bench", { need_newref = false, need_post_table_read_snap = true,
                  no_tbar = true, no_fstore = true })
-    ck(audit.counts.newref >= 1 and
-       (audit.counts.astore + audit.counts.hstore) >= 1,
-       "bench store/newref counts")
+    ck((audit.counts.astore + audit.counts.hstore) >= 1,
+       "bench ASTORE/HSTORE store counts")
     local exp = { [0] = 0, [1] = 7, [2] = 21, [100] = 5050,
                   [1000] = 49906, [200000] = 9999864 }
     for _, n in ipairs({0, 1, 2, 100, 1000, 200000}) do

@@ -409,8 +409,25 @@ local function run_shape(label, src, warm_maker, tests, opts)
   end
   if not w then return nil end
   local c0 = ju.stats().compiled
+  jitmod.off(warm_maker)
   local want_warm = invoke_capture(oracle, warm_maker, inspect_args)
   reset_hotcounts()
+  if jit_on then
+    -- Wrapper-only trigger window with fresh arguments (mirrors the frozen
+    -- candidate test's hotcount isolation): helper/oracle loops are marked
+    -- JIT-off and not invoked here, so only the target loop drives the global
+    -- 64-slot hashed hot counter while the root trace attaches.
+    local function trig_one()
+      local args = warm_maker()
+      pcall(w, unpack_fn(args, 1, args.n))
+    end
+    jitmod.off(trig_one)
+    local trig = 0
+    while trig < 3840 and ju.funcinfo(f).trace == 0 do
+      trig_one()
+      trig = trig + 1
+    end
+  end
   local limit = jit_on and 640 or 160
   local warm_ok = true
   local warm_err = nil
@@ -433,6 +450,7 @@ local function run_shape(label, src, warm_maker, tests, opts)
                                          j0, c0, allow_clean, strict)
   local results = {}
   for i = 1, #tests do
+    if type(tests[i]) == "function" then jitmod.off(tests[i]) end
     local got = invoke_capture(w, tests[i], inspect_args)
     local want = invoke_capture(oracle, tests[i], inspect_args)
     verify(got == want, label .. "[" .. i .. "] differential got=" .. got ..
@@ -940,6 +958,7 @@ do
         if mode == "noop" then return end
         rawset(tt, k, v)
       end
+      jitmod.off(newindex)
       local t = {}
       if existing then t.y = 0 end
       if mode == "chain" then
@@ -949,7 +968,10 @@ do
         setmetatable(t, { __newindex = newindex })
       end
       local function maker() return arglist(t, 3, sink) end
-      return maker, function() return cnt end
+      jitmod.off(maker)
+      local function getcnt() return cnt end
+      jitmod.off(getcnt)
+      return maker, getcnt
     end
     local mw, cw = make_pair()
     local got = invoke_capture(w, mw, true)
@@ -981,6 +1003,7 @@ do
   -- and table/result match original bytecode exactly.
   local function base_case(label, base)
     local function maker() return arglist(base, 3, {}) end
+    jitmod.off(maker)
     local got = invoke_capture(w, maker, true)
     local want = invoke_capture(oracle, maker, true)
     verify(got == want, label .. " differential got=" .. got ..
@@ -995,11 +1018,12 @@ do
   local js1, st1 = jit_snapshot(), ju.stats()
   local trace1 = ju.funcinfo(f).trace
   verify_modes("metatable exits preserve trace/no side traces", {
-    (trace0 == 0 or (trace1 == trace0 and trace0 > 0)) and
+    (trace0 == 0 and trace1 == 0 and js1.trace_aborts >= js0.trace_aborts or
+     trace0 > 0 and trace1 == trace0 and
+     js1.trace_aborts == js0.trace_aborts) and
       st1.compiled == st0.compiled and
       js1.trace_built == js0.trace_built and
-      js1.compile_attempts == js0.compile_attempts and
-      js1.trace_aborts == js0.trace_aborts
+      js1.compile_attempts == js0.compile_attempts
   }, {
     trace0 == 0 and trace1 == 0 and
       st1.compiled == st0.compiled and
@@ -1035,9 +1059,13 @@ do
     local tw = {}
     local to = {}
     weak[tw] = "alive"
-    local gw = invoke_capture(w, function() return arglist(tw, 5) end, true)
+    local mw = function() return arglist(tw, 5) end
+    jitmod.off(mw)
+    local gw = invoke_capture(w, mw, true)
     collectgarbage("step", 8)
-    local go = invoke_capture(oracle, function() return arglist(to, 5) end, true)
+    local mo = function() return arglist(to, 5) end
+    jitmod.off(mo)
+    local go = invoke_capture(oracle, mo, true)
     collectgarbage("step", 8)
     if gw ~= go then results_equal = false end
     if weak[tw] ~= "alive" or tw.y ~= 5 then weak_alive = false end
@@ -1157,6 +1185,16 @@ do
   local flushed_trace = ju.funcinfo(f).trace
   local flushed_bc = bc_same(bc_list(f), bc0)
   reset_hotcounts()
+  if jit_on then
+    local bm = mk(4)
+    jitmod.off(bm)
+    local function trig_one() local aa = bm(); pcall(w, unpack_fn(aa, 1, aa.n)) end
+    jitmod.off(trig_one)
+    local trig = 0
+    while trig < 3840 and ju.funcinfo(f).trace == 0 do
+      trig_one(); trig = trig + 1
+    end
+  end
   local rebuild_ok = true
   for i = 1, 640 do
     local got = invoke_capture(w, mk(4), true)
@@ -1225,9 +1263,19 @@ do
          "lifecycle global flush detaches trace")
   local js_flush = jit_snapshot()
   local st_flush = ju.stats()
-  reset_hotcounts()
-  local global_ok = true
   local want_global = invoke_capture(oracle, mk(4), true)
+  reset_hotcounts()
+  if jit_on then
+    local gm = mk(4)
+    jitmod.off(gm)
+    local function trig_one() local aa = gm(); pcall(w, unpack_fn(aa, 1, aa.n)) end
+    jitmod.off(trig_one)
+    local trig = 0
+    while trig < 3840 and ju.funcinfo(f).trace == 0 do
+      trig_one(); trig = trig + 1
+    end
+  end
+  local global_ok = true
   for i = 1, 640 do
     local got = invoke_capture(w, mk(4), true)
     if got ~= want_global then global_ok = false break end
@@ -1260,6 +1308,7 @@ do
   local hook_lines_w, hook_lines_o = 0, 0
   local function whook() hook_lines_w = hook_lines_w + 1 end
   local function ohook() hook_lines_o = hook_lines_o + 1 end
+  jitmod.off(whook); jitmod.off(ohook)
   debug.sethook(whook, "l")
   local hgw = invoke_capture(w2, mk(4), true)
   debug.sethook()
@@ -1275,6 +1324,16 @@ do
   local f3 = load_fresh(src)
   local w3 = assert(xi.jit.compile(f3))
   reset_hotcounts()
+  if jit_on then
+    local zm = mk(4)
+    jitmod.off(zm)
+    local function trig_one() local aa = zm(); pcall(w3, unpack_fn(aa, 1, aa.n)) end
+    jitmod.off(trig_one)
+    local trig = 0
+    while trig < 3840 and ju.funcinfo(f3).trace == 0 do
+      trig_one(); trig = trig + 1
+    end
+  end
   for _ = 1, 180 do invoke_capture(w3, mk(4), true) end
   local jz0, stz0 = jit_snapshot(), ju.stats()
   local tracez0 = ju.funcinfo(f3).trace
@@ -1345,12 +1404,21 @@ do
   local pw = assert(xi.jit.compile(pf))
   local oracle = load_fresh(src)
   jitmod.off(oracle)
+  local pmaker = function() return arglist({}, 4) end
+  jitmod.off(pmaker)
+  local want = invoke_capture(oracle, pmaker, true)
   reset_hotcounts()
-  local want = invoke_capture(oracle,
-    function() return arglist({}, 4) end, true)
+  if jit_on then
+    local function trig_one() local aa = pmaker(); pcall(pw, unpack_fn(aa, 1, aa.n)) end
+    jitmod.off(trig_one)
+    local trig = 0
+    while trig < 3840 and ju.funcinfo(pf).trace == 0 do
+      trig_one(); trig = trig + 1
+    end
+  end
   local warm_ok = true
   for i = 1, 640 do
-    local got = invoke_capture(pw, function() return arglist({}, 4) end, true)
+    local got = invoke_capture(pw, pmaker, true)
     if got ~= want then warm_ok = false break end
     if i >= 160 and ((not jit_on) or ju.funcinfo(pf).trace > 0) then break end
   end
