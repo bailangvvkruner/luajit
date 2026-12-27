@@ -204,6 +204,12 @@ LJ_FUNC int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 LJ_FUNC int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			 char *err, size_t errsz);
 LJ_FUNC int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz);
+LJ_FUNC int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
+			    char **out, size_t *outsz,
+			    char *err, size_t errsz);
+LJ_FUNC int lj_xi_deserialize(lua_State *L, GCproto *pt,
+			      const char *data, size_t size,
+			      LXIR **out, char *err, size_t errsz);
 LJ_FUNC void lj_xi_reg(lua_State *L);
 LUALIB_API int luaopen_jit_xi(lua_State *L);
 

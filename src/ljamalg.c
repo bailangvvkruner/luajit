@@ -45,6 +45,7 @@
 #include "lj_lex.c"
 #include "lj_parse.c"
 #include "lj_xi_lower.c"
+#include "lj_xi_ser.c"
 #include "lj_bcread.c"
 #include "lj_bcwrite.c"
 #include "lj_load.c"
