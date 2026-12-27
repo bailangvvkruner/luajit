@@ -1,10 +1,13 @@
 # XI-SSA M4: read-only table loads in XI-built loop traces
 
-> M5 candidate note: on the `v3/x64-m5` branch the active rejection
-> strings are lifted to M5 (`XI IR is not eligible for M5 branch/PHI loop JIT`
-> / `prototype has unsupported flags for M5 JIT`) and M5 accepts closed
-> branch/PHI scalar loop shapes; this document records the historical M3/M4
-> slice and its verifier artifacts.
+> M6 implementation candidate note: on the `v3/x64-m6` W2 branch the active
+> rejection strings are lifted to M6 (`XI IR is not eligible for M6
+> table-store loop JIT` / `prototype has unsupported flags for M6 JIT`) and
+> M6 extends the M4 read-only loads plus M5 branch/PHI loop surface with
+> body-only raw table stores to outside-loop bases; see
+> [`XI_SSA_M6.md`](XI_SSA_M6.md). This document records the historical M3/M4
+> slice and its verifier artifacts (M5 history in
+> [`XI_SSA_M5.md`](XI_SSA_M5.md)).
 
 ## Scope and non-claims
 

@@ -188,7 +188,12 @@ typedef struct LXIR {
 #define XI_PREQ_TAB	2u	/* parameter must be table with no metatable */
 
 /* LXIR flags (transient, recomputed on verify/deserialize; not serialized). */
-#define XI_F_JIT_ELIGIBLE	1u	/* closed M5 branch/PHI scalar loop JIT shape */
+#define XI_F_JIT_ELIGIBLE	1u	/* closed M6 table-store scalar loop JIT shape */
+/* M6 parameter-table store shape: JIT-eligible and accepted only by the M6
+** JIT verifier/lowering mode; the M2 runtime rejects this transient bit before
+** any effect (safe original-bytecode fallback), and it is never serialized.
+*/
+#define XI_F_M6_PARAM_STORE	2u
 
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
 {

@@ -9,17 +9,16 @@ local jitmod = require("jit")
 local ju = require("jit.util")
 local bit = require("bit")
 local unpack_fn = unpack or table.unpack
+local jit_on = jitmod.status()
 
 local maininfo = debug.getinfo(1, "f")
 if maininfo and maininfo.func then jitmod.off(maininfo.func) end
 
--- M5 lift: exact M5 diagnostics; M5 widens the closed loop slice to branch/
--- PHI/short-circuit shapes. The M4 rejection message expectations below are
--- historically updated to M5 (all other M3/M4 rejection coverage is kept),
--- and shapes newly accepted by M5 are exercised positively in the M5-lift
--- accepted-shape block.
-local M5_ERR = "XI IR is not eligible for M5 branch/PHI loop JIT"
-local M5_PROTO_ERR = "prototype has unsupported flags for M5 JIT"
+-- M6 lift: active diagnostics are the M6 table-store loop messages. Earlier
+-- M3/M4/M5 acceptance histories remain covered by positive blocks; all
+-- non-widened rejection coverage below is preserved.
+local M5_ERR = "XI IR is not eligible for M6 table-store loop JIT"
+local M5_PROTO_ERR = "prototype has unsupported flags for M6 JIT"
 
 local checks, failures = 0, 0
 local function check(cond, label)
@@ -515,10 +514,6 @@ end
 -- Rejection shapes and side-effect preservation
 -- ---------------------------------------------------------------------------
 local rejects = {
-  { "table", [[return function(n)
-      local t={} local i=0 local s=0
-      while i<n do s=s+t[i] i=i+1 end return s
-    end]], nil },
   { "string_concat", [[return function(n)
       local i=0 local s=""
       while i<n do s=s.."x" i=i+1 end return s
@@ -608,6 +603,95 @@ do
   check(bc_equal(bc_snapshot(f), bc0), "M2-attached rejection bytecode stable")
   eq(string.dump(f), dump0, "M2-attached rejection dump stable")
   eq(mw(2, 3), 5, "M2 wrapper survives M3 rejection")
+end
+
+-- ---------------------------------------------------------------------------
+-- M6-lift positive coverage: local TNEW outside-loop table read shape was an
+-- M3 rejection and is accepted under M6's outside-table extension. Keep exact
+-- differential/error and trace-or-clean coverage; -joff has zero trace.
+-- ---------------------------------------------------------------------------
+do
+  local src = [[return function(n)
+    local t={} local i=0 local s=0
+    while i<n do s=s+t[i] i=i+1 end return s
+  end]]
+  local f = fresh(src)
+  local bc0 = bc_snapshot(f)
+  local dump0 = string.dump(f)
+  local m2_0 = m2_copy()
+  local j0 = jit_stats()
+  local w, err = xi.jit.compile(f)
+  check(w ~= nil and err == nil, "M6 lift table compile accepted: " ..
+                                  tostring(err))
+  local j1 = jit_stats()
+  eq(j1.compile_attempts, j0.compile_attempts + 1,
+     "M6 lift table attempts")
+  eq(j1.compile_rejections, j0.compile_rejections,
+     "M6 lift table not rejected")
+  check(j1.trace_built == j0.trace_built and
+        j1.trace_aborts == j0.trace_aborts,
+        "M6 lift table compile builds no trace/abort")
+  local m2ok, m2why = m2_equal(m2_copy(), m2_0)
+  check(m2ok, "M6 lift table M2 stats untouched" ..
+               (m2why and (" (" .. m2why .. ")") or ""))
+  check(bc_equal(bc_snapshot(f), bc0), "M6 lift table compile bc stable")
+  eq(string.dump(f), dump0, "M6 lift table compile dump stable")
+  local oracle = fresh(src)
+  jitmod.off(oracle)
+  local was = jitmod.status()
+  if was then jitmod.off(); jitmod.on() end
+  for i = 1, 160 do
+    if w then pcall(w, i == 1 and 0 or 1) end
+    if i >= 120 and ((not jit_on) or ju.funcinfo(f).trace > 0) then break end
+  end
+  local trace = ju.funcinfo(f).trace
+  local link_ok = trace == 0 or
+    (type(ju.traceinfo(trace)) == "table" and
+     ju.traceinfo(trace).linktype == "loop" and
+     ju.traceinfo(trace).link == trace)
+  local js = jit_stats()
+  local bc_now = bc_snapshot(f)
+  local clean_bc = true
+  local changed = 0
+  if #bc_now ~= #bc0 then clean_bc = false end
+  if clean_bc then
+    for i = 1, #bc0 do
+      if bc_now[i] ~= bc0[i] then
+        changed = changed + 1
+        local oldop = bit.band(bc0[i], 0xff)
+        local newop = bit.band(bc_now[i], 0xff)
+        if not ((oldop == 85 and (newop == 86 or newop == 87))) then
+          clean_bc = false
+        end
+      end
+    end
+  end
+  local outer_ok
+  if jit_on then
+    if trace > 0 then
+      outer_ok = link_ok and changed == 1 and
+        bit.band(bc_now[#bc_now], 0xff) == bit.band(bc0[#bc0], 0xff) and
+        js.trace_built > j0.trace_built and
+        js.trace_aborts >= j0.trace_aborts
+    else
+      outer_ok = clean_bc and changed <= 1 and
+        js.trace_built == j0.trace_built and
+        js.trace_aborts >= j0.trace_aborts
+    end
+  else
+    outer_ok = trace == 0 and bc_equal(bc_now, bc0) and
+      js.trace_built == j0.trace_built and
+      js.trace_aborts == j0.trace_aborts
+  end
+  check(outer_ok, "M6 lift table trace-or-clean contract")
+  eq(string.dump(f), dump0, "M6 lift table string.dump stable")
+  for ti, args in ipairs({ A(0), A(1), A(5) }) do
+    local got = w and capture(w, args) or "<no wrapper>"
+    local want = capture(oracle, args)
+    check(got == want, "M6 lift table differential[" .. ti .. "]: " ..
+                       got .. " want " .. want)
+  end
+  print("M6_LIFT\ttable\tok=" .. tostring(w ~= nil))
 end
 
 -- ---------------------------------------------------------------------------

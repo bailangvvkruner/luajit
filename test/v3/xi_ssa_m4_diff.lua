@@ -14,13 +14,11 @@ local unpack_fn = unpack or table.unpack
 if debug.getinfo(1, "f").func then jitmod.off(debug.getinfo(1, "f").func) end
 local jit_on = jitmod.status()
 
--- M5 lift: historical M4 exact expectations were
--- "XI IR is not eligible for M4 numeric/table loop JIT" and
--- "prototype has unsupported flags for M4 JIT"; M5 intentionally updates
--- diagnostics and widens the closed loop slice. All non-widened assertions
--- keep their substantive coverage below.
-local M5_ERR = "XI IR is not eligible for M5 branch/PHI loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M5 JIT"
+-- M6 lift: active M6 diagnostics replace historical M4/M5 strings. M6 widens
+-- eligible outside-table reads/stores; all non-widened assertions below keep
+-- their substantive coverage and the M5-lift positive block remains intact.
+local M5_ERR = "XI IR is not eligible for M6 table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M6 JIT"
 
 local checks, failures = 0, 0
 local printed_fail = 0
@@ -1041,10 +1039,8 @@ do
       local i=0 local s=0 while i<n do s=s+id(i) i=i+1 end return s end]], M5_ERR },
     { "alloc_tnew", [[return function(n) local i=0
       while i<n do local t={} i=i+1 end return i end]], M5_ERR },
-    { "table_store_local", [[return function(t,n) local u={} local i=0 local s=0
-      while i<n do u[1]=i s=s+u[1] i=i+1 end return s end]], M5_ERR },
-    { "table_store_param", [[return function(t,n) local i=0 local r=0
-      while i<n do t[1]=i r=r+t[1] i=i+1 end return r end]], nil },
+    -- M6 lift: `table_store_local` and `table_store_param` are accepted and
+    -- exercised positively in the M6-lift block below.
     -- M5 lift: `not`, `boolean_phi`, `branch_body`, and
     -- `short_circuit_header` are accepted under M5 and covered positively in
     -- the M5 accepted-shape block below.
@@ -1130,12 +1126,111 @@ do
   local j0 = jit_snapshot()
   local w, err = xi.jit.compile(f)
   verify(w == nil, "M2 nonloop JIT reject nil")
-  same(err, M5_ERR, "M2 nonloop JIT reject exact M5 message")
+  same(err, M5_ERR, "M2 nonloop JIT reject exact M6 message")
   verify(bc_same(bc_list(f), bc0), "M2 nonloop reject bytecode stable")
   same(dump_bytes(f), dump0, "M2 nonloop reject dump stable")
   same(mw(2, 3), 5, "M2 wrapper survives JIT rejection")
   same(jit_snapshot().compile_attempts, j0.compile_attempts + 1,
        "M2 nonloop reject attempts")
+end
+
+-- ---------------------------------------------------------------------------
+-- M6-lift accepted shapes: table_store_local and table_store_param were M4
+-- rejections and are accepted under M6 raw-store loop slicing. Keep exact
+-- differential, returned/effect semantics, and trace-or-clean/-joff checks.
+-- ---------------------------------------------------------------------------
+do
+  local function m6_reset()
+    if jitmod.status() then jitmod.off(); jitmod.on() end
+  end
+  jitmod.off(m6_reset)
+  local function m6_lift(label, src, warm_n, test_ns)
+    local f = load_fresh(src)
+    local bc0, dump0 = bc_list(f), dump_bytes(f)
+    local m2_0, j0 = m2_snapshot(), jit_snapshot()
+    local w, err = xi.jit.compile(f)
+    verify(w ~= nil and err == nil, "M6 lift " .. label ..
+                                    " compile accepted: " .. tostring(err))
+    local j1 = jit_snapshot()
+    same(j1.compile_attempts, j0.compile_attempts + 1,
+         "M6 lift " .. label .. " attempts")
+    same(j1.compile_rejections, j0.compile_rejections,
+         "M6 lift " .. label .. " rejections")
+    verify(j1.trace_built == j0.trace_built and
+           j1.trace_aborts == j0.trace_aborts,
+           "M6 lift " .. label .. " compile trace/abort stable")
+    local m2ok, m2why = m2_same(m2_snapshot(), m2_0)
+    verify(m2ok, "M6 lift " .. label .. " M2 unchanged" ..
+                  (m2why and (" (" .. m2why .. ")") or ""))
+    verify(bc_same(bc_list(f), bc0), "M6 lift " .. label .. " compile bc stable")
+    same(dump_bytes(f), dump0, "M6 lift " .. label .. " compile dump stable")
+    local oracle = load_fresh(src)
+    jitmod.off(oracle)
+    m6_reset()
+    local warm_ok = true
+    local want_warm = invoke_capture(oracle, arglist({}, warm_n))
+    for i = 1, 320 do
+      if w then
+        local got = invoke_capture(w, arglist({}, warm_n))
+        if got ~= want_warm then warm_ok = false break end
+      end
+      if i >= 160 and ((not jit_on) or ju.funcinfo(f).trace > 0) then break end
+    end
+    verify(w ~= nil and warm_ok, "M6 lift " .. label .. " warm differential")
+    local trace = ju.funcinfo(f).trace
+    local link_ok = trace == 0 or
+      (type(ju.traceinfo(trace)) == "table" and
+       ju.traceinfo(trace).linktype == "loop" and
+       ju.traceinfo(trace).link == trace)
+    local js = jit_snapshot()
+    local after = bc_list(f)
+    local patch_ok = #after == #bc0
+    local changed = 0
+    local newop = -1
+    local oldop = -1
+    if patch_ok then
+      for i = 1, #bc0 do
+        if after[i] ~= bc0[i] then
+          changed = changed + 1
+          oldop = bit.band(bc0[i], 0xff)
+          newop = bit.band(after[i], 0xff)
+        end
+      end
+      patch_ok = (changed <= 1) and
+        (changed == 0 or (oldop == 85 and (newop == 86 or newop == 87)))
+    end
+    local outer_ok
+    if jit_on then
+      if trace > 0 then
+        outer_ok = link_ok and patch_ok and changed == 1 and newop == 87 and
+          js.trace_built > j0.trace_built and
+          js.trace_aborts >= j0.trace_aborts
+      else
+        outer_ok = patch_ok and
+          js.trace_built == j0.trace_built and
+          js.trace_aborts >= j0.trace_aborts
+      end
+    else
+      outer_ok = trace == 0 and bc_same(after, bc0) and
+        js.trace_built == j0.trace_built and
+        js.trace_aborts == j0.trace_aborts
+    end
+    verify(outer_ok, "M6 lift " .. label .. " trace-or-clean contract")
+    same(dump_bytes(f), dump0, "M6 lift " .. label .. " string.dump stable")
+    for i = 1, #test_ns do
+      local n = test_ns[i]
+      local got = w and invoke_capture(w, arglist({}, n)) or "<no wrapper>"
+      local want = invoke_capture(oracle, arglist({}, n))
+      verify(got == want, "M6 lift " .. label .. " differential[" .. i ..
+                          "] got=" .. got .. " want=" .. want)
+    end
+    print("M6_LIFT\t" .. label .. "\tok=" .. tostring(w ~= nil))
+  end
+  jitmod.off(m6_lift)
+  m6_lift("table_store_local", [[return function(t,n) local u={} local i=0 local s=0
+    while i<n do u[1]=i s=s+u[1] i=i+1 end return s end]], 5, {0, 1, 5})
+  m6_lift("table_store_param", [[return function(t,n) local i=0 local r=0
+    while i<n do t[1]=i r=r+t[1] i=i+1 end return r end]], 5, {0, 1, 5})
 end
 
 -- ---------------------------------------------------------------------------
