@@ -3059,10 +3059,14 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
       return xi_vfail(&v, "duplicate successors");
     for (j = 0; j < b->nsucc; j++) {
       uint32_t t = b->succ[j];
+      uint64_t pidx;
       if (t >= n) return xi_vfail(&v, "successor out of range");
-      if (b->succ_pred[j] >= v.blocks[t].npreds)
+      if (v.blocks[t].first_pred > xi->npreds ||
+	  v.blocks[t].npreds > xi->npreds - v.blocks[t].first_pred ||
+	  b->succ_pred[j] >= v.blocks[t].npreds)
 	return xi_vfail(&v, "successor pred index out of range");
-      if (v.preds[v.blocks[t].first_pred + b->succ_pred[j]] != i)
+      pidx = (uint64_t)v.blocks[t].first_pred + b->succ_pred[j];
+      if (pidx >= xi->npreds || v.preds[pidx] != i)
 	return xi_vfail(&v, "CFG edge/pred mismatch");
     }
   }
