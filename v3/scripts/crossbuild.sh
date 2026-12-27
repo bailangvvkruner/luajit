@@ -2,8 +2,16 @@
 # Cross-architecture build / static VM generation validation for LuaJIT v3.
 #
 # Usage: v3/scripts/crossbuild.sh [target ...]
-# Targets: x64 arm64 arm x86 ppc mips mips64
-# Default targets: V3_CROSS_TARGETS or "x64 arm64 arm x86 ppc mips mips64"
+# Targets: x64 arm64 rv64 arm x86 ppc mips mips64
+# Default targets: V3_CROSS_TARGETS or "x64 arm64"
+#
+# Experimental v3 platform baseline policy (Stage A; not #1092 consensus):
+#   * x64 and arm64 remain the provisional buildable bootstrap targets.
+#   * rv64 is policy-only (EXPECTED-UNIMPLEMENTED, no build, never PASS).
+#   * obsolete x86/arm/ppc/mips/mips64 are rejected by default and reported as
+#     EXPECTED-REMOVED (no make/dasc/buildvm invocation, never PASS/SKIP).
+#     Setting LUAJIT_ALLOW_OBSOLETE_TARGET=1 restores the old compatibility
+#     path with a warning; that path is outside the baseline gate.
 #
 # Behavior (V3_CROSS_MODE=auto, default):
 #   * target == host architecture: full native `make` build + smoke run.
@@ -103,9 +111,20 @@ fi
 PASS_COUNT=0
 SKIP_COUNT=0
 FAIL_COUNT=0
+EXPECTED_REMOVED_COUNT=0
+EXPECTED_UNIMPLEMENTED_COUNT=0
 mark_pass() { echo "PASS $*"; PASS_COUNT=$((PASS_COUNT + 1)); }
 mark_skip() { echo "SKIP $*"; SKIP_COUNT=$((SKIP_COUNT + 1)); }
 mark_fail() { echo "FAIL $*"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+mark_expected_removed() { echo "EXPECTED-REMOVED $*"; EXPECTED_REMOVED_COUNT=$((EXPECTED_REMOVED_COUNT + 1)); }
+mark_expected_unimplemented() { echo "EXPECTED-UNIMPLEMENTED $*"; EXPECTED_UNIMPLEMENTED_COUNT=$((EXPECTED_UNIMPLEMENTED_COUNT + 1)); }
+obsolete_target() {
+  case "$1" in x86|arm|ppc|mips|mips64) return 0 ;; *) return 1 ;; esac
+}
+allow_obsolete="${LUAJIT_ALLOW_OBSOLETE_TARGET:-0}"
+if [ "$allow_obsolete" = 1 ]; then
+  export LUAJIT_ALLOW_OBSOLETE_TARGET=1
+fi
 section() { echo; echo "=== $* ==="; }
 
 save_log() { # source destination-basename
@@ -203,13 +222,13 @@ qemu_candidates() {
 if [ "$#" -gt 0 ]; then
   RAW_TARGETS="$*"
 else
-  RAW_TARGETS="${V3_CROSS_TARGETS:-x64 arm64 arm x86 ppc mips mips64}"
+  RAW_TARGETS="${V3_CROSS_TARGETS:-x64 arm64}"
 fi
 TARGET_LIST=()
 for t in $RAW_TARGETS; do
   case "$t" in
-    x64|arm64|arm|x86|ppc|mips|mips64) TARGET_LIST+=("$t") ;;
-    *) echo "FAIL unsupported target '$t' (supported: x64 arm64 arm x86 ppc mips mips64)" >&2; exit 2 ;;
+    x64|arm64|rv64|arm|x86|ppc|mips|mips64) TARGET_LIST+=("$t") ;;
+    *) echo "FAIL unsupported target '$t' (supported: x64 arm64 rv64 arm x86 ppc mips mips64; obsolete targets are EXPECTED-REMOVED)" >&2; exit 2 ;;
   esac
 done
 if [ "${#TARGET_LIST[@]}" -eq 0 ]; then
@@ -708,6 +727,17 @@ idx=0
 for arch in "${TARGET_LIST[@]}"; do
   idx=$((idx + 1))
   section "target $arch"
+  if [ "$arch" = rv64 ]; then
+    mark_expected_unimplemented "policy-only target rv64 (rv64-rva23 is not implemented; no backend/build attempted)"
+    continue
+  fi
+  if obsolete_target "$arch" && [ "$allow_obsolete" != 1 ]; then
+    mark_expected_removed "obsolete target $arch rejected by experimental v3 platform baseline policy (Stage A; backend files still present; set LUAJIT_ALLOW_OBSOLETE_TARGET=1 only for explicit compatibility checks)"
+    continue
+  fi
+  if obsolete_target "$arch"; then
+    echo "WARNING: obsolete target $arch enabled via LUAJIT_ALLOW_OBSOLETE_TARGET=1 compatibility override (outside baseline gate)"
+  fi
   work="$TMP/$arch-$idx"
   mkdir -p "$work" || {
     mark_fail "create work dir for $arch"
@@ -736,7 +766,7 @@ for arch in "${TARGET_LIST[@]}"; do
 done
 
 section "summary"
-echo "crossbuild: pass=$PASS_COUNT skip=$SKIP_COUNT fail=$FAIL_COUNT"
+echo "crossbuild: pass=$PASS_COUNT skip=$SKIP_COUNT fail=$FAIL_COUNT expected_removed=$EXPECTED_REMOVED_COUNT expected_unimplemented=$EXPECTED_UNIMPLEMENTED_COUNT"
 if [ "$KEEP_BUILD" = 1 ]; then echo "crossbuild: kept temp root: $TMP"; fi
 if [ -n "$LOG_DIR" ]; then echo "crossbuild: logs copied to: $LOG_DIR"; fi
 if [ "$FAIL_COUNT" -eq 0 ]; then

@@ -13,8 +13,13 @@ Files:
   deterministic output equality, perf, docs check).
 - `ci.sh` — one-shot serial CI entrypoint: build + `gate.sh`; `--quick` or
   `V3_QUICK=1` skips internal/external benches, selfhost and clean by default.
-- `crossbuild.sh` — native/cross builds and static DynASM/buildvm VM
-  generation validation for `x64 arm64 arm x86 ppc mips mips64`.
+- `crossbuild.sh` — Stage A default `x64 arm64` native/cross builds and
+  static DynASM/buildvm VM generation validation; explicit obsolete targets are
+  `EXPECTED-REMOVED`, `rv64` is `EXPECTED-UNIMPLEMENTED`, override
+  `LUAJIT_ALLOW_OBSOLETE_TARGET=1` restores legacy compatibility path with warning.
+- `platform_policy.sh` / `test_platform_policy.sh` — read-only manifest query
+  helper and 36-check policy/build-rejection/crossbuild-accounting tests.
+- `../docs/PLATFORM_BASELINE.md` — Stage A policy, manifest and honest limits.
 - `matrix.sh` — native x64 build-variant matrix (`default`, `noffi`, `gc64`)
   with focused v3/arena smoke in separate cleaned copies.
 - `asan.sh` — independent `BUILDMODE=static` ASan+UBSan build and expanded key
@@ -94,7 +99,8 @@ V3_MATRIX_VARIANTS="default noffi" ./v3/scripts/matrix.sh
 # Cross-architecture validation (local equivalent of CI matrix)
 V3_CROSS_TARGETS=x64 ./v3/scripts/crossbuild.sh
 V3_CROSS_TARGETS=arm64 ./v3/scripts/crossbuild.sh
-./v3/scripts/crossbuild.sh    # all targets; missing toolchains SKIP static checks
+./v3/scripts/crossbuild.sh    # Stage A default x64 arm64; missing toolchains SKIP static checks
+./v3/scripts/test_platform_policy.sh  # manifest/helper/build-rejection/crossbuild policy tests
 
 # Documentation consistency check
 SEED_CHECK_ASAN=1 ./v3/scripts/seed_check.sh  # standalone seed M0b checks
@@ -107,7 +113,8 @@ Shell syntax self-check:
 
 ```sh
 for f in v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh \
-         v3/scripts/crossbuild.sh v3/scripts/matrix.sh v3/scripts/doc_check.sh; do
+         v3/scripts/crossbuild.sh v3/scripts/matrix.sh v3/scripts/doc_check.sh \
+         v3/scripts/platform_policy.sh v3/scripts/test_platform_policy.sh; do
   bash -n "$f"
 done
 sh -n v3/selfhost/run_tests.sh
@@ -201,12 +208,16 @@ by `gate.sh`.
 
 ### `crossbuild.sh`
 
-Targets: `x64 arm64 arm x86 ppc mips mips64` (positional args or
-`V3_CROSS_TARGETS`; default all). `V3_CROSS_MODE=auto` (default) does a full
-native build for the host target, a full cross build + qemu smoke when a cross
-toolchain is detected, and otherwise explicitly `SKIP`s the full build and
-runs static VM generation validation. `V3_CROSS_MODE=static` runs only static
-validation.
+Targets: `x64 arm64 rv64 arm x86 ppc mips mips64` (positional args or
+`V3_CROSS_TARGETS`; default **`x64 arm64`**). Stage A policy: `rv64` is
+`EXPECTED-UNIMPLEMENTED` (policy-only, no build); explicit obsolete targets
+(`arm x86 ppc mips mips64`) are `EXPECTED-REMOVED` with a separate summary
+count and no build/dasc invocation; `LUAJIT_ALLOW_OBSOLETE_TARGET=1` restores
+the old compatibility path with a warning. `V3_CROSS_MODE=auto` (default) does
+a full native build for the host target, a full cross build + qemu smoke when
+a cross toolchain is detected, and otherwise explicitly `SKIP`s the full build
+and runs static VM generation validation. `V3_CROSS_MODE=static` runs only
+static validation.
 
 | Variable | Meaning |
 |---|---|
@@ -224,11 +235,13 @@ validation.
 
 Behavior and build facts:
 
-- Reported all-target validation from the enhancement-tooling run (not re-run
-  in this docs pass): `pass=14 skip=5 fail=0`, with x64/x86 full builds and
-  smoke, arm64/arm/ppc/mips/mips64 static dasc/buildvm generation; static
-  mode with clang or validated host-gcc fallback reported `pass=14 skip=0
-  fail=0`. Actual local results still depend on available toolchains/QEMU.
+- Current Stage A validation (remote x64 Docker): default `x64 arm64` gave
+  `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0` (x64
+  native full+smoke; arm64 full cross SKIP with no toolchain, static
+  dasc/buildvm PASS); explicit `x86 mips rv64` gave `pass=0 skip=0 fail=0
+  expected_removed=2 expected_unimplemented=1`. Historical enhancement-tooling
+  all-target `pass=14 skip=5 fail=0` is superseded by the Stage A policy
+  cutover. Actual results still depend on available toolchains/QEMU.
 - `TARGET_LJARCH` is derived from `TARGET_TESTARCH` (preprocessing `lj_arch.h`
   with `TARGET_CC`); passing `TARGET_LJARCH=...` alone is not complete.
 - `CROSS=<prefix>` prefixes target tools (`$(CROSS)gcc`, `ar`, `strip`).
@@ -328,17 +341,18 @@ with 0 failures on the current tree (checks are not weakened).
 
 ## GitHub Actions
 
-`.github/workflows/v3.yml` has five jobs:
+`.github/workflows/v3.yml` has six jobs:
 
 1. `x86_64-gate` — shell syntax checks, full `ci.sh` (clean build + gate +
   test/v3 + selfhost), plus quick-mode and strict-external self-tests with
   `LUAJIT_ARENA=/nonexistent/luajit-arena`.
 2. `arena-bench` — optional benches/LJ3 when repository variable
   `LUAJIT_ARENA` points to an existing arena; otherwise clear SKIP.
-3. `cross-arch` — matrix `x64 arm64 arm x86 ppc mips mips64` with matching apt
-  cross/QEMU packages and `crossbuild.sh`.
-4. `build-matrix` — `v3/scripts/matrix.sh` (default/no-FFI/GC64).
-5. `sanitizer` — `asan.sh` (ASan/UBSan, default leak off).
+3. `platform-policy` — `v3/scripts/test_platform_policy.sh`.
+4. `cross-arch` — matrix `x64 arm64` with matching apt cross/QEMU packages and
+  `crossbuild.sh`.
+5. `build-matrix` — `v3/scripts/matrix.sh` (default/no-FFI/GC64).
+6. `sanitizer` — `asan.sh` (ASan/UBSan, default leak off).
 
 Permissions are `contents: read`; checkout uses `persist-credentials: false`;
 no secrets/caches are used. CI relies on apt/network access for toolchains.

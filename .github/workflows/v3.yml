@@ -40,7 +40,8 @@ jobs:
       - name: Shell syntax checks
         run: |
           for f in v3/scripts/gate.sh v3/scripts/ci.sh v3/scripts/asan.sh \
-                   v3/scripts/crossbuild.sh v3/scripts/matrix.sh v3/scripts/doc_check.sh; do
+                   v3/scripts/crossbuild.sh v3/scripts/matrix.sh v3/scripts/doc_check.sh \
+                   v3/scripts/platform_policy.sh v3/scripts/test_platform_policy.sh; do
             bash -n "$f"
           done
           sh -n v3/selfhost/run_tests.sh
@@ -100,6 +101,24 @@ jobs:
           fi
           V3_BUILD=0 ./v3/scripts/ci.sh
 
+  platform-policy:
+    name: Experimental platform baseline policy (Stage A)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout (no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Policy manifest/helper/build-rejection/crossbuild-accounting tests
+        run: bash v3/scripts/test_platform_policy.sh
+
   cross-arch:
     name: Cross build / static VM validation (${{ matrix.target }})
     runs-on: ubuntu-latest
@@ -112,16 +131,6 @@ jobs:
             packages: build-essential clang
           - target: arm64
             packages: build-essential clang gcc-aarch64-linux-gnu qemu-user-static
-          - target: arm
-            packages: build-essential clang gcc-arm-linux-gnueabihf gcc-multilib qemu-user-static
-          - target: x86
-            packages: build-essential clang gcc-multilib qemu-user-static
-          - target: ppc
-            packages: build-essential clang gcc-powerpc-linux-gnu gcc-multilib qemu-user-static
-          - target: mips
-            packages: build-essential clang gcc-mips-linux-gnu gcc-multilib qemu-user-static
-          - target: mips64
-            packages: build-essential clang gcc-mips64-linux-gnuabi64 qemu-user-static
     steps:
       - name: Checkout (no persisted credentials)
         uses: actions/checkout@v4
