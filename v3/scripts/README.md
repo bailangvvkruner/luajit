@@ -86,8 +86,9 @@ internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_prelo
 `19_stack_tco.lua`; full suite ~469s). Default gate runs all 62 scripts in both modes (124 invocations) plus
 9 JIT tests in both modes; quick mode skips the two benchmarks (60 x 2 = 120) and
 selfhost by default; ASan selector is 63 files x2 = 126.
-`xi_ssa_m4_diff.lua` and `xi_ssa_m5_diff.lua` are verifier-owned; `xi_ssa_m5.lua`
-is implementation-owned (M3 historical tests synchronized by W2). The independent
+`xi_ssa_m3_diff.lua`, `xi_ssa_m4_diff.lua`, and `xi_ssa_m5_diff.lua` are
+verifier-owned historical harnesses; `xi_ssa_m6.lua` and synchronized M3/M4/M5
+implementation tests are W2-owned. The independent
 verifier branch owns the diffs and adds independent proof/audit on verification.
 Arena `luajit3_test` is 11 tests and `luajit2_test` is
 reported as 508 passed when enabled.
@@ -417,13 +418,13 @@ captures recover-mode UBSan stderr would contaminate), instrumentation
 syntax `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
-host-only tests). On the current combined M6 candidate + verifier prep tree the selector resolves to 63 files x 2 modes
+host-only tests). On the current combined M6 candidate + verifier tree the selector resolves to 63 files x 2 modes
 (126 invocations / PASS expected; static selector count, seed M0b/M0c have
 separate H-T1–H-T8 and M0c loader checks). `ctfe_memory.lua`,
 `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`, and `dump_compat.lua` are
-covered by the normal gate only and are not selected by `asan.sh`; the fourteen
+covered by the normal gate only and are not selected by `asan.sh`; the sixteen
 `xi_ssa_*.lua` files (including `xi_ssa_preload_diff.lua`, M3, M4, M5, M6, and
-verifier-owned `xi_ssa_m4_diff.lua`/`xi_ssa_m5_diff.lua`/`xi_ssa_m6_diff.lua`) are selected and included in the 63;
+verifier-owned `xi_ssa_m3_diff.lua`/`xi_ssa_m4_diff.lua`/`xi_ssa_m5_diff.lua`/`xi_ssa_m6_diff.lua`) are selected and included in the 63;
 final integrated tree ASan/UBSan run at `ce48013e` passed 59×2=118 (0 ASan/
 LSan, 2151 recover-mode UBSan tolerated, `V3_ASAN_SKIP_SELFHOST=1`); M4
 integrated-tree independent verification PASS recorded in `XI_SSA_M4_PROOF.md`

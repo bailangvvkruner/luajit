@@ -61,7 +61,7 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
 - 正确性门禁：`gate.sh` 串行、每进程/外层 timeout、输出校验；外部 arena
   `luajit3_test` 11/11、`luajit2_test` 508（报告值，按 `V3_CHECK_LJ2=1`）、
   `lua5.1_test` 既有 baseline `gc.lua` 失败，非本次回归。
-- 当前树文件计数（M6 候选 + 独立 verifier 合并树；含 `xi_ssa_m6.lua`、`xi_ssa_m6_diff.lua`，M4/M5/M6 独立 verifier 差分已接管；M6 候选验证待冻结）：
+- 当前树文件计数（combined M6 candidate + verifier 合并树；含 `xi_ssa_m6.lua`、`xi_ssa_m6_diff.lua`，M4/M5/M6 独立 verifier 差分已接管；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`）：
   `test/v3/*.lua` **62** 个（默认门禁 62×default/`-joff` =
   124 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 60×2 = 120；
   其中 `run_gc_tests.lua` 为包装器；含 16 个 XI 测试；

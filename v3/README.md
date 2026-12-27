@@ -151,13 +151,12 @@ results from implementation/independent verification and lead remote validation)
   instr 4, ffi 7, serializer 3, ctfe 2, xi 16 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
-  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff` [M6
-  implementation test plus verifier-owned harness; M6 verification pending frozen
-  candidate, see `XI_SSA_M6_PROOF.md`]). Two are internal
-  benchmarks (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate
-  runs all 62 x default/`-joff` (124 invocations), quick/
-  `V3_CHECK_INTERNAL_BENCH=0` runs 60 x2 (120) and skips the benchmarks; ASan
-  selector 63 files x2 = 126.
+  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`
+  [M6 implementation test plus verifier-owned harness; see `XI_SSA_M6.md` and
+  `XI_SSA_M6_PROOF.md`]). Two are internal benchmarks (`pattern_bench.lua`,
+  `global_plus_microbench.lua`); default gate runs all 62 x default/`-joff`
+  (124 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 60 x2 (120) and skips
+  the benchmarks; ASan selector 63 files x2 = 126.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
@@ -231,6 +230,7 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/XI_SSA_M3.md`](docs/XI_SSA_M3.md) / [`docs/XI_SSA_M3_PROOF.md`](docs/XI_SSA_M3_PROOF.md) | XI-SSA M3 v4 defslot/loop metadata, independent verifier, `xi.jit.compile`/stats API, closed numeric-loop XI→trace-IR mapping, snapshots/deopt, side-trace blocking and honest limits; independent proof (candidate FAIL on forged preload/JIT-patched dump; integrated tree PASS with 909-check diff + 674-check trace audit) |
 | [`docs/XI_SSA_M4.md`](docs/XI_SSA_M4.md) | XI-SSA M4 closed read-only table-load loop JIT slice: accepted/rejected shapes, M4 rejection messages, typed SLOAD/metatable-null guard/raw `lj_record_idx`/table-PC snapshots, numeric normalization/clean abort, safety invariants, tests and limits; independent verifier proof lives on the verifier branch |
 | [`docs/XI_SSA_M5.md`](docs/XI_SSA_M5.md) / [`docs/XI_SSA_M5_PROOF.md`](docs/XI_SSA_M5_PROOF.md) | XI-SSA M5 closed acyclic branch/PHI scalar control-flow loop JIT slice (frozen prerequisite, not measured fallback-gain proof): unchanged v4/format 2, acyclic interior CFG metadata, generalized eligibility/liveness, boolean/numeric PHIs, short-circuit guards, read-only table loads in arms, official trace builder/snapshots/clean abort; frozen candidate `0768bdbf` independently verified **PASS** by verifier `a66eb404` (M5 diff 1924 checks both modes identical stdout SHA-256 `6ae2787e...eae`, trace audit 904, IR metadata 163, source/docs 75, M3 918, M4 2042, full `run.sh` 120/120, determinism 400/100 + 5 full runs, stress 1400/0, ASan 61x2=122 with 0 ASan/LSan failures and tolerated recover-mode UBSan; earlier candidate `07f20bc9` FAIL history preserved; gate-compat addendum in proof) |
+| [`docs/XI_SSA_M6.md`](docs/XI_SSA_M6.md) | XI-SSA M6 W2 implementation candidate: raw body-only stores to outside-loop TNEW/TDUP/PARAM tables (`TSETV`/`TSETS`/`TSETB`), official `lj_record_idx` store/growth/barrier/metamethod paths, guard-before-effect + exact post-store snapshots/no whole-call replay, pending same-iteration readback forwarding, unchanged v4/format 2 and transient eligibility/param-store flags; independent W3 proof pending |
 | [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a (historical/archived) kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
 | [`docs/SELFHOST_SEED_M0B.md`](docs/SELFHOST_SEED_M0B.md) / [`docs/SELFHOST_SEED_M0B_PROOF.md`](docs/SELFHOST_SEED_M0B_PROOF.md) | Standalone seed M0b (default): generic data-driven VM engine, guest IR schema, call frames/multi-return/closures/GC roots, caps and independent H-T1–H-T8 proof |
 | [`docs/SELFHOST_SEED_M0C.md`](docs/SELFHOST_SEED_M0C.md) | Standalone seed M0c (opt-in): canonical `LJ3VM` external program format, validated loader bounds/invariants/ownership/error policy, generator/build/CLI integration, tests and honest limits; default M0b compiled-in route unchanged |

@@ -16,8 +16,8 @@ local mainfn = maininfo and maininfo.func
 if mainfn then jitmod.off(mainfn) end
 local jit_on = jitmod.status()
 
-local M5_ERR = "XI IR is not eligible for M5 branch/PHI loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M5 JIT"
+local M5_ERR = "XI IR is not eligible for M6 table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M6 JIT"
 
 local checks, failures = 0, 0
 local MAX_FAIL_PRINT = 80
@@ -562,16 +562,15 @@ do
       [[return function(n,a) local i=0
         while i<n do if a>0 then local t={} end i=i+1 end
         return i end]], M5_ERR },
-    { "table_store_local",
-      [[return function(t,n) local u={} local i=0 local s=0
-        while i<n do u[1]=i s=s+u[1] i=i+1 end return s end]], M5_ERR },
-    { "branch_with_store",
-      [[return function(t,n,a) local u={} local i=0 local s=0
-        while i<n do if a>0 then u[1]=i end s=s+i i=i+1 end
-        return s end]], M5_ERR },
-    { "table_store_param",
-      [[return function(t,n) local i=0 local r=0
-        while i<n do t[1]=i r=r+t[1] i=i+1 end return r end]], nil },
+    { "store_value_string",
+      [[return function(n) local u={} local i=0
+        while i<n do u[1]="x" i=i+1 end return u end]], M5_ERR },
+    { "store_value_table",
+      [[return function(n) local u={} local i=0
+        while i<n do u[1]={} i=i+1 end return u end]], M5_ERR },
+    { "store_dynamic_key",
+      [[return function(t,n) local i=0 local s=0
+        while i<n do t[i+1]=i s=s+i i=i+1 end return s end]], M5_ERR },
     { "table_phi_loop",
       [[return function(a,b,n) local u=a local i=0 local s=0
         while i<n do s=s+u[i] u=b i=i+1 end return s end]], M5_ERR },
@@ -667,6 +666,46 @@ do
     reject_loop_body(f)
     eq(xi.jit.stats().trace_built, js1.trace_built,
        "reject " .. label .. ": no XI trace built after calls")
+  end
+
+  -- M6 accepts raw stores to outside-loop local/parameter tables.
+  do
+    local accepted = {
+      { "table_store_local", [[return function(t,n) local u={} local i=0 local s=0
+        while i<n do u[1]=i s=s+u[1] i=i+1 end return s end]], A(10) },
+      { "table_store_param", [[return function(t,n) local i=0 local r=0
+        while i<n do t[1]=i r=r+t[1] i=i+1 end return r end]], A({}, 10) },
+      { "branch_with_store", [[return function(t,n,a) local u={} local i=0 local s=0
+        while i<n do if a>0 then u[1]=i end s=s+i i=i+1 end
+        return s end]], A({}, 10, 1) },
+    }
+    for _, c in ipairs(accepted) do
+      local label, src, args = c[1], c[2], c[3]
+      local f = fresh(src)
+      local bc0 = bc_snapshot(f)
+      local dump0 = string.dump(f)
+      local m2_0 = m2stats_copy()
+      local js0 = xi.jit.stats()
+      local w, err = xi.jit.compile(f)
+      check(w ~= nil and err == nil,
+            "M6 accepted " .. label .. ": " .. tostring(err))
+      local js1 = xi.jit.stats()
+      eq(js1.compile_attempts, js0.compile_attempts + 1,
+         "M6 accepted " .. label .. " attempts")
+      eq(js1.compile_rejections, js0.compile_rejections,
+         "M6 accepted " .. label .. " no rejection")
+      check(bc_equal(bc_snapshot(f), bc0) and string.dump(f) == dump0,
+            "M6 accepted " .. label .. " compile leaves bytecode/dump")
+      local same, why = m2stats_equal(m2stats_copy(), m2_0)
+      check(same, "M6 accepted " .. label .. " M2 stats untouched" ..
+                   (why and (" (" .. why .. ")") or ""))
+      if w then
+        local oracle = fresh(src)
+        jitmod.off(oracle)
+        same_result("M6 accepted " .. label .. " differential",
+                    w, oracle, args)
+      end
+    end
   end
 
   local f = fresh([[return function(a,b) return a+b end]])
