@@ -224,7 +224,8 @@ lj_trace.o: lj_trace.c lj_obj.h lua.h luaconf.h lj_def.h lj_arch.h \
  lj_vm.h lj_vmevent.h lj_target.h lj_target_*.h lj_prng.h lj_ffdef.h
 lj_xi.o: lj_xi.c lua.h luaconf.h lauxlib.h lualib.h lj_obj.h lj_def.h \
  lj_arch.h lj_gc.h lj_err.h lj_errmsg.h lj_func.h lj_state.h lj_lib.h \
- lj_tab.h lj_str.h lj_ir.h lj_vm.h lj_xi.h
+ lj_tab.h lj_str.h lj_ir.h lj_vm.h lj_xi.h lj_trace.h lj_jit.h \
+ lj_dispatch.h lj_traceerr.h
 lj_xi_jit.o: lj_xi_jit.c lua.h luaconf.h lauxlib.h lualib.h lj_obj.h \
  lj_def.h lj_arch.h lj_gc.h lj_err.h lj_errmsg.h lj_bc.h lj_xi.h \
  lj_ir.h lj_jit.h lj_iropt.h lj_trace.h lj_dispatch.h lj_traceerr.h \
@@ -251,7 +252,7 @@ ljamalg.o: ljamalg.c lua.h luaconf.h lauxlib.h lj_assert.c lj_obj.h \
  lj_alloc.h luajit.h lj_dispatch.c lj_ccallback.h lj_profile.h \
  lj_vmevent.c lj_vmmath.c lj_strscan.c lj_strfmt.c lj_strfmt_num.c \
  lj_serialize.c lj_serialize.h lj_api.c lj_profile.c lj_lex.c lualib.h \
- lj_parse.h lj_parse.c lj_xi.h lj_xi_lower.c lj_bcread.c lj_bcdump.h lj_bcwrite.c lj_load.c \
+ lj_parse.h lj_parse.c lj_xi.h lj_xi_lower.c lj_xi_ser.c lj_bcread.c lj_bcdump.h lj_bcwrite.c lj_load.c \
  lj_ctype.c lj_cdata.c lj_cconv.h lj_cconv.c lj_ccall.c lj_ccall.h \
  lj_ccallback.c lj_target.h lj_target_*.h lj_mcode.h lj_carith.c \
  lj_carith.h lj_clib.c lj_clib.h lj_cparse.c lj_cparse.h lj_lib.c \

@@ -13,7 +13,7 @@
 
 - 集成分支：`v3-integ`
 - 当前工作分支：`v3/platform-baseline-remove`（基于 `v3-integ` 基线 `dab1c711`，实验方向平台基线 Stage B 移除旧后端；非上游 #1092 共识）
-- 代码集成提交：`c8dc75d`（M3 合并后的集成修复：JIT-patched bytecode normalization、CFG bounds check、v4 metadata provenance equality；含 XI-SSA M0/M1/M2、preload format 2、M3 窄 JIT 切片、selfhost standalone seed M0a/M0b/M0c、platform policy Stage A+C；随后合并 M3 独立验证 harness/proof `f1878865` 与文档提交至 `92b2b2ac`）
+- 核心代码集成提交：`c8dc75d`（M3 合并后的集成修复）→ Stage B `a0032a3f`（删除 obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/disassembler 后端，x64 GC64 + provisional arm64）→ M4 `7b0264f5`（closed numeric-loop read-only table-load JIT）；随后合并 M3/M4/Stage B 独立验证分支及文档收尾（含 XI-SSA M0–M4、preload format 2、selfhost standalone seed M0a/M0b/M0c、platform policy Stage A+C）
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行

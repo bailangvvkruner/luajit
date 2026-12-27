@@ -118,6 +118,19 @@ scan_regex "stale quick-mode 48 scripts" '48[[:space:]]+scripts|48[[:space:]]+no
 scan_regex "stale 50-script breakdown" '50-script breakdown|all 50[[:space:]]+`test/v3`'
 scan_regex "stale current xi/script count" 'xi 4\b|xi 7\b|：53 个脚本'
 scan_regex "stale ASan selector count/claim" 'resolves to 54 files|normal/ASan selector|covered by the normal gate and the ASan selector'
+stale_removed_backend="$(grep -RInE --include='*.md' --exclude='*_PROOF.md' -- \
+  'ARM32 has a compile-time assertion|DISPATCH_GL\(strempty/tmpbuf/tmptv\)|ARM dispatch padding 静态断言|x86-32 多库运行期验证通过|已为 x86/ARM/ARM64/MIPS/MIPS64/PPC DynASM' "$ROOT/v3" 2>/dev/null || true)"
+if [ -n "$stale_removed_backend" ]; then
+  fail_line "stale claim (stale removed-backend claims):"
+  printf '%s\n' "$stale_removed_backend" | sed "s|^$ROOT/||" | sed 's/^/  /'
+else
+  echo "PASS no stale claim: stale removed-backend claims (non-proof docs)"
+fi
+if grep -q 'x86-32 multilib 运行验证' "$ROOT/README.md" 2>/dev/null; then
+  fail_line "stale removed-backend claim (root README x86-32 multilib runtime validation)"
+else
+  echo "PASS no stale claim: root README unqualified obsolete-backend runtime validation"
+fi
 scan_regex "stale M3-only JIT rejection message" 'XI IR is not eligible for M3 numeric-loop JIT|prototype has unsupported flags for M3 JIT'
 scan_regex "stale M3 independent-verification pending claim" 'M3 independent verification pending|independent verification pending at merge time|独立验证进行中|独立验证待完成|合并时独立验证待完成|独立验证进行中/完成后'
 scan_regex "unqualified sidecar serialization claim" 'Sidecar IR is (still )?not serialized([;.]|$)'
@@ -126,6 +139,10 @@ scan_regex "unqualified legacy GC64 fallback claim" '`LUAJIT_DISABLE_GC64` falls
 
 scan_paragraph_regex() { # label extended-regex over whitespace-collapsed paragraphs
   local label="$1" pattern="$2" matches
+  if ! command -v awk >/dev/null 2>&1; then
+    fail_line "awk required for paragraph stale-claim scan ($label)"
+    return 0
+  fi
   matches="$(find "$ROOT/v3" -type f -name '*.md' -exec awk -v pat="$pattern" '
     function flush() {
       if (buf != "") {

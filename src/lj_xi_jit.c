@@ -90,6 +90,7 @@ static int xi_jit_compile_lua(lua_State *L)
 #if !LJ_HASJIT
   UNUSED(xi);
   UNUSED(err);
+  UNUSED(pt);
   xi_jit_stats.compile_rejections++;
   lua_pushnil(L);
   lua_pushliteral(L, "JIT compiler not available");
