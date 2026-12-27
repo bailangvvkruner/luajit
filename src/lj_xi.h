@@ -187,7 +187,7 @@ typedef struct LXIR {
 #define XI_PREQ_TAB	2u	/* parameter must be table with no metatable */
 
 /* LXIR flags (transient, recomputed on verify/deserialize; not serialized). */
-#define XI_F_JIT_ELIGIBLE	1u	/* closed M3 numeric-loop JIT shape */
+#define XI_F_JIT_ELIGIBLE	1u	/* closed M4 numeric/table loop JIT shape */
 
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
 {
