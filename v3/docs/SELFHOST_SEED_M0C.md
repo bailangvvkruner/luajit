@@ -228,11 +228,13 @@ LuaJIT `2.1.1798340170` built cleanly with `make clean && make -j8`):
   base `b7f064a`), full `SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh`
   exited `CHECK_RC=0`, 35 `PASS` groups, 0 `FAIL`, ending
   `PASS: all seed M0b/M0c checks passed`; `bash v3/scripts/doc_check.sh`
-  exited 0 (`doc_check: failures=0`).  Remote logs:
-  `/workspace/seed_m0c_check.log`, `/workspace/seed_m0c_host_build.log`,
-  `/workspace/seed_m0c_evidence.txt`, `/workspace/seed_m0c_doc_check.log` in
-  workspace `luajit3_seed_m0c` (local copies under
-  `/workspace/luajit3/coord/seed_m0c_*.log|txt`).
+  exited 0 (`doc_check: failures=0`).  Logs captured during validation were
+  fetched to `/workspace/luajit3/coord/seed_m0c_check.log`,
+  `/workspace/luajit3/coord/seed_m0c_host_build.log`,
+  `/workspace/luajit3/coord/seed_m0c_evidence.txt`, and
+  `/workspace/luajit3/coord/seed_m0c_doc_check.log`; the remote workspace
+  `luajit3_seed_m0c` was re-synced clean for final docs-only doc_check
+  (`seed_m0c_doc_check_final.log`).
 - Default generated C is unchanged from M0b: 13,046 bytes SHA-256
   `6c301830daca998dfd68dda21c22548cf88a8b55a42ccdeec24de4c877aec2f5`.
 - Default generated program file: 6,598 bytes SHA-256
