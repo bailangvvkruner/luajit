@@ -17,6 +17,12 @@
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行
+- ARM64 QEMU 运行期验证分支 `v3/qemu-arm64-runtime`（基于 `9990ca23`）：修复 ARM64
+  dispatch 扩展 opcode 范围、`vm_arm64.dasc` trace-exit hook 静态分派、dual-number
+  FFI bitop、XI dual-number 整数语义与 dual-number 测试期望；clean ARM64 跨编译构建
+  0 warnings/errors，QEMU 下 `test/v3/run.sh` **58×2=116 RC=0**，M0–M4/preload 差分全
+  PASS；同树 x64 回归 **116/116 RC=0**。详见
+  [`v3/docs/ARM64_QEMU_VALIDATION.md`](v3/docs/ARM64_QEMU_VALIDATION.md)
 
 ## 本轮合并的新分支
 
@@ -38,7 +44,7 @@
 - `v3/core-seed-m0b` — **核心 Selfhost Seed M0b**：通用独立 C VM 引擎（编译一次）+ 确定性 guest IR 数据（多函数/调用帧/PHI/0/1/2+ 返回/闭包与可变 upvalue/递归 cap 256、表/字符串/GC roots）；9 个独立 custom guests 共用同一 normalized 引擎代码；独立 H-T1–H-T8 全 PASS（366 checks），ELF 65,536 B SHA-256 `b45403e3…6275182f`，ASan/UBSan/LSan 干净
 - `v3/platform-baseline-policy` — **平台基线政策 Stage A（历史分支）**：`v3/platform_baseline.tsv` + 只读 `platform_policy.sh`；默认拒绝 obsolete `x86/arm/ppc/mips/mips64` 与 legacy non-GC64 x64（`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 仅兼容覆盖）；`crossbuild.sh` 默认 `x64 arm64`，obsolete=`EXPECTED-REMOVED`、`rv64`=`EXPECTED-UNIMPLEMENTED`；CI 矩阵裁到 x64/arm64 + policy job；36 checks PASS（历史 Stage A 记录；未删后端、未实现新 baseline 后端）
 - `v3/platform-baseline-probe-fix` — **平台基线政策 Stage C 修复（历史分支，已合并）**：manifest 11 字段 schema 校验（畸形/截断/空/重复/篡改 `implemented=1` 均 fail closed）、`capabilities` 从 manifest 派生、`x64-v3`/`arm64-crypto`/`rv64-rva23` 只读前置探测与 `implemented=0` non-claim、`expect-unimplemented rv64` 负向检查；当时 policy tests **70 checks PASS**（Stage C 初始候选 55 checks；独立 verifier harness 更新计数期望后 **156/156 PASS**，为 Stage B 删除前历史记录）
-- `v3/platform-baseline-remove` — **平台基线政策 Stage B（实验分支，非 #1092 共识）**：删除 obsolete `x86/arm/ppc/mips/mips64` 的 VM/DynASM/emitter/assembler/target/disassembler 后端文件与 console build 脚本，裁剪 host `buildvm`/核心条件编译为 x64+arm64；仅保留 x64 GC64 与 provisional arm64；`src/Makefile`/`lj_arch.h` 对 obsolete 目标与 legacy non-GC64 x64 给出 Stage B 政策拒绝诊断，`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 不再恢复已删除后端；crossbuild/policy tests/docs 更新到删除后的真实状态；policy tests **72/72 PASS**（Stage B 实测）；新 baseline x64-v3/ARM64 Crypto/RV64 RVA23 仍未实现（`implemented=0`），无 ARM64/RV64 运行期验证
+- `v3/platform-baseline-remove` — **平台基线政策 Stage B（实验分支，非 #1092 共识）**：删除 obsolete `x86/arm/ppc/mips/mips64` 的 VM/DynASM/emitter/assembler/target/disassembler 后端文件与 console build 脚本，裁剪 host `buildvm`/核心条件编译为 x64+arm64；仅保留 x64 GC64 与 provisional arm64；`src/Makefile`/`lj_arch.h` 对 obsolete 目标与 legacy non-GC64 x64 给出 Stage B 政策拒绝诊断，`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 不再恢复已删除后端；crossbuild/policy tests/docs 更新到删除后的真实状态；policy tests **72/72 PASS**（Stage B 实测）；新 baseline x64-v3/ARM64 Crypto/RV64 RVA23 仍未实现（`implemented=0`）；Stage B 当时仅 x64 运行验证，后续 provisional arm64 的 QEMU 运行期验证见 `v3/docs/ARM64_QEMU_VALIDATION.md`，RV64 仍未验证
 - `v3/core-xi-m2` — **核心 XI-SSA M2**：只读 upvalue 活值读取、严格 XI↔XI 嵌套调用（固定参数、0/1 结果；非 wrapper/guard/深度超限安全 abort 回退原调用者）、固定多返回 `RET0/RET1/RETN`；`LXIR_VERSION=3`；独立 H19–H27 全 PASS（M2 5262 checks、改编 M0/M1 13410/8442），全 `test/v3` 52×2=104 RC=0
 - `v3/core-xi-m3` — **核心 XI-SSA M3 窄 JIT 消费切片（已合并）**：`LXIR_VERSION=4`/`XIB1` format 2 def→slot 与 natural-loop 元数据、独立 verifier/selftest 负例；opt-in `xi.jit.compile(fn)`/`xi.jit.stats()`（独立计数）；`src/lj_xi_jit.c` 在标准 trace 状态机内直接消费已验证 XI IR 构建 closed numeric-loop root trace（真实 IR/LOOP/PHI/快照/deopt、侧 trace 禁用、`-joff` 保留）；集成修复 JIT-patched bytecode 归一化、CFG 边界检查与 v4 metadata provenance；不是完整 LuaJIT 3.0/新 VM/性能声明
 - `v3/core-seed-m0c` — **核心 Selfhost Seed M0c（可选外部 loader）**：确定性 `LJ3VM` 小端二进制格式（CRC-32/固定 section/边界/不变量校验）与 `vm_loader.{h,c}`；`ssa2c.lua --prog` 生成 `.vmprog`/`.lj3vm`，`seed_main --program` 加载；默认 M0b 编译内置路线与生成 C 不变；独立验证 244 checks PASS；仍非官方字节码 VM/自举固定点/`dasc` 淘汰
@@ -83,8 +89,9 @@
   closed numeric-loop root trace，复用标准 optimizer/snapshots/deopt/assembler/
   bytecode patch；marked proto 禁用侧 trace；`-joff`/拒绝/abort 保持原字节码。
   只支持封闭数值循环形状（无表/字符串/upvalue/调用/分配/boolean PHI/短条件多块/
-  嵌套循环/侧 trace），不是零字节码/无 warmup/性能声明；仅 x64 远程验证。
-  独立验证与诚实限制见 `XI_SSA_M3_PROOF.md`（原候选独立 FAIL 2 项已修复；集成树 `a616018` 独立 PASS：差分 909 checks + trace audit 674 checks）。
+  嵌套循环/侧 trace），不是零字节码/无 warmup/性能声明；初始验证为 x64 远程验证，
+  后续 ARM64 QEMU 下 M3 差分 918 checks 双模式 PASS（见 `v3/docs/ARM64_QEMU_VALIDATION.md`）。
+  独立验证与诚实限制见 `XI_SSA_M3_PROOF.md`（原候选独立 FAIL 2 项已修复；集成树 `a616018` 独立 PASS：差分 909 checks + trace audit 674 checks；proof 保留当时 x64 范围）。
 - **M4 只读表加载 JIT 切片（`v3/core-xi-m4` + `v3/core-xi-m4-verify`，已合并）**：
   `xi_compute_eligibility`/独立 verifier 保持 closed single header+latch
   numeric loop，新增 loop 外 `PREQ_TAB` param/`MOV` alias table base（单
@@ -118,7 +125,8 @@
   `V3_ASAN_SKIP_SELFHOST=1`）。日志 `coord/xi_m4_*`，报告
   `coord/xi_m4_impl.md`/`coord/xi_m4_track.md`；文档 `v3/docs/XI_SSA_M4.md`、
   `v3/docs/XI_SSA_M4_PROOF.md`。仍不是完整 LuaJIT 3.0/新 VM/性能/零 warmup
-  声明，仅 x64 remote 验证，arm64/rv64 运行期未验证。
+  声明；M4 候选/集成 proof 为 x64 远程验证，后续 ARM64 QEMU 下 M4 差分 2046 checks
+  双模式 PASS（见 `v3/docs/ARM64_QEMU_VALIDATION.md`），RV64 仍未验证。
 - **验证**：verifier 校验布局/CFG/支配/SSA/类型/字符串与模板常量索引/局部表来源/入口
   guard 元数据/M2 upvalue 界/CALL 参数结果跨度/RETN 跨度；`_verify_selftest` 覆盖
   M0/M1/M2 畸形模板。独立差分：改编 M0 `xi_ssa_diff.lua` **13410 checks**、M1
@@ -141,7 +149,7 @@
 - `platform_policy.sh` 在每条命令前严格校验 11 字段 manifest schema：缺头/空/注释-only、字段数错误、非法状态、重复 id/arch/capability id、`planned_unimplemented` 行 `implemented!=0`/`capability_implemented!=0` 或 capability 字段矛盾均非零失败并给出诊断；`capabilities` 的 baseline/implemented/obsolete/capability-implemented 列表从 manifest 派生，obsolete override 报告为 `none`。
 - Stage B 行为：删除 obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/assembler/target/disassembler 文件、`xedkbuild.bat`/`psvitabuild.bat`，host `buildvm` 与核心条件编译只保留 x64+arm64（保留共享 x64/x86 文件与 ARM64 文件）；`src/Makefile`/`lj_arch.h` 对 obsolete 目标与 legacy non-GC64 x64 给出明确政策拒绝诊断；`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 被忽略、不能恢复已删除后端；`crossbuild.sh` 默认 `x64 arm64`，显式 obsolete 输出 `EXPECTED-REMOVED`（不调用 make/dasc/buildvm、不计 PASS/SKIP），`rv64` 输出 `EXPECTED-UNIMPLEMENTED`；`.github/workflows/v3.yml` 保持 `platform-policy` job 与 x64/arm64 矩阵。
 - Stage C 只读探测：`probe x64|arm64-crypto|rv64` 仅报告编译器/CPU/缺失前置条件与 `implemented=0` non-claim，不新增 fake 后端、`jit.arch` 或 VM/JIT codegen；`expect-unimplemented rv64` 仅在该 capability 未实现时成功。
-- **验证**：Stage B 候选 `a0032a3f` 独立 verifier `verify_platform_b.sh` **164 checks / 0 fail PASS**（`PLATFORM_B_PROOF.md`；原 `760fba53` 因 6 处 stale docs FAIL 后修复）；最终集成树（Stage B + M4 + audit 修复 `ce48013e`）由 lead 远程验证 `test_platform_policy.sh` **72/72 PASS**、默认 `crossbuild.sh` **pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0**、`sh test/v3/run.sh` **58×2=116 RC=0**、`matrix.sh` **pass=60 skip=3 fail=0**、`gate.sh`（selfhost+docs）**ALL GATE CHECKS PASSED**、clean x64 build 0 warnings/errors（`LuaJIT 2.1.1798359117`，sha `77b9f53e…10b3`）、`doc_check.sh` 0 failures、ASan/UBSan selector **59 文件×2=118 PASS**（0 ASan/LSan，2151 recover-mode UBSan 容忍，skip selfhost）。Stage B 独立 harness 已适配最终集成树并在 `06c69c17` 独立复验 **PASS 167/0**（verifier commit `9424ecf2`，`PLATFORM_B_PROOF.md`：clean build 0 warnings/errors `LuaJIT 2.1.1798360141` sha `5495a9675e73dc22198210f6e52cb9810c55e0bca981a0316e0ce0dfb28b038d`、run.sh 58×2=116 RC=0、policy 72/0、matrix 60/3/0、crossbuild 4/1/0、gate ALL PASS、source integrity PASS、doc_check 0；保留历史候选 `a0032a3f` 164/0 记录）；历史 `xi_ssa_m3` trace-built 计数 flake 已通过 M4 测试 helper `jit.off` + 局部断言消除并实测稳定。Stage B 实现日志 `/workspace/luajit3/coord/platform_b_impl.md`、验证日志 `coord/platform_b_verify_logs/`；Stage A/C 历史记录见 `v3/docs/PLATFORM_BASELINE.md`。**未实现 x64-v3/ARM64+Crypto/RV64 RVA23 特性，无 ARM64/RV64 运行期验证**。
+- **验证**：Stage B 候选 `a0032a3f` 独立 verifier `verify_platform_b.sh` **164 checks / 0 fail PASS**（`PLATFORM_B_PROOF.md`；原 `760fba53` 因 6 处 stale docs FAIL 后修复）；最终集成树（Stage B + M4 + audit 修复 `ce48013e`）由 lead 远程验证 `test_platform_policy.sh` **72/72 PASS**、默认 `crossbuild.sh` **pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0**、`sh test/v3/run.sh` **58×2=116 RC=0**、`matrix.sh` **pass=60 skip=3 fail=0**、`gate.sh`（selfhost+docs）**ALL GATE CHECKS PASSED**、clean x64 build 0 warnings/errors（`LuaJIT 2.1.1798359117`，sha `77b9f53e…10b3`）、`doc_check.sh` 0 failures、ASan/UBSan selector **59 文件×2=118 PASS**（0 ASan/LSan，2151 recover-mode UBSan 容忍，skip selfhost）。Stage B 独立 harness 已适配最终集成树并在 `06c69c17` 独立复验 **PASS 167/0**（verifier commit `9424ecf2`，`PLATFORM_B_PROOF.md`：clean build 0 warnings/errors `LuaJIT 2.1.1798360141` sha `5495a9675e73dc22198210f6e52cb9810c55e0bca981a0316e0ce0dfb28b038d`、run.sh 58×2=116 RC=0、policy 72/0、matrix 60/3/0、crossbuild 4/1/0、gate ALL PASS、source integrity PASS、doc_check 0；保留历史候选 `a0032a3f` 164/0 记录）；历史 `xi_ssa_m3` trace-built 计数 flake 已通过 M4 测试 helper `jit.off` + 局部断言消除并实测稳定。Stage B 实现日志 `/workspace/luajit3/coord/platform_b_impl.md`、验证日志 `coord/platform_b_verify_logs/`；Stage A/C 历史记录见 `v3/docs/PLATFORM_BASELINE.md`。**未实现 x64-v3/ARM64+Crypto/RV64 RVA23 特性；provisional arm64 已有 QEMU 运行期验证（见 `ARM64_QEMU_VALIDATION.md`），RV64 仍未验证；arm64-crypto 新 baseline 后端仍未实现**。
 
 ### Selfhost standalone seed M0a → M0b → M0c（真实独立 ELF 垂直切片）
 - `v3/kernel/`：自有最小 kernel ABI、堆分配/记账、mark-sweep GC（显式 `KFrame` roots + 临时 root scope）、字符串、原始表，以及 M0b 的 `FUNC`/`CELL`/`TUPLE` 对象/GC/根；不包含或链接宿主 LuaJIT 头/GC/对象/运行时。
@@ -315,6 +323,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 | [`v3/docs/SELFHOST_SEED_M0B.md`](v3/docs/SELFHOST_SEED_M0B.md) / [`v3/docs/SELFHOST_SEED_M0B_PROOF.md`](v3/docs/SELFHOST_SEED_M0B_PROOF.md) | Selfhost standalone seed M0b（默认编译内置路线）：通用数据驱动 VM 引擎、guest IR schema、调用帧/多返回/闭包/GC roots、genericity/linkage/ASan 证据与 H-T1–H-T8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0C.md`](v3/docs/SELFHOST_SEED_M0C.md) / [`v3/docs/SELFHOST_SEED_M0C_PROOF.md`](v3/docs/SELFHOST_SEED_M0C_PROOF.md) | Selfhost standalone seed M0c（可选外部 `VmProgram` loader）：`LJ3VM` 二进制格式、校验器/不变量、CLI `--program`、确定性/安全/ASan/GC 独立 244 checks 验证 |
 | [`v3/docs/PLATFORM_BASELINE.md`](v3/docs/PLATFORM_BASELINE.md) | 平台基线政策 Stage B+C：manifest/schema 校验、旧后端删除与政策拒绝、helper/capability probes、crossbuild/CI 记账、验证记录与诚实边界 |
+| [`v3/docs/ARM64_QEMU_VALIDATION.md`](v3/docs/ARM64_QEMU_VALIDATION.md) | ARM64 QEMU 运行期验证与修复记录：远程 Docker/QEMU 环境、命令与 SHA-256、58×2 全量测试、x64 回归、dual-number/dispatch/hook/XI 修复与诚实边界 |
 | [`v3/docs/V3_DESIGN.md`](v3/docs/V3_DESIGN.md) | 设计约束与长期架构边界 |
 | [`v3/selfhost/README.md`](v3/selfhost/README.md) | Selfhost SSA VM/编译器/TCO 原型说明 |
 | [`v3/docs/selfhost-ssa-report.md`](v3/docs/selfhost-ssa-report.md) | Selfhost 设计、固定点、实测与限制报告 |
@@ -349,7 +358,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   debug/ffi/load/`string.dump` 不完整；缺完整 traceback/变量名/`error(level>=2)` 语义；
   v3 语法仅切片；codec verify smoke 绑定 host `ir0`；TCO 仅支持 `return f()` 形式；
   `dasc` 尚未淘汰。
-- **跨架构运行期**：Stage B 删除 obsolete `x86/arm/ppc/mips/mips64` 的 VM/DynASM/emitter/disassembler 后端文件，并将条件编译/buildvm 裁剪为仅 x64（GC64）+ provisional arm64；默认拒绝 obsolete 目标与 legacy non-GC64 x64，`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 被忽略、不恢复任何已删除后端；Stage C 增加只读 capability 占位记录/前置探测与 fail-closed manifest schema 校验，x64-v3/ARM64 Crypto/RV64 RVA23 新后端仍未实现（manifest 均 `implemented=0`）；仅 x64（default/no-FFI/GC64）运行验证；arm64 仅静态 dasc/buildvm 生成（缺交叉工具链/QEMU），无 ARM64/RV64 运行期验证；legacy `vm_x86` 已删除且不在支持矩阵。实验方向，非 #1092 共识。
+- **跨架构运行期**：Stage B 删除 obsolete `x86/arm/ppc/mips/mips64` 的 VM/DynASM/emitter/disassembler 后端文件，并将条件编译/buildvm 裁剪为仅 x64（GC64）+ provisional arm64；默认拒绝 obsolete 目标与 legacy non-GC64 x64，`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 被忽略、不恢复任何已删除后端；Stage C 增加只读 capability 占位记录/前置探测与 fail-closed manifest schema 校验，x64-v3/ARM64 Crypto/RV64 RVA23 新后端仍未实现（manifest 均 `implemented=0`）；x64（default/no-FFI/GC64）与 provisional arm64 均有运行验证（ARM64 经远程 Docker QEMU `qemu-aarch64-static`：`crossbuild.sh` pass=4 skip=0 fail=0、clean build 0 warnings/errors、`test/v3/run.sh` 58×2=116 RC=0、M0–M4/preload 差分全 PASS、同树 x64 回归 116/116，详见 `ARM64_QEMU_VALIDATION.md`）；arm64 验证仅 QEMU user-mode、非物理硬件，arm64-crypto 新后端仍未实现，RV64 未构建/未验证（`EXPECTED-UNIMPLEMENTED`）；legacy `vm_x86` 已删除且不在支持矩阵。实验方向，非 #1092 共识。
 - **JIT**：仍为官方 trace JIT 增强；治理回退仍有局部 upvalue FNEW/UCLO、
   `math.frexp`、pattern 函数、`table.sort`、coroutine、`print`、`BC_VARGT`、
   cdata/128 位复合等；无 Pattern JIT、无 mcode 断点补丁。

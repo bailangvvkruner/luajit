@@ -2,10 +2,15 @@
 # Independent adversarial verification harness for Platform Baseline Stage B.
 #
 # Candidate scope:
-#   integrated v3-integ HEAD 06c69c17c2f93acb204656907dd631d4eec52b41
+#   integrated baseline 06c69c17c2f93acb204656907dd631d4eec52b41
 #   (Stage B a0032a3f + XI-SSA M4 7b0264f5/9ccbe1e3 + audit fix ce48013e;
 #   final docs 06c69c17; integrated commit epoch 1798360141; historical Stage B candidate a0032a3f
 #   epoch 1798356386 and original removal 760fba53 epoch 1798353162).
+#   Follow-up v3/qemu-arm64-runtime (base 9990ca23, fix f6fbcfe1) adds
+#   provisional ARM64 QEMU runtime validation; the documentation honesty
+#   checks below were updated to require truthful ARM64 QEMU evidence and
+#   retained RV64/arm64-crypto non-claims instead of stale "no ARM64/RV64
+#   runtime validation" wording.
 #   Base dab1c711 on v3-integ. Historical candidate PASS (164 checks) is
 #   preserved in v3/docs/PLATFORM_B_PROOF.md; this harness default targets the
 #   integrated tree while retaining V3_VERIFY_EXPECT_EPOCH override for history.
@@ -1036,21 +1041,23 @@ if [ -z "$MISSING_DOC" ]; then pass "all Stage B/C docs and install page present
 if grep -q 'not #1092 consensus' "$ROOT/v3/docs/PLATFORM_BASELINE.md" && \
    grep -q 'experimental v3 tree cleanup, not an' "$ROOT/v3/docs/PLATFORM_BASELINE.md" && \
    grep -q 'upstream LuaJIT removal' "$ROOT/v3/docs/PLATFORM_BASELINE.md" && \
-   grep -q 'No ARM64/RV64 runtime validation is claimed' "$ROOT/v3/docs/PLATFORM_BASELINE.md" && \
+   grep -q 'ARM64_QEMU_VALIDATION.md' "$ROOT/v3/docs/PLATFORM_BASELINE.md" && \
+   grep -Eq 'RV64 remains unbuilt/unvalidated|RV64.*unvalidated' "$ROOT/v3/docs/PLATFORM_BASELINE.md" && \
    grep -q 'implemented=0' "$ROOT/v3/docs/PLATFORM_BASELINE.md"; then
-  pass "PLATFORM_BASELINE declares experimental/not #1092/not upstream/implemented=0/no ARM64-RV64 runtime"
+  pass "PLATFORM_BASELINE declares experimental/not #1092/not upstream/implemented=0/ARM64 QEMU validation + RV64 unvalidated"
 else
-  fail "PLATFORM_BASELINE missing consensus/upstream/nonclaim/runtime honesty wording"
+  fail "PLATFORM_BASELINE missing consensus/upstream/nonclaim/QEMU/runtime honesty wording"
 fi
-if grep -q '非 #1092 共识' "$ROOT/v3/docs/V3_STATUS.md" && grep -q '不是上游 LuaJIT 删除' "$ROOT/v3/docs/V3_STATUS.md" && grep -q '无.*ARM64/RV64 运行期验证\|ARM64/RV64 运行期验证' "$ROOT/v3/docs/V3_STATUS.md" && grep -q 'implemented=0' "$ROOT/v3/docs/V3_STATUS.md"; then
-  pass "V3_STATUS declares experimental/not #1092/not upstream/implemented=0/no ARM64-RV64 runtime"
+if grep -q '非 #1092 共识' "$ROOT/v3/docs/V3_STATUS.md" && grep -q '不是上游 LuaJIT 删除' "$ROOT/v3/docs/V3_STATUS.md" && grep -q 'ARM64 QEMU 运行期验证' "$ROOT/v3/docs/V3_STATUS.md" && grep -q 'RV64 仍未验证' "$ROOT/v3/docs/V3_STATUS.md" && grep -q 'implemented=0' "$ROOT/v3/docs/V3_STATUS.md"; then
+  pass "V3_STATUS declares experimental/not #1092/not upstream/implemented=0/ARM64 QEMU validation + RV64 unvalidated"
 else
-  fail "V3_STATUS missing consensus/upstream/nonclaim/runtime honesty wording"
+  fail "V3_STATUS missing consensus/upstream/nonclaim/QEMU/runtime honesty wording"
 fi
-if grep -q '非 #1092 共识' "$ROOT/README.md" && grep -Eq '非上游 #1092 共识|不是上游 #1092 共识' "$ROOT/README.md" &&    { grep -q 'No ARM64/RV64' "$ROOT/v3/README.md" || grep -q '无 ARM64/RV64' "$ROOT/v3/README.md"; }; then
-  pass "root/v3 README carry not #1092/not upstream/no ARM64-RV64 runtime non-claims"
+if grep -q '非 #1092 共识' "$ROOT/README.md" && grep -Eq '非上游 #1092 共识|不是上游 #1092 共识' "$ROOT/README.md" && \
+   grep -q 'ARM64_QEMU_VALIDATION.md' "$ROOT/v3/README.md" && grep -q 'RV64 remains untested\|RV64 仍未验证' "$ROOT/v3/README.md"; then
+  pass "root/v3 README carry not #1092/not upstream/ARM64 QEMU validation/RV64 non-claims"
 else
-  fail "root/v3 README non-claim wording missing"
+  fail "root/v3 README non-claim/QEMU honesty wording missing"
 fi
 if grep -q 'implemented=0' "$ROOT/v3/docs/CI_GATE.md" && grep -q 'not #1092 consensus' "$ROOT/v3/docs/CI_GATE.md" && \
    grep -q 'implemented=0' "$ROOT/v3/docs/V3_DESIGN.md" && grep -q '非 #1092' "$ROOT/v3/docs/V3_DESIGN.md" && \

@@ -33,7 +33,13 @@ updated M3 diff 918 checks, `v3/verify_m4/` trace audit 1343 + source/docs
 audit 69, `XI_SSA_M4_PROOF.md`), plus dependency/doc-check audit fixes
 `ce48013e`; independent reviewers then verified the integrated trees: M4 PASS
 on `ce48013e` (commit `e706203e`, `XI_SSA_M4_PROOF.md`) and Stage B PASS
-167/0 on `06c69c17` (commit `9424ecf2`, `PLATFORM_B_PROOF.md` §8). Counts below are the real current-tree counts (58 scripts / 12 xi /
+167/0 on `06c69c17` (commit `9424ecf2`, `PLATFORM_B_PROOF.md` §8). A separate
+follow-up branch `v3/qemu-arm64-runtime` (based on `9990ca23`, code/test fix
+`f6fbcfe1`) adds remote Docker/QEMU ARM64 runtime validation with the retained
+provisional ARM64 backend: clean cross build 0 warnings/errors, QEMU
+`test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload differentials PASS, and same-tree
+x64 regression 116/116 (`ARM64_QEMU_VALIDATION.md`); this is not a new baseline
+backend and RV64 remains untested. Counts below are the real current-tree counts (58 scripts / 12 xi /
 quick 56 / default 116 invocations / ASan 59 files x2 = 118). Lead integrated
 tree validation at `ce48013e` (`LuaJIT 2.1.1798359117`, binary SHA-256
 `77b9f53e…10b3`): clean build 0 warnings/errors, `run.sh` 116/116 RC=0,
@@ -342,8 +348,33 @@ Key facts:
   `x86 mips rv64` accounting `expected_removed=2 expected_unimplemented=1`;
   historical enhancement-tooling all-target `pass=14 skip=5 fail=0` predates
   the policy cutover and is not a live support claim.
-- Full cross/QEMU execution remains environment-dependent; build success and
-  tiny smoke are not a replacement for the architecture runtime test matrix.
+- **ARM64 QEMU follow-up validation** (`v3/qemu-arm64-runtime`, base
+  `9990ca23`, code/test fix `f6fbcfe1`): remote Docker container
+  `lj3-qemu-arm64` (`owbuild-builder:bookworm` + `qemu-user-static` +
+  `gcc-aarch64-linux-gnu`/`libc6-dev-arm64-cross`), clean synced tree with
+  `.relver=1798360813`, serial build `make BUILDMODE=static TARGET_SYS=Linux
+  HOST_CC=gcc CROSS=aarch64-linux-gnu- TARGET_STRIP=:` → 0 warnings/errors,
+  `LuaJIT 2.1.1798360813`, ELF SHA-256
+  `058dc859edcf4edee2d8080d12363335666a9fb0d42dd86dd356435ff4cda5dd`.
+  With `/tmp/qemu-luajit` wrapper
+  (`exec qemu-aarch64-static -L /usr/aarch64-linux-gnu /workspace/src/luajit
+  "$@"`) and `LUAJIT=/tmp/qemu-luajit`, `test/v3/run.sh` gives **58×2=116
+  RC=0**; M0/M1/M2/preload/M3/M4 differentials 13410/8442/5262/1131/918/2046
+  PASS both modes; `crossbuild.sh` with cross toolchain
+  **pass=4 skip=0 fail=0**; same-tree x64 clean build regression (separate copy
+  in the container, same `.relver`) 0 warnings/errors, SHA-256
+  `c60c2d1c4b587f4943f285be1efef0b8fd77d47c8f863559fd90ed583f856331`,
+  `run.sh` 116/116 RC=0. Fixes: appended normal-opcode dispatch ranges,
+  `vm_arm64.dasc` trace-exit hook `TMP1` dispatch, dual-number `numberVnum`
+  FFI bitop operands, `#if LJ_DUALNUM` XI integer ops/UNM, dual-number
+  serializer/preload test expectations. ARM64 QEMU did not run ASan/UBSan;
+  health/limits and logs are in `ARM64_QEMU_VALIDATION.md`; the container is
+  removed and remote processes checked after validation; all commands used
+  remote-internal `timeout` + external serial `flock`.
+- Full cross/QEMU execution remains environment-dependent; ARM64 QEMU is now
+  manually validated on the remote builder, but there is no automated
+  per-commit RV64/ARM64 baseline runtime CI matrix, and build success/tiny
+  smoke alone would not replace a runtime test matrix.
 
 ## 7. Platform policy and Stage C capability probes
 
@@ -480,7 +511,11 @@ so offline use requires a prebuilt image containing the same packages.
 - Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
   can only validate static preprocessing/DynASM/buildvm generation without the
   corresponding toolchains. Stage B deleted obsolete x86/arm/ppc/mips/mips64
-  backends, so only x64 and arm64 can be built or statically generated.
+  backends, so only x64 and arm64 can be built or statically generated. ARM64
+  QEMU user-mode runtime validation is recorded on `v3/qemu-arm64-runtime`
+  (`ARM64_QEMU_VALIDATION.md`) including full `test/v3` and M0–M4/preload;
+  physical ARM64 hardware, ARM64 ASan/UBSan, ARM64 Crypto backend and RV64
+  runtime remain unvalidated/unimplemented.
 - Seed M0a/M0b/M0c are vertical slices, not official-bytecode guest VMs or
   bootstrap fixed points; build-time generator/verifier/oracle still requires
   host LuaJIT. Current default remains M0b compiled-in generated data
@@ -494,8 +529,12 @@ so offline use requires a prebuilt image containing the same packages.
   (`v3/platform_baseline.tsv` marks all `implemented=0`); Stage C probes are
   read-only prerequisite reports and never claim runtime/JIT/backend support.
   Stage B deleted the obsolete x86/arm/ppc/mips/mips64 backends and their
-  host buildvm branches; this experimental v3 policy is not #1092 consensus and
-  claims no ARM64/RV64 runtime validation.
+  host buildvm branches; this experimental v3 policy is not #1092 consensus.
+  Stage B's own validation was x64 runtime + static ARM64; a later follow-up
+  `v3/qemu-arm64-runtime` validated the retained provisional ARM64 backend under
+  QEMU user-mode (`ARM64_QEMU_VALIDATION.md`), without implementing
+  `arm64-crypto` or validating RV64. `PLATFORM_B_PROOF.md` etc. retain their
+  historical scope.
 - The native x64 build matrix covers GC64 variants (`default`/`noffi`/`gc64`)
   only; `LUAJIT_DISABLE_GC64` selected legacy non-GC64 x64 (`vm_x86.dasc`),
   which was deleted in Stage B and is rejected by `src/Makefile`/`src/lj_arch.h`;

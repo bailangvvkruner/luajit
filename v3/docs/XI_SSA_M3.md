@@ -31,7 +31,10 @@ upvalues, calls, allocations, multi-returns, metamethods, branches, side exits
 or side traces inside generated traces; those remain on the M2 sidecar
 interpreter or original bytecode. It is **not** serialized XI IR and does not
 remove `dasc`, `selfhost`, the bytecode VM or any existing JIT fallback.
-Validation is on **remote x64 Linux only**; arm64/rv64 runtime behavior remains
+Initial validation is on **remote x64 Linux only**; arm64/rv64 runtime behavior
+was unverified at that time. A later ARM64 QEMU validation branch
+(`v3/qemu-arm64-runtime`, base `9990ca23`) passes M3 differential 918 checks in
+both modes under QEMU user-mode (see `ARM64_QEMU_VALIDATION.md`); RV64 remains
 unverified.
 
 ## API and statistics
@@ -196,13 +199,17 @@ Compile abort/rejection never commits mcode or patches bytecode.
   modes with identical stdout; `v3/verify_m3/trace_audit.lua` 674 checks / 0
   failures; full `test/v3/run.sh` 56×2 = 112 invocations RC=0; ASan/UBSan
   selector 57 files x2 = 114 PASS (`V3_ASAN_SKIP_SELFHOST=1`); `doc_check.sh`
-  failures=0.  Limits remain: x64 remote only, closed numeric-loop subset, no
-  `LUAJIT_ENABLE_CHECKHOOK`, selfhost gate not independently rerun, trace
-  authenticity based on source audit + `jit.util`, no performance/warmup/
-  zero-bytecode claim.  Full record: `XI_SSA_M3_PROOF.md`,
+  failures=0.  Initial validation was x64 remote only; a later ARM64 QEMU
+  branch passes M3 diff 918 checks both modes (`ARM64_QEMU_VALIDATION.md`).
+  Limits remain: closed numeric-loop subset, no `LUAJIT_ENABLE_CHECKHOOK`,
+  selfhost gate not independently rerun on M3 proof, trace authenticity based
+  on source audit + `jit.util`, no performance/warmup/zero-bytecode claim, no
+  RV64 validation.  Full record: `XI_SSA_M3_PROOF.md`,
   `/workspace/luajit3/coord/xi_m3_track.md`.
   Implementation report: `/workspace/luajit3/coord/xi_m3_impl.md`.
 - Known limits: LUAJIT_ENABLE_CHECKHOOK is not integrated into the XI builder
   (default builds do not enable it); line hooks resume on guard exits but
-  in-trace iterations skip line events like ordinary LuaJIT traces. Only x64
-  remote execution is validated.
+  in-trace iterations skip line events like ordinary LuaJIT traces. Initial
+  proof validated x64 remote execution; later ARM64 QEMU validation passes this
+  closed numeric-loop subsystem (`ARM64_QEMU_VALIDATION.md`), while RV64 and
+  new arm64-crypto baseline runtime remain unvalidated/unimplemented.

@@ -185,5 +185,7 @@ tests.
   `startins` when available; unresolved patches (for example after a trace was
   flushed while stale patched bytecode remains) fail closed. Dumping an existing
   sidecar after JIT patching uses normalized bytecode and stable fingerprint.
-- Same-build x64 validation only; ARM64/RV64 runtime and cross-arch blob
-  interchange are unverified.
+- Initial validation was same-build x64 only; cross-arch blob interchange is
+  still unverified. Later ARM64 QEMU validation passes the preload
+  differential 1131 checks both modes with dual-number fingerprint
+  expectations adapted (`ARM64_QEMU_VALIDATION.md`); RV64 remains untested.

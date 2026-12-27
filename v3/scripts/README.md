@@ -256,7 +256,12 @@ ignored and cannot restore overrides. `V3_CROSS_MODE=auto` (default) does a
 full native build for the host target, a full cross build + qemu smoke when a
 cross toolchain is detected, and otherwise explicitly `SKIP`s the full build and
 runs static VM generation validation. `V3_CROSS_MODE=static` runs only static
-validation. A 64-bit host compiler/toolchain is required.
+validation. A 64-bit host compiler/toolchain is required. With an ARM64 cross
+toolchain and `qemu-aarch64-static` installed (remote Docker QEMU validation
+container), `crossbuild.sh` reports `pass=4 skip=0 fail=0` and runs the ARM64
+full build + QEMU smoke; without them it keeps `pass=4 skip=1 fail=0` (static
+ARM64 generation only). See `docs/ARM64_QEMU_VALIDATION.md` for the recorded
+remote validation, `timeout`/cleanup protocol and limits.
 
 | Variable | Meaning |
 |---|---|

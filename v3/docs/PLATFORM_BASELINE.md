@@ -80,9 +80,12 @@ the valid manifest is preserved.
   diagnostics. `LUAJIT_ALLOW_OBSOLETE_TARGET=1` no longer restores a removed
   backend: there is no compatibility override, and the old warning-only path is
   gone.
-- Default x64 (GC64) and provisional arm64 remain buildable; x64 GC64 is the
-  only full native runtime target validated here, while arm64 has static
-  DynASM/buildvm generation coverage only.
+- Default x64 (GC64) and provisional arm64 remain buildable. Stage B's own
+  validation covered x64 GC64 native runtime plus arm64 static
+  DynASM/buildvm generation only; the later `v3/qemu-arm64-runtime` branch adds
+  ARM64 QEMU user-mode runtime validation of the retained existing backend
+  (see `ARM64_QEMU_VALIDATION.md`) without implementing the planned
+  `arm64-crypto` baseline backend.
 - `v3/scripts/crossbuild.sh` defaults to `x64 arm64`:
   - `rv64` is reported as `EXPECTED-UNIMPLEMENTED` (policy-only, no build, never
     PASS/SKIP);
@@ -181,7 +184,10 @@ Remote x64 Docker builder (`luajit3_platform_c`, serialized with
   `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0`,
   `CROSSBUILD CHECKS PASSED` (x64 native full+smoke; arm64 full cross SKIP with
   no cross toolchain, static dasc/buildvm generation PASS; static generation is
-  not runtime validation).
+  not runtime validation). Later, on the ARM64 QEMU validation container with a
+  cross toolchain and `qemu-aarch64-static`, `crossbuild.sh` reported
+  `pass=4 skip=0 fail=0` (ARM64 full cross + QEMU smoke PASS); the default
+  no-toolchain environment still honestly skips ARM64 runtime.
 - `bash v3/scripts/matrix.sh`: `pass=60 skip=3 fail=0`,
   `MATRIX CHECKS PASSED` (default/noffi/gc64).
 - `bash v3/scripts/doc_check.sh`: `failures=0`, `DOC CHECK PASSED`.
@@ -244,7 +250,9 @@ Remote x64 Docker builder workspace `luajit3_platform_b` (serialized with
   expected_removed=0 expected_unimplemented=0`, `CROSSBUILD CHECKS PASSED`
   (x64 native full+smoke PASS; arm64 full cross SKIP with no cross toolchain;
   arm64 static preprocessor and dasc/buildvm generation PASS; static
-  generation is not runtime validation).
+  generation is not runtime validation). Follow-up `v3/qemu-arm64-runtime` adds
+  ARM64 QEMU runtime validation (clean cross build, run.sh 116/116, M0–M4/preload
+  differentials, same-tree x64 regression 116/116; `ARM64_QEMU_VALIDATION.md`).
 - `bash v3/scripts/doc_check.sh`: `failures=0`, `DOC CHECK PASSED`.
 - `V3_CHECK_LJ2=0 V3_CHECK_LJ3=0 V3_CHECK_51=0 V3_CHECK_BENCH=0
   V3_CHECK_SELFHOST=1 V3_CHECK_DOCS=1 ./v3/scripts/gate.sh ./src/luajit`:
@@ -276,10 +284,19 @@ Remote x64 Docker builder workspace `luajit3_platform_b` (serialized with
   DynASM backend source; the only build-policy change is the explicit Makefile
   rejection of fake `rv64` selection. Stage B itself removes obsolete backends
   and does not implement any new baseline feature.
-- No ARM64/RV64 runtime or QEMU validation was performed here; only x64 native
-  runtime, static arm64 DynASM/buildvm generation, and read-only prerequisite
-  probes were checked. Static generation and probe facts are not runtime proof.
-  No ARM64/RV64 runtime validation is claimed.
+- Stage B itself performed no ARM64/RV64 runtime or QEMU validation; its own
+  checks covered x64 native runtime, static arm64 DynASM/buildvm generation, and
+  read-only prerequisite probes. Static generation and probe facts are not
+  runtime proof. A later follow-up branch (`v3/qemu-arm64-runtime`, based on
+  `v3-integ` `9990ca23`) separately validated the retained provisional arm64
+  backend under QEMU user-mode on the remote Docker builder: clean cross build
+  0 warnings/errors, `test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload
+  differentials, and same-tree x64 regression 116/116; details/limits are in
+  `ARM64_QEMU_VALIDATION.md`. That validation does not implement
+  `arm64-crypto`, is not physical-hardware validation, and did not validate
+  RV64; RV64 remains unbuilt/unvalidated and `EXPECTED-UNIMPLEMENTED`.
+  `PLATFORM_B_PROOF.md`/`PLATFORM_C_PROOF.md` preserve their historical Stage B/C
+  scope statements about the earlier x64/static-arm64 validation.
 - No XI-SSA, seed or runtime feature semantics were changed by this slice;
   Stage B only removes dead target backends/conditionals and updates the
   platform policy/tests/docs.

@@ -20,8 +20,11 @@ execution in traces, table PHIs/loop-carried tables, table loads as bases,
 dynamic key expressions, boolean PHIs/`NOT`, body branches, nested/multiple
 loops, returns inside the traced loop, or side traces. M4 is **not** full
 LuaJIT 3.0, not a new VM, not zero-warmup/zero-bytecode execution, and makes
-no performance claim. Validation is remote x64 Linux only; arm64/rv64 runtime
-behavior remains unverified. M3's historical scope and independent proof
+no performance claim. Initial M4 validation was remote x64 Linux only;
+arm64/rv64 runtime behavior was unverified at that time. A later post-M4
+follow-up branch (`v3/qemu-arm64-runtime`, based on `9990ca23`) passes the M4
+differential 2046 checks in both modes under ARM64 QEMU user-mode; RV64 remains
+unverified. See `ARM64_QEMU_VALIDATION.md`. M3's historical scope and independent proof
 remain in `XI_SSA_M3.md`/`XI_SSA_M3_PROOF.md`; this document describes the M4
 extension layered on the same sidecar/API.
 
@@ -282,11 +285,16 @@ policy 72/0; matrix 60/3/0; crossbuild 4/1/0; seed/M0c PASS; gate
 re-verification result is recorded in `XI_SSA_M4_PROOF.md`.
 
 Honest limits remain: closed read-only-table numeric-loop root trace subset
-only; x64 remote runtime validation only; arm64/rv64 runtime/QEMU untested;
+only; initial M4/independent proof validation was remote x64 runtime only, and
+the later post-M4 ARM64 QEMU pass covers this same diff both modes (RV64 is
+still untested; no physical-hardware/no new ARM64 baseline claim);
 recover-mode UBSan tolerated (strict zero-UB untested); `LUAJIT_ENABLE_CHECKHOOK`
 untested; no performance/zero-bytecode/zero-warmup/full-LuaJIT-3.0 claim; no
 side traces, stores, allocations, calls, globals, upvalue writes, metamethod
 trace ops, varargs, or numeric `for` loops.
 
 No claim is made for performance, zero warmup, zero bytecode execution, full
-LuaJIT 3.0 compatibility, or non-x64 runtime validation.
+LuaJIT 3.0 compatibility, RV64/new baseline runtime validation, or physical
+ARM64 hardware validation. `ARM64_QEMU_VALIDATION.md` records the post-M4
+ARM64 QEMU run; `XI_SSA_M4_PROOF.md` remains the historical x64 verification
+record.

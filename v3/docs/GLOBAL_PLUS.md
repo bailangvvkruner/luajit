@@ -377,8 +377,12 @@ Interpretation:
   definitely `package.loaded[root]` or a resolved require alias; tables with
   metatables and non-table intermediates are intentionally skipped.
 - **Other VM backends**: dynamic `BC_KCDATA` tag decoding was ported to all
-  `vm_*.dasc` backends, but only x64 was built and tested in this environment;
-  non-x64 builds should be smoke-tested when those targets are built.
+  then-existing `vm_*.dasc` backends during this feature's initial work, but
+  only x64 was built and tested then. Stage B later deleted the obsolete
+  x86/arm/ppc/mips/mips64 backends; the retained provisional ARM64 backend was
+  subsequently runtime-validated under QEMU on the full `test/v3` suite
+  (including Global+ tests; see `ARM64_QEMU_VALIDATION.md`). RV64/new baseline
+  backends remain unimplemented/unvalidated.
 - **Mode scope**: Global+ state lives in `global_State` (per VM) rather than
   per source/LexState; changing mode while nested loads/chunks are active is
   not intended. `luaJIT_setglobalplus` is the supported embedded switch.
