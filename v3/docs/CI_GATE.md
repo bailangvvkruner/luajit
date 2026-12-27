@@ -15,15 +15,22 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current code base for this document is `v3-integ` after the XI preload
+Historical code base for this document is `v3-integ` after the XI preload
 fix/harness, selfhost seed M0c, platform baseline Stage A+C merges (with Stage C
 schema/capability fix `v3/platform-baseline-probe-fix`), and the XI-SSA M3
 merge with integration fixes and independent verification PASS on the
 integrated tree (independent 909-check differential harness + 674-check trace
-audit; original candidate failed 2 independent probes). Counts below
-were measured directly from the current tree; runtime pass results are marked as
-reported by implementation/independent verification runs or the lead remote
-validation (historical snapshots are labeled with their commits).
+audit; original candidate failed 2 independent probes). The current
+implementation branch `v3/core-xi-m4` (based on `v3-integ` `dab1c711`) adds the
+XI-SSA M4 read-only table-load loop JIT slice. Counts below are the real
+current-tree counts (58 scripts / 12 xi / quick 56 / default 116 invocations /
+ASan 59 files x2 = 118), including implementation-owned
+`test/v3/xi_ssa_m4_diff.lua`; the independent verifier branch replaces/owns
+that harness plus proof on the verify branch (same pattern as M3).
+Runtime
+pass results are marked as reported by implementation/independent verification
+runs or the lead remote validation (historical snapshots are labeled with their
+commits).
 
 Concurrency/lock/timeout expectations: the scripts are strictly serial
 internally and do not acquire a lock themselves. On a shared builder or CI
@@ -112,20 +119,21 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The current tree has **56 scripts**:
+`pattern_redos.lua`). The final M4 tree has **58 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 + `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
 `global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
-`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 10
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 12
 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`,
 `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`,
-`xi_ssa_m3_diff`).
+`xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff` [implementation-owned; verifier replaces/owns]).
 The two internal benchmarks are `pattern_bench.lua` and
-`global_plus_microbench.lua`; default gate runs all 56 in both modes
-(112 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 54 in both
-modes (108 invocations) and prints `SKIP` lines for the two benchmarks.
+`global_plus_microbench.lua`; default gate runs all 58 in both modes
+(116 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 56 in both
+modes (112 invocations) and prints `SKIP` lines for the two benchmarks.
+
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
 default and `-joff` modes; mismatches fail the gate. `v3/tests/jit_*.lua` has
 **9 tests** at base (see section 2 order 5): they run in default and `-joff`
@@ -177,7 +185,7 @@ Modes:
 - Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
   `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
   `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
-  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 54 non-benchmark
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 56 non-benchmark
   `test/v3/*.lua` scripts in default + `-joff` (internal benchmarks print
   `SKIP`).
 
@@ -216,8 +224,10 @@ Notes:
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 57 files x 2 modes (114 invocations/
-  PASS expected on the current tree; including the ten `xi_ssa_*.lua` files).
+  the slow ~469s suite). This resolves to 59 files x 2 modes (118 invocations/
+  PASS expected on the current tree; including the twelve `xi_ssa_*.lua` files;
+  implementation-owned `xi_ssa_m4_diff.lua` is replaced/owned by the independent
+  verifier branch on verification).
   `ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and
   `dump_compat.lua` are covered by the normal gate only and are not selected by
   `asan.sh`.
