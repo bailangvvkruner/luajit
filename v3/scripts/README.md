@@ -19,8 +19,10 @@ Files:
   `LUAJIT_ALLOW_OBSOLETE_TARGET=1` restores legacy compatibility path with warning.
 - `platform_policy.sh` / `test_platform_policy.sh` — read-only manifest query
   and capability-probe helper (`list`, `describe`, `is-baseline`, `is-obsolete`,
-  `capabilities`, `capability`, `expect-unimplemented`, `probe`) plus 55-check
-  Stage A/C policy/build-rejection/capability-probe/crossbuild-accounting tests.
+  `capabilities`, `capability`, `expect-unimplemented`, `probe`) with fail-closed
+  manifest schema validation, plus 70-check Stage A/C policy/build-rejection/
+  capability-probe/crossbuild-accounting/manifest-negative tests (Stage C
+  initial candidate was 55 checks).
 - `../docs/PLATFORM_BASELINE.md` — Stage A policy, Stage C capability
   placeholders/probes, manifest and honest limits.
 - `matrix.sh` — native x64 build-variant matrix (`default`, `noffi`, `gc64`)
@@ -50,7 +52,9 @@ coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 
 Current code tree for this README is `v3-integ` at the Preload merge
 (XI-SSA M2 + preload tooling + selfhost standalone seed M0b + platform
-policy Stage A merged; docs/cleanup commits afterward): `test/v3/` has 53 scripts (51 correctness/wrapper scripts + 2
+policy Stage A merged; docs/cleanup commits afterward) plus the Stage C
+capability placeholder/probe/schema-validation candidate branch
+(`v3/platform-baseline-probe-fix`): `test/v3/` has 53 scripts (51 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
 `xi_ssa_m1_diff`/`xi_ssa_m2_diff`), `v3/tests/jit_*.lua` has 9 JIT tests, and
 `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
@@ -277,7 +281,13 @@ Behavior and build facts:
 ### `platform_policy.sh` / Stage C probes
 
 `platform_policy.sh` reads `v3/platform_baseline.tsv` only (no builds or
-mutations). Besides the Stage A `list`/`describe`/`is-baseline`/`is-obsolete`/
+mutations). It validates the manifest schema before every command and fails
+closed (nonzero + diagnostic) on a missing/malformed header, empty/comment-only
+manifest, wrong field count, invalid statuses, duplicate id/arch/capability id,
+non-numeric implementation fields, `implemented!=0`/`capability_implemented!=0`
+for `planned_unimplemented`, or inconsistent capability fields. `capabilities`
+derives baseline/implemented/obsolete/capability-implemented lists from the
+manifest. Besides the Stage A `list`/`describe`/`is-baseline`/`is-obsolete`/
 `capabilities` queries it provides:
 
 - `capability x64_v3|arm64_crypto|rv64_rva23` (also target/arch aliases) —
@@ -304,6 +314,12 @@ mutations). Besides the Stage A `list`/`describe`/`is-baseline`/`is-obsolete`/
   `jit.version`, VM/JIT codegen or object-format selection. `src/Makefile`
   rejects explicit `TARGET_LJARCH=rv64` selection with an unimplemented
   diagnostic; there is no `LUAJIT_ARCH_RISCV64`/`vm_rv64.dasc`/`dasm_rv64.lua`.
+- `test_platform_policy.sh` (70 checks) additionally exercises default
+  rejection and override warnings for all five obsolete targets plus legacy
+  non-GC64 x64, detects `CC`/`gcc`/`clang`/`cc`, and runs isolated negative
+  manifest tests (truncated, comment-only, tampered `implemented=1`/
+  `capability_implemented=1`, duplicate rows) without mutating the real
+  manifest.
 
 ### `matrix.sh`
 

@@ -43,10 +43,23 @@ v3/scripts/platform_policy.sh probe rv64
 
 `capabilities`/`capability`/`probe` output always reports
 `status=planned/unimplemented`, `implemented=0`, `runtime_support=no`,
-`jit_support=no` and `backend_support=no` for all three baseline capabilities.
-The helper never reports an implemented baseline target and exits nonzero for
-unknown targets/capabilities. It does not change `jit.arch`/`jit.version` or
-any object-format path; existing x64 runtime still reports `jit.arch == "x64"`.
+`jit_support=no` and `backend_support=no` for all three baseline capabilities
+on the valid manifest. The helper never reports an implemented baseline target
+and exits nonzero for unknown targets/capabilities. It does not change
+`jit.arch`/`jit.version` or any object-format path; existing x64 runtime still
+reports `jit.arch == "x64"`.
+
+Before serving any command, `platform_policy.sh` validates the manifest schema
+and fails closed with a nonzero exit/diagnostic on malformed or contradictory
+data: missing/malformed 11-field header, empty/comment-only manifest, data rows
+with a field count other than 11, unknown baseline/obsolete/capability statuses,
+duplicate `id`/`arch_token`/`capability_id`, non-numeric implementation fields,
+`implemented!=0` or `capability_implemented!=0` for `planned_unimplemented`, or
+inconsistent `capability_id`/`capability_status`/`implemented`/
+`capability_implemented` combinations. `capabilities` derives the baseline
+targets, implemented baseline targets, capability implemented targets and
+obsolete target list from the manifest rather than hardcoding them; output for
+the valid manifest is preserved.
 
 ## 2. Stage A build/crossbuild behavior
 
@@ -110,16 +123,24 @@ Stage C is deliberately read-only/non-behavioral:
 `v3/scripts/test_platform_policy.sh` covers Stage A rejection/override/
 crossbuild accounting plus the Stage C capability records, probes, RV64
 negative checks, source non-leak checks and `implemented=0` non-claims
-(55 checks total).
+(70 checks total). Default make rejection and override-warning checks cover all
+five obsolete targets (`x86`, `arm`, `ppc`, `mips`, `mips64`) and legacy
+non-GC64 x64, using `CC`/detected `gcc`/`clang`/`cc` rather than a hardcoded
+compiler. Isolated negative manifest tests cover truncated, comment-only,
+tampered `implemented=1`/`capability_implemented=1` and duplicate rows without
+mutating the real manifest.
 
 ## 4. Validation record
 
+### 4.1 Initial Stage C candidate (historical)
+
 Remote x64 Docker builder (`luajit3_platform_c`, serialized with
 `flock`/`timeout`, clean build after sync; branch
-`v3/platform-baseline-probe`):
+`v3/platform-baseline-probe`, candidate `f935cd9`):
 
 - `bash v3/scripts/test_platform_policy.sh`: `pass=55 fail=0`,
-  `PLATFORM POLICY TESTS PASSED`.
+  `PLATFORM POLICY TESTS PASSED` (historical initial Stage C suite; extended
+  to 70 checks on the fix branch below).
 - `make clean && make -j8`: rc 0, x64 GC64 bootstrap built as
   `LuaJIT 2.1.<commit-epoch>`; runtime check `jit.arch == "x64"`.
 - Capability probe/check evidence (`platform_c_capability.log`):
@@ -157,6 +178,19 @@ Remote x64 Docker builder (`luajit3_platform_c`, serialized with
   `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0`; matrix
   `pass=60 skip=3 fail=0`; explicit `x86 mips rv64` accounting
   `expected_removed=2 expected_unimplemented=1`.
+
+### 4.2 Fix branch validation (`v3/platform-baseline-probe-fix`)
+
+Remote x64 Docker builder workspace `luajit3_platform_c_fix` (serialized with
+`flock`/`timeout`, clean build after sync; logs under
+`/workspace/luajit3/coord/platform_c_fix_logs/`):
+
+- `bash v3/scripts/test_platform_policy.sh`: `pass=70 fail=0`,
+  `PLATFORM POLICY TESTS PASSED` (includes malformed/tampered manifest negative
+  tests and all obsolete-target rejection/override checks).
+- Full clean build, `doc_check.sh`, default `crossbuild.sh` and independent
+  verifier harness results are recorded in the fix report
+  `/workspace/luajit3/coord/platform_c_fix.md` and the corresponding logs.
 
 ## 5. Honest boundaries / non-claims
 
