@@ -20,8 +20,9 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
   quiet host.
 - No dedicated-hardware performance claim is made. Functional smoke evidence
   lives outside the repository under `/workspace/luajit3/coord/x64/bench_logs/`
-  (`bench_smoke.log` for the initial W1 smoke and `c1_*.log` for the W1b C1
-  runs); the low-load shared-builder timing runs and their raw TSV/meta/
+  (`bench_smoke.log` for the initial W1 smoke, `c1_*.log` for the W1b C1
+  runs, and `m6_*.log` for the post-M6 G2b follow-up); the low-load
+  shared-builder timing runs and their raw TSV/meta/
   summary/digest files are recorded under `v3/bench/results/` and summarized
   below with explicit host/load caveats.
 
@@ -49,15 +50,16 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
   coverage workload.
 - `v3/bench/table_store_loop.lua` — local table stores inside a numeric loop
   with immediate read-back; isolates the store blocker from per-iteration
-  allocation, calls, and strings. M2 supports local table stores; closed M5
-  XI JIT rejects the loop shape.
+  allocation, calls, and strings. M2 supports local table stores; M5 XI JIT
+  rejected the shape; M6 effect-safe raw table-store loop JIT accepts it.
 - `v3/bench/table_alloc_loop.lua` — per-iteration local table allocation,
   writes, and read-back; separates allocation from store-to-existing-table.
-  M2 supports it; closed M5 XI JIT rejects the loop shape.
+  M2 supports it; closed M5/M6 XI JIT reject this loop shape (M6 rejects
+  with its table-store loop eligibility message).
 - `v3/bench/call_helper_loop.lua` — numeric loop calling a local Lua helper
   through an upvalue; isolates the helper-call blocker. M2 compiles the call
-  but falls back/deopts when the helper is not an XI wrapper; closed M5 XI JIT
-  rejects calls inside the loop.
+  but falls back/deopts when the helper is not an XI wrapper; closed M5/M6
+  XI JIT reject calls inside the loop.
 - `v3/bench/string_ops_loop.lua` — bounded string concatenation + length loop
   (`CAT` + `LEN`, no `string.format`/global/CALL confound); deterministic
   checksum depends on every generated length.
@@ -120,7 +122,7 @@ fabricated as zero); `status=SKIP` is honest unsupported/rejected mode,
 | `wall_sec` | outer shell wall time for the driver process (includes startup/setup/compile/execution) |
 | `status`, `reason`, `n`, `checksum`, `expected_checksum`, `verify` | `OK`/`SKIP`/`FAIL`, sanitized reason, selected workload `n`, actual/expected deterministic checksum, `ok`/`fail`/`skip` |
 | `xi_compiled`, `xi_rejected`, `xi_fallbacks`, `xi_midfallbacks`, `xi_deopts`, `xi_executed`, `xi_insns`, `xi_reused` | `xi.stats()` M2 sidecar counters (`-1` when `jit.xi` is unavailable) |
-| `jit_compile_attempts`, `jit_compile_rejections`, `jit_trace_built`, `jit_trace_aborts` | `xi.jit.stats()` M4 XI-JIT counters (`-1` when unavailable) |
+| `jit_compile_attempts`, `jit_compile_rejections`, `jit_trace_built`, `jit_trace_aborts` | `xi.jit.stats()` M4/M5/M6 XI-JIT counters (`-1` when unavailable) |
 | `jit_on`, `jit_started`, `jit_compiled`, `jit_aborted`, `jit_mcode_retry`, `jit_blacklisted`, `jit_penalties`, `jit_links_loop`, `jit_links_total` | `jit.status()` and `jit.util.stats()` trace/fallback telemetry (`-1` when absent) |
 | `xi_compile_wall_sec`, `exec_wall_sec`, `exec_cpu_sec`, `clock_source` | compile wall around `xi.compile`/`xi.jit.compile`, execution wall/cpu around the workload call, and clock source (`monotonic_ffi` or `os_clock`) |
 | `mcode_bytes`, `trace_count`, `ir_instructions`, `mem_kb` | optional `jit.util.vmstats({objects=false})` JIT totals and `collectgarbage("count")` (available where the API exists) |
@@ -155,8 +157,8 @@ reference default/`-joff`/XI combinations when `LUAJIT_REF` is configured.
 Official LuaJIT 2.1 has no `jit.xi`, so reference XI rows are expected to be
 `SKIP` with `jit_xi_unavailable` rather than fabricated. `xi.compile` rows
 report M2 sidecar acceptance/fallback/deopt; `xi_jit` rows report the current
-M5-branch/PHI bridge's static eligibility acceptance/rejection and trace
-build/abort counters.
+M5-branch/PHI and M6 effect-safe table-store bridge's static eligibility
+acceptance/rejection and trace build/abort counters.
 
 ## Environment requirements and remote workflow
 
@@ -178,7 +180,7 @@ build/abort counters.
 
 - Nine small self-contained workloads only; no external arena/suite programs
   or I/O/file-system workloads are included.
-- XI coverage is limited to the current M2/M4/M5 closed shapes; the harness
+- XI coverage is limited to the current M2/M4/M5/M6 closed shapes; the harness
   intentionally reports rejects/skips instead of widening semantics.
 - `string_ops_loop` uses `CAT` + `LEN` only (no `string.format`/global/CALL)
   so it isolates string-op rejection rather than the call/global blocker;
@@ -198,9 +200,9 @@ build/abort counters.
   `bench_quiet_baseline*.log`); the committed baseline raw remains under
   `v3/bench/results/`. The W1b C1 evidence is in `v3/bench/results/x64_c1_*`
   and logs are in `/workspace/luajit3/coord/x64/bench_logs/c1_*`.
-- Recommended next measurement after M6: rerun the C1 timing suite on a quiet
-  x64 host with the new slice, using the same `QUICK=0 REPEAT=3` (or more)
-  discipline and comparing against `x64_c1_timing.tsv` including compile
+- Post-M6 timing follow-up is recorded below (`x64_m6_*`); repeat it on a
+  quieter/dedicated x64 host before any C4 promotion, using `QUICK=0 REPEAT=3`
+  (or more) and comparing against `x64_c1_timing.tsv` including compile
   rejections, fallback/midfallback/deopt, trace build/abort, and checksums.
 
 ## Initial recorded low-load baseline (lead follow-up, 2026-12-27)
@@ -465,23 +467,167 @@ prefers to target the already-measured active runtime fallback first, choose
 `call_helper_loop`. Do not promote to default before C2-C4 gates; no default
 behavior change is proposed here.
 
-## M6 follow-up gate result (2026-12-27)
+## M6 post-merge benchmark follow-up (G2b, 2026-12-27)
 
-M6 (`src/lj_xi*` effect-safe raw table-store loop JIT; frozen candidate
-`8d9f006a`, independent verifier PASS `8c7693c0`, merged `17a87fff`) addresses
-the C1 #1 measured blocker on the isolated `table_store_loop` workload. On the
-merged tree, lead remote x64 QUICK functional run (`LUAJIT_CUR=./src/luajit`,
-binary `LuaJIT 2.1.1798371001` SHA-256
-`874eec82fd0ec8b3311115c69e13c0a27cc28e27e3d10fe946b4612fddcbbd71`) reported
-`runs=108 ok=42 skip=66 fail=0`; `table_store_loop` moved from M5 compile
-rejection (`SKIP XI IR is not eligible for M5 branch/PHI loop JIT`) to M6
-accepted XI JIT with `compile_rejections=0`, `trace_built=1`,
-`trace_aborts=0`, loop-linked trace, `trace_count=1`, and exact checksums
-`49906` (n=1000) / `9999864` (n=200000); `-joff` is accepted with no trace.
-`numeric_loop`, `table_read_loop`, `branch_phi_loop`, and
-`fallback_coercion` remain semantically exact; `mixed_workload` still rejects
-at the lowerer (`CAT`/`LEN`), and `table_alloc_loop`, `call_helper_loop`,
-`string_ops_loop` remain honest rejects. This is a measured blocker reduction
-for the store shape only; calls/deopt/coercion/allocation/string blockers and
-quiet-host timing/speedup claims remain open (no timing rerun in this
-follow-up; see `XI_SSA_M6_PROOF.md` for independent gate evidence).
+This section records the W1 post-M6 functional/timing follow-up on merged
+`v3-integ` base `4d1b67b6` (M6 candidate `8d9f006a`, independent verify
+`8c7693c0`, merge `17a87fff`). It augments the lead's quick gate result and is
+W1 self-run evidence only; lead/W3 review remains required. It is not a
+dedicated-hardware benchmark, default-promotion, full-3.0, or speedup claim.
+
+### Identity, host, and artifacts
+
+- **Worktree/branch**: `/workspace/luajit3/wt_x64_bench_m6` /
+  `v3/x64-bench-m6`, base `4d1b67b6`.
+- **Current binary**: clean remote build (`make clean && make -j2`, 0
+  warnings/errors) with `LJ3_RELVER=1798371001`:
+  `LuaJIT 2.1.1798371001 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/`,
+  SHA-256
+  `874eec82fd0ec8b3311115c69e13c0a27cc28e27e3d10fe946b4612fddcbbd71`
+  (matches the lead merged-build identity).
+- **Reference binary**: isolated clean build from `/workspace/luajit3/base`
+  `b82d612f` with `.relver=1795877850`:
+  `LuaJIT 2.1.1795877850 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/`,
+  SHA-256
+  `36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998`
+  (same official 2.1 reference identity as C1). Built in isolated workspace
+  `luajit3_x64_bench_m6_ref`, mounted read-only at `/ref`.
+- **Remote workflow**: candidate workspace `luajit3_x64_bench_m6`; all commands
+  via `owbuild.py` on the x64 Docker builder, strictly serial under
+  `flock /workspace/luajit3/run.lock` with internal `timeout`; no local
+  compilation, no CNB/tokens.
+- **Host conditions**: shared 16-CPU Docker host with no concurrent container
+  observed. Precheck load `0.04 0.16 0.55 1/305 7187`; timing load before
+  `0.55 0.29 0.56 1/309 10126` and after `0.63 0.34 0.56 1/310 13927`
+  (low residual load, shared-host **indicative** only).
+- **Repo raw artifacts** (`v3/bench/results/`): `x64_m6_quick.tsv`,
+  `x64_m6_quick_summary.txt`, `x64_m6_timing.tsv`,
+  `x64_m6_timing_summary.txt`, `x64_m6_meta.txt`, `x64_m6_digests.txt`.
+- **Logs** (outside repo, only under
+  `/workspace/luajit3/coord/x64/bench_logs/`): `m6_host_precheck.log`,
+  `m6_ref_sync.log`, `m6_ref_build.log`, `m6_sync.log`, `m6_build.log`,
+  `m6_quick.log`, `m6_timing_host_before.log`, `m6_timing.log`,
+  `m6_timing_host_after.log`, `m6_probe.log`, `m6_cleanup.log`.
+
+### Functional and timing run results
+
+- Lead quick gate (for context, no reference configured): merged tree quick
+  `runs=108 ok=42 skip=66 fail=0`; `table_store_loop` moved from M5 reject to
+  M6 accepted XI JIT. This W1 follow-up adds `LUAJIT_REF=/ref/src/luajit`.
+- `QUICK=1` (smoke): `runs=108 ok=60 skip=48 fail=0 scale=smoke repeat=1`,
+  `RESULT=PASS`. All 9 workloads verified exact checksums in driver rows and
+  all reference default rows verified; all reference XI rows honest `SKIP
+  jit_xi_unavailable`; no `FAIL` rows.
+- `QUICK=0 REPEAT=3` (timing): `runs=324 ok=180 skip=144 fail=0
+  scale=timing repeat=3`, `RESULT=PASS`; every OK row had `verify=ok` and no
+  `FAIL` rows. Versus C1 (`ok=174 skip=150`), the 6 newly OK rows are
+  `table_store_loop` `cur.xi_jit.jit`/`cur.xi_jit.joff` across 3 repeats
+  (quick 2 rows: `ok=58 skip=50` to `ok=60 skip=48`). Remaining current XI
+  rejects: 24 rows `unsupported_bytecode_opcode` (`mixed_workload`,
+  `string_ops_loop`, interp and XI JIT, JIT/joff) and 12 rows
+  `XI IR is not eligible for M6 table-store loop JIT` (`table_alloc_loop`,
+  `call_helper_loop`, XI JIT JIT/joff).
+- **M6 store gate**: `table_store_loop` `cur.xi_jit.jit` is now `OK` in quick
+  and all 3 timing repeats with exact checksums `49906` (n=1000) and
+  `9999864` (n=200000). Its timing repeat-1 M6 telemetry is
+  `compile_attempts=1`, `compile_rejections=0`, `trace_built=1`,
+  `trace_aborts=0`, `jit_links_loop=1`, `trace_count=1`,
+  `ir_instructions=37`, `mcode_bytes=313`; `cur.xi_jit.joff` is also `OK`
+  with `compile_attempts=1`, `compile_rejections=0`, `trace_built=0`,
+  `trace_aborts=0`, exact checksum. By contrast, C1 M5 `cur.xi_jit` was
+  `SKIP xi_jit_rejected_XI_IR_is_not_eligible_for_M5_branch/PHI_loop_JIT`
+  (`attempts=1 rejections=1 trace_built=0`). `table_alloc_loop` and
+  `call_helper_loop` remain honest M6 rejects (`attempts=1 rejections=1
+  trace_built=0 trace_aborts=0`) with the new M6 rejection message;
+  `string_ops_loop`/`mixed_workload` still reject in the lowerer with
+  `unsupported_bytecode_opcode`.
+
+### Indicative min `exec_wall_sec` across 3 repeats
+
+All values are `min(exec_wall_sec)` in seconds from `x64_m6_timing.tsv`
+(low-load shared host, **indicative only**; not a speedup claim). `xi_interp`
+and `xi_jit` columns are `cur.xi_interp.jit` and `cur.xi_jit.jit`; `SKIP`
+means reject/unavailable. Outer `wall_sec` includes process startup/setup;
+use raw TSV for all repeats, `exec_cpu_sec`, and medians.
+
+| workload | ref.jit | cur.jit | cur/ref | ref.joff | cur.joff | xi_interp | xi_jit |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `numeric_loop` | 0.016412 | 0.016290 | 0.99x | 0.039835 | 0.039982 | 0.174856 | 0.022628 |
+| `table_read_loop` | 0.001161 | 0.001144 | 0.99x | 0.006405 | 0.006832 | 0.026674 | 0.001162 |
+| `fallback_coercion` | 0.004935 | 0.004887 | 0.99x | 0.008635 | 0.008227 | 0.008652 | 0.008585 |
+| `mixed_workload` | 0.012265 | 0.009661 | 0.79x | 0.014926 | 0.012383 | SKIP | SKIP |
+| `branch_phi_loop` | 0.000958 | 0.001297 | 1.35x | 0.012169 | 0.012566 | 0.053963 | 0.000735 |
+| `table_store_loop` | 0.001903 | 0.001856 | 0.98x | 0.005498 | 0.005469 | 0.011904 | 0.001078 |
+| `table_alloc_loop` | 0.000436 | 0.000474 | 1.09x | 0.010015 | 0.010739 | 0.014940 | SKIP |
+| `call_helper_loop` | 0.002099 | 0.002162 | 1.03x | 0.011915 | 0.011699 | 0.001725 | SKIP |
+| `string_ops_loop` | 0.012613 | 0.008398 | 0.67x | 0.010215 | 0.011014 | SKIP | SKIP |
+
+For `table_store_loop`, the 3 M6 XI-JIT repeats were 0.001078 / 0.001487 /
+0.001908 s (median 0.001487 vs `cur.jit` median 0.001913 and `ref.jit` median
+0.001928; `cur.xi_jit.joff` 0.005401/0.005496/0.005552 s; `xi_interp` min
+0.011904/median 0.013927 s). The repeat spread and shared host mean these are
+indicative timing evidence for the accepted store trace only, not a
+dedicated-hardware or speedup claim. Other small wall-time differences (e.g.
+`table_read_loop`, `mixed_workload`, `string_ops_loop`) are shared-host noise;
+no C4 promotion evidence is claimed.
+
+### Per-workload XI telemetry (timing repeat 1)
+
+Every row below had exact differential checksum verification (`verify=ok`);
+`xi_interp` is `cur.xi_interp.jit`, `xi_jit` is `cur.xi_jit.jit` unless noted.
+`cur.xi_jit.joff` is accepted with `trace_built=0` for accepted workloads and
+reports the same SKIP reason for rejected ones; `ref.xi_*` is always `SKIP
+jit_xi_unavailable`.
+
+| workload | M2 `xi_interp` (`compiled/rejected/fallbacks/mid/deopts/executed/insns`) | M6 `xi_jit` acceptance / trace (`attempts/rejections/trace_built/trace_aborts`) | G2b status |
+|---|---|---|---|
+| `numeric_loop` | `1/0/0/0/0/1/75000015` | accept `1/0/1/0` (JIT), `1/0/0/0` (joff) | unchanged M5 baseline |
+| `table_read_loop` | `1/0/0/0/0/1/10000015` | accept `1/0/1/0` (JIT), `1/0/0/0` (joff) | unchanged M5 baseline |
+| `fallback_coercion` | `1/0/1/1/1/0/14` | accept `1/0/0/11` (JIT), `1/0/0/0` (joff); JIT blacklisted=1 penalties=11; quick abort=5 | unchanged; #3 blocker |
+| `mixed_workload` | `0/1/0/0/0/0/0` (`xi_rejected_unsupported_bytecode_opcode`) | reject `1/1/0/0` (`xi_jit_rejected_unsupported_bytecode_opcode`) | unchanged lowerer reject; #5 |
+| `branch_phi_loop` | `1/0/0/0/0/1/21000016` | accept `1/0/1/0` (JIT), `1/0/0/0` (joff) | unchanged M5 coverage |
+| `table_store_loop` | `1/0/0/0/0/1/3200016` | **accept `1/0/1/0` (JIT), `1/0/0/0` (joff); links=1 trace=1 ir=37 mcode=313** | **#1 isolated store shape accepted (M6)** |
+| `table_alloc_loop` | `1/0/0/0/0/1/3800016` | reject `1/1/0/0` (`XI IR is not eligible for M6 table-store loop JIT`) | unchanged reject; #4 blocker |
+| `call_helper_loop` | `1/0/1/1/1/0/18` | reject `1/1/0/0` (same M6 ineligible reason) | unchanged call/deopt blocker; #2 |
+| `string_ops_loop` | `0/1/0/0/0/0/0` (`xi_rejected_unsupported_bytecode_opcode`) | reject `1/1/0/0` (`xi_jit_rejected_unsupported_bytecode_opcode`) | unchanged lowerer reject; #5 |
+
+`cur.xi_interp.jit` for `fallback_coercion` continues to show JIT trace
+aborts (11 at timing n; `-joff` 0) because its fallback re-runs original
+bytecode under JIT; exact checksum is preserved.
+
+### Updated blocker ranking after G2b
+
+1. **Isolated table-store shape (resolved for this slice)**: M6 moves
+   `table_store_loop` from M5 compile reject to accepted XI JIT
+   (`compile_attempts=1`, `compile_rejections=0`, `trace_built=1`,
+   `trace_aborts=0`, loop-linked trace, exact checksums) with indicative
+   low-load timing evidence above. This resolves the C1 #1 *isolated* store
+   shape only; it is not default promotion or evidence for calls,
+   allocations, coercion, strings, or general table mutation. `mixed_workload`
+   still rejects at the lowerer (`CAT`/`LEN`), so its store component is not
+   separately benchmarked in M6.
+2. **Helper Lua call / whole-call fallback-deopt (`call_helper_loop`)**: M2
+   still records `fallbacks=1 midfallbacks=1 deopts=1 executed=0` after 18 XI
+   insns (`0.001725s` min vs `cur.jit` `0.002162s`, exact checksum); M6
+   `xi_jit` rejects `attempts=1 rejections=1 trace_built=0`. Strongest
+   remaining active runtime fallback blocker.
+3. **Coercion/type-guard fallback and trace abort (`fallback_coercion`)**: M2
+   `fallbacks=1 midfallbacks=1 deopts=1 executed=0` (`14` insns); M6 accepted
+   statically (`attempts=1 rejections=0`) but `trace_built=0`,
+   `trace_aborts=11` (JIT; `-joff` 0), `jit_blacklisted=1 penalties=11`,
+   exact checksum; indicative `0.008585s` vs `cur.jit` `0.004887s`. Requires
+   coercion semantics in the XI path, not just a structural guard.
+4. **Per-iteration local table allocation (`table_alloc_loop`)**: M2 accepts
+   and executes `3,800,016` XI insns with zero fallback (`0.014940s` min vs
+   `cur.jit` `0.000474s`); M6 `xi_jit` rejects `1/1/0/0` with the M6
+   table-store loop eligibility message; default `cur/ref` ~`1.09x` in this
+   run. Separate `TNEW`/GC/escape surface after isolated store support.
+5. **String `CAT`/`LEN` ops (`string_ops_loop`, also `mixed_workload`)**:
+   M2 and `xi_jit` reject at lowering with `unsupported_bytecode_opcode`
+   (`xi_rejected=1` / `compile_rejections=1`) in both JIT and `-joff`; no
+   fallback/deopt/trace counters. Broad front-end string-semantics gap.
+
+C1 historical ranking and M5 evidence above are preserved as recorded;
+G2b updates only the isolated `table_store_loop` gate status and rankings.
+No default promotion or full-3.0 claim is made; lead/W3 review remains
+required.

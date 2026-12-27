@@ -1,0 +1,21 @@
+date_utc=2026-12-27T19:46:41Z
+worktree=/workspace/luajit3/wt_x64_bench_m6
+branch=v3/x64-bench-m6
+base_commit=4d1b67b6 (v3-integ; M6 merge 17a87fff, candidate 8d9f006a, independent verify 8c7693c0)
+current_version=LuaJIT 2.1.1798371001 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/
+current_sha256=874eec82fd0ec8b3311115c69e13c0a27cc28e27e3d10fe946b4612fddcbbd71
+current_relver=1798371001 (matched lead merged-build binary identity; clean remote build, 0 warnings/errors)
+reference_source=/workspace/luajit3/base b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+reference_version=LuaJIT 2.1.1795877850 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/
+reference_sha256=36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998
+reference_relver=1795877850 (base commit epoch; built isolated in remote workspace luajit3_x64_bench_m6_ref)
+host=OWRT
+toolchain=remote x64 Docker builder image owbuild-builder:bookworm via owbuild.py; shared flock /workspace/luajit3/run.lock; internal timeout; no CNB/tokens
+workspaces=luajit3_x64_bench_m6 (candidate), luajit3_x64_bench_m6_ref (isolated reference read-only mount at /ref)
+host_load_before_quick=0.04 0.16 0.55 1/305 7187 (precheck; no running containers)
+host_load_before_timing=0.55 0.29 0.56 1/309 10126 (no running containers)
+host_load_after_timing=0.63 0.34 0.56 1/310 13927 (no running containers)
+host_containers_precheck=none
+quick_result=# SUMMARY runs=108 ok=60 skip=48 fail=0 scale=smoke repeat=1; # RESULT=PASS
+timing_result=# SUMMARY runs=324 ok=180 skip=144 fail=0 scale=timing repeat=3; # RESULT=PASS
+note=Shared remote Docker host with low residual load; timing is low-load shared-host indicative only, not a dedicated-hardware benchmark and not a speedup or default-promotion claim. Compared with C1 baseline, cur.xi_jit.jit/joff newly accept table_store_loop (M6) and reject table_alloc_loop/call_helper_loop with the M6 eligibility reason; all checksums verify. Reference XI rows remain honest SKIP jit_xi_unavailable.
