@@ -21,7 +21,8 @@ Stage A/C 报告为历史，Stage B 验证记录见 §2.16 与
 构建/门禁/matrix/crossbuild/ASan 验证，结果见 §3 与 `coord/STATUS.md`）。
 
 入口索引与快速构建/兼容性说明见 [`../README.md`](../README.md)；设计边界见
-[`V3_DESIGN.md`](V3_DESIGN.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
+[`V3_DESIGN.md`](V3_DESIGN.md)；路线审查与参考索引见
+[`ROUTE_REVIEW.md`](ROUTE_REVIEW.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
 [`../scripts/README.md`](../scripts/README.md)。
 
 ## 1. 分支与提交
@@ -74,6 +75,7 @@ Stage A/C 报告为历史，Stage B 验证记录见 §2.16 与
 | `v3-integ` | Stage B (`a0032a3f`) + M4 (`7b0264f5`) + 本文档/收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2+Preload+M3+M4（含 canonical preload 修复/format 2 适配、M3 独立验证 harness/trace audit、M4 只读表加载 JIT 与集成修复）+ Selfhost Seed M0a/M0b/M0c + Platform Policy Stage A+C + Stage B obsolete 后端删除（仅 x64 GC64 + provisional arm64；非 #1092 共识、非上游删除声明）**；当前树静态计数 `test/v3` 58×2=116（xi 12；quick 56×2=112）、ASan selector 59 文件×2=118；Stage B 独立验证 PASS（`PLATFORM_B_PROOF.md`，164/0，docs-fix `a0032a3f`）；M3 集成树独立验证 PASS（§2.14b 与 `XI_SSA_M3_PROOF.md`）；M4 候选独立验证 PASS（`XI_SSA_M4_PROOF.md`：M4 2046 checks + trace audit 1343 checks + M3 updated 918 checks，随后合并 verifier 分支并在集成树复验）；历史合并头 `a21c347` 远程 clean build/test/v3 53×2、matrix、ASan 54 文件×2、独立 XI/seed harness 已验证 |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
+[`ROUTE_REVIEW.md`](ROUTE_REVIEW.md)、
 `v3/selfhost/README.md`、`v3/ctfe/README.md`、`v3/serializer/README.md`、
 `v3/scripts/README.md`。所有提交与远端状态由集成者维护；本次 docs pass 仅本地
 提交，不操作其他 worktree/remote。
