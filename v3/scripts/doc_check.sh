@@ -38,6 +38,7 @@ v3/docs/XI_SSA_M1_PROOF.md
 v3/docs/XI_SSA_M2.md
 v3/docs/XI_SSA_M2_PROOF.md
 v3/docs/XI_SSA_PRELOAD.md
+v3/docs/XI_SSA_PRELOAD_PROOF.md
 v3/docs/SELFHOST_SEED_M0.md
 v3/docs/SELFHOST_SEED_M0_PROOF.md
 v3/docs/SELFHOST_SEED_M0B.md
@@ -108,6 +109,139 @@ if [ -n "$proto_bitop" ]; then
 else
   echo "PASS no stale claim: old PROTO_BITOP presence"
 fi
+
+scan_regex "stale quick-mode 48 scripts" '48[[:space:]]+scripts|48[[:space:]]+non-benchmark'
+scan_regex "stale 50-script breakdown" '50-script breakdown|all 50[[:space:]]+`test/v3`'
+scan_regex "stale current xi/script count" 'xi 4\b|xi 7\b|：53 个脚本'
+scan_regex "stale ASan selector count/claim" 'resolves to 54 files|normal/ASan selector|covered by the normal gate and the ASan selector'
+scan_regex "unqualified sidecar serialization claim" 'Sidecar IR is (still )?not serialized([;.]|$)'
+scan_regex "unqualified sidecar serialization non-goal" 'or serialization of the sidecar IR\.|JIT/trace replacement and sidecar serialization\.|or any new bytecode dump/load serialization for XI IR\.|serialization (of the sidecar IR )?is a non-goal'
+scan_regex "unqualified legacy GC64 fallback claim" '`LUAJIT_DISABLE_GC64` falls back to|`LUAJIT_DISABLE_GC64` uses the legacy x86 VM backend'
+
+scan_paragraph_regex() { # label extended-regex over whitespace-collapsed paragraphs
+  local label="$1" pattern="$2" matches
+  matches="$(find "$ROOT/v3" -type f -name '*.md' -exec awk -v pat="$pattern" '
+    function flush() {
+      if (buf != "") {
+        gsub(/[ \t]+/, " ", buf)
+        if (buf ~ pat) printf "%s:%d: %s\n", fname, start, first
+      }
+      buf = ""; first = ""; start = 0
+    }
+    FNR == 1 { flush(); fname = FILENAME }
+    /^[ \t]*$/ { flush(); next }
+    {
+      if (buf == "") { start = FNR; first = $0; buf = $0 }
+      else { buf = buf " " $0 }
+    }
+    END { flush() }
+  ' {} + 2>/dev/null || true)"
+  if [ -n "$matches" ]; then
+    fail_line "stale claim ($label):"
+    printf '%s\n' "$matches" | sed "s|^$ROOT/||" | sed 's/^/  /'
+  else
+    echo "PASS no stale claim: $label"
+  fi
+}
+
+scan_paragraph_regex "ASan selector wrongly claims normal-only tests" 'ctfe_memory\.lua.*(covered by the normal gate and the ASan selector|normal/ASan selector)'
+
+section "dynamic tree count consistency"
+
+TEST_V3_COUNT="$(find "$ROOT/test/v3" -maxdepth 1 -type f -name '*.lua' | wc -l | tr -d ' ')"
+XI_TEST_COUNT="$(find "$ROOT/test/v3" -maxdepth 1 -type f -name 'xi_ssa_*.lua' | wc -l | tr -d ' ')"
+BENCH_COUNT=0
+for bench in pattern_bench.lua global_plus_microbench.lua; do
+  if [ -f "$ROOT/test/v3/$bench" ]; then
+    BENCH_COUNT=$((BENCH_COUNT + 1))
+  fi
+done
+QUICK_COUNT=$((TEST_V3_COUNT - BENCH_COUNT))
+QUICK_INVOCATIONS=$((QUICK_COUNT * 2))
+TOTAL_INVOCATIONS=$((TEST_V3_COUNT * 2))
+
+echo "doc_check: tree test/v3 scripts=$TEST_V3_COUNT xi=$XI_TEST_COUNT quick=$QUICK_COUNT"
+
+check_regex_in_doc() { # label relative-path extended-regex
+  local label="$1" rel="$2" pattern="$3"
+  if [ ! -f "$ROOT/$rel" ]; then
+    fail_line "count check missing file ($label): $rel"
+  elif grep -qE -- "$pattern" "$ROOT/$rel"; then
+    echo "PASS count consistency: $label"
+  else
+    fail_line "count inconsistency ($label): $rel does not match /$pattern/"
+  fi
+}
+
+check_regex_in_doc "v3/README total scripts" "v3/README.md" "\*\*${TEST_V3_COUNT} scripts\*\*"
+check_regex_in_doc "v3/README quick smoke" "v3/README.md" "test/v3 ${QUICK_COUNT} scripts x2 modes"
+check_regex_in_doc "v3/README quick gate" "v3/README.md" "runs ${QUICK_COUNT} x2"
+check_regex_in_doc "v3/README xi scripts" "v3/README.md" "xi ${XI_TEST_COUNT} \("
+check_regex_in_doc "CI_GATE total scripts" "v3/docs/CI_GATE.md" "\*\*${TEST_V3_COUNT} scripts\*\*"
+check_regex_in_doc "CI_GATE quick mode" "v3/docs/CI_GATE.md" "runs ${QUICK_COUNT} in both"
+check_regex_in_doc "CI_GATE ci quick" "v3/docs/CI_GATE.md" "the ${QUICK_COUNT} non-benchmark"
+check_regex_in_doc "CI_GATE xi scripts" "v3/docs/CI_GATE.md" "xi ${XI_TEST_COUNT}"
+check_regex_in_doc "scripts README total scripts" "v3/scripts/README.md" "\*\*${TEST_V3_COUNT} scripts\*\*"
+check_regex_in_doc "scripts README quick mode" "v3/scripts/README.md" "\(${QUICK_COUNT} x 2 = ${QUICK_INVOCATIONS}\)"
+check_regex_in_doc "scripts README breakdown" "v3/scripts/README.md" "${TEST_V3_COUNT}-script breakdown"
+check_regex_in_doc "scripts README xi scripts" "v3/scripts/README.md" "ctfe 2, xi ${XI_TEST_COUNT}"
+check_regex_in_doc "scripts README limitations quick" "v3/scripts/README.md" "\(${QUICK_COUNT} scripts x 2 modes = ${QUICK_INVOCATIONS}\)"
+check_regex_in_doc "V3_DESIGN total scripts" "v3/docs/V3_DESIGN.md" "\*\*${TEST_V3_COUNT}\*\* 个"
+check_regex_in_doc "V3_DESIGN quick mode" "v3/docs/V3_DESIGN.md" "后 ${QUICK_COUNT}×2 = ${QUICK_INVOCATIONS}"
+check_regex_in_doc "V3_DESIGN xi scripts" "v3/docs/V3_DESIGN.md" "含 ${XI_TEST_COUNT} 个 XI 测试"
+check_regex_in_doc "V3_STATUS total scripts" "v3/docs/V3_STATUS.md" "：${TEST_V3_COUNT} 个脚本\*\*"
+check_regex_in_doc "V3_STATUS quick mode" "v3/docs/V3_STATUS.md" "后 ${QUICK_COUNT}×2 = \*\*${QUICK_INVOCATIONS} 次调用\*\*"
+check_regex_in_doc "V3_STATUS xi scripts" "v3/docs/V3_STATUS.md" "xi ${XI_TEST_COUNT}："
+check_regex_in_doc "root README current tree invocations" "README.md" "当前树 \*\*${TEST_V3_COUNT}×2=${TOTAL_INVOCATIONS}/"
+
+asan_selector_count() {
+  local files=() f existing seen base
+  add_glob() {
+    for f in "$@"; do
+      [ -f "$f" ] || continue
+      base="$(basename -- "$f")"
+      case "$base" in
+        pattern_bench.lua|global_plus_microbench.lua) continue ;;
+        global_plus_cli.lua|global_plus_linter.lua) continue ;;
+      esac
+      seen=0
+      if [ "${#files[@]}" -gt 0 ]; then
+        for existing in "${files[@]}"; do
+          if [ "$existing" = "$f" ]; then seen=1; break; fi
+        done
+      fi
+      if [ "$seen" -eq 0 ]; then files+=("$f"); fi
+    done
+  }
+  add_glob "$ROOT"/test/v3/pattern_*.lua
+  add_glob "$ROOT"/test/v3/fix_pattern_*.lua
+  add_glob "$ROOT"/test/v3/gc_*.lua
+  add_glob "$ROOT"/test/v3/fix_gc_*.lua
+  add_glob "$ROOT"/test/v3/ffi_*.lua
+  add_glob "$ROOT"/test/v3/fix_ffi_*.lua
+  add_glob "$ROOT"/test/v3/global_plus_*.lua
+  add_glob "$ROOT"/test/v3/fix_global_plus.lua
+  add_glob "$ROOT"/test/v3/instr_*.lua
+  add_glob "$ROOT"/test/v3/fix_instr_*.lua
+  add_glob "$ROOT"/test/v3/serializer_*.lua
+  add_glob "$ROOT"/test/v3/xi_ssa_*.lua
+  for name in test_audit_subset.lua test_compound3.lua test_idiv_bitmm.lua \
+              test_namedvararg.lua test_syntax_edges.lua ctfe_core.lua \
+              run_gc_tests.lua; do
+    [ -f "$ROOT/test/v3/$name" ] && files+=("$ROOT/test/v3/$name")
+  done
+  add_glob "$ROOT"/v3/tests/jit_*.lua
+  printf '%s\n' "${#files[@]}"
+}
+
+ASAN_SELECTED="$(asan_selector_count)"
+ASAN_INVOCATIONS=$((ASAN_SELECTED * 2))
+echo "doc_check: tree ASan selector files=$ASAN_SELECTED invocations=$ASAN_INVOCATIONS"
+check_regex_in_doc "CI_GATE ASan selector count" "v3/docs/CI_GATE.md" "resolves to ${ASAN_SELECTED} files x 2 modes"
+check_regex_in_doc "CI_GATE ASan invocations" "v3/docs/CI_GATE.md" "${ASAN_INVOCATIONS} invocations"
+check_regex_in_doc "scripts README ASan selector count" "v3/scripts/README.md" "resolves to ${ASAN_SELECTED} files x 2 modes"
+check_regex_in_doc "scripts README ASan invocations" "v3/scripts/README.md" "${ASAN_INVOCATIONS} invocations"
+check_regex_in_doc "V3_STATUS ASan selector count" "v3/docs/V3_STATUS.md" "${ASAN_SELECTED} 文件×2"
 
 section "summary"
 echo "doc_check: failures=$failures"

@@ -22,7 +22,9 @@ interpreter. Default LuaJIT semantics and bytecode dumps are unchanged.
   precheck and original-function fallback, `require("jit.xi")` API, counters,
   and GC lifetime handling.
 - `src/lj_obj.h`: optional `GCproto.xi` `MRef` (initialized NULL by parser and
-  bytecode reader; freed by `lj_func_freeproto`; not serialized).
+  bytecode reader; freed by `lj_func_freeproto`; not serialized by
+  `string.dump`/automatic bytecode persistence; explicit `xi.dump`/`xi.preload`
+  tooling is separate, see `XI_SSA_PRELOAD.md`).
 - `src/lj_parse.c`, `src/lj_bcread.c`, `src/lj_func.c`, `src/lib_jit.c`,
   `src/Makefile`, `src/Makefile.dep`, `src/ljamalg.c`: hook, registration,
   build, and dependency wiring.
@@ -122,7 +124,10 @@ M0 does not implement the full Lua language, calls/returns with multiple values,
 tables/strings/upvalues/globals, metamethods, deoptimization, JIT integration or
 unification of the trace compiler with XI, interpreter bytecode replacement,
 debug hooks/line stepping in XI frames, or any new bytecode dump/load
-serialization for XI IR. A reloaded dump must lower again independently.
+serialization for XI IR as part of the M0 milestone. A reloaded dump must lower
+again independently. (The later explicit `xi.dump`/`xi.preload` tooling is
+documented in `XI_SSA_PRELOAD.md`; it is not automatic bytecode persistence and
+`string.dump` still carries no sidecar.)
 
 ## Known risks / limitations
 
