@@ -307,7 +307,7 @@ build in exclusive workspace `luajit3_xi_preload_fix`.
 | Item | Fixed candidate |
 | --- | --- |
 | Fix HEAD | `accf6d0` (implementation fix commits `359da03`, `1448fc9`, `accf6d0`) |
-| Candidate epoch / `.relver` | `1798342270` (rebuilt clean in workspace `luajit3_xi_preload_fix`) |
+| Candidate epoch / `.relver` | `1798342267` (rebuilt clean in workspace `luajit3_xi_preload_fix`) |
 | Build | clean build success, 0 warnings/errors |
 | Implementation tests | `test/v3/xi_ssa_preload.lua` PASS default and `-joff` |
 | Independent harness (default) | `PASS xi_ssa_preload_diff checks=1123 failures=0` (RC=0) |
@@ -337,7 +337,7 @@ around `owbuild.py sync`/`run`; no local build, no CNB):
 
 ```sh
 owbuild.py sync /workspace/luajit3/wt_xi_preload_fix --name luajit3_xi_preload_fix   --clean --exclude .git --exclude '*.o' --exclude src/luajit --exclude '*.a'
-owbuild.py run --name luajit3_xi_preload_fix -- bash -lc   'cd /workspace && echo 1798342080 > .relver && make -j8 &&
+owbuild.py run --name luajit3_xi_preload_fix -- bash -lc   'cd /workspace && echo 1798342267 > .relver && make -j8 &&
    ./src/luajit test/v3/xi_ssa_preload.lua &&
    ./src/luajit -joff test/v3/xi_ssa_preload.lua &&
    ./src/luajit test/v3/xi_ssa_preload_diff.lua &&
