@@ -19,6 +19,8 @@
 #include "lj_bc.h"
 #include "lj_debug.h"
 #include "lj_state.h"
+#include "lj_jit.h"
+#include "lj_dispatch.h"
 #include "lj_xi.h"
 
 /* -- Small helpers ------------------------------------------------------- */
@@ -30,6 +32,50 @@ static void xierr(char *err, size_t errsz, const char *msg)
     if (n >= errsz) n = errsz-1;
     memcpy(err, msg, n);
     err[n] = '\0';
+  }
+}
+
+/* Return the canonical pre-JIT bytecode instruction for verification and
+** lowering. LuaJIT patches root trace entry/loop opcodes in place; the
+** original instruction is recoverable from the owning trace's startins.
+** Unresolved raw patches are returned unchanged so callers fail closed.
+*/
+BCIns lj_xi_norm_bc(lua_State *L, GCproto *pt, BCPos i)
+{
+  BCIns ins = proto_bc(pt)[i];
+  BCOp op = bc_op(ins);
+  switch (op) {
+  case BC_IFUNCF:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FUNCF);
+  case BC_IFUNCV:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FUNCV);
+  case BC_IFORL:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FORL);
+  case BC_IITERL:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_ITERL);
+  case BC_ILOOP:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_LOOP);
+  case BC_JFORI:
+    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FORI);
+  case BC_JFUNCF: case BC_JFUNCV: case BC_JFORL: case BC_JITERL:
+  case BC_JLOOP: {
+#if LJ_HASJIT
+    uint32_t tn = bc_d(ins);
+    jit_State *J = G2J(G(L));
+    if (tn > 0 && (MSize)tn < J->sizetrace && gcref(J->trace[tn]) != NULL) {
+      GCtrace *T = traceref(J, tn);
+      if (mref(T->startpc, const BCIns) == &proto_bc(pt)[i])
+	return T->startins;
+    }
+#endif
+    if (op == BC_JFUNCF)
+      return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FUNCF);
+    if (op == BC_JFUNCV)
+      return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FUNCV);
+    return ins;  /* unresolved patch: retain raw opcode */
+  }
+  default:
+    return ins;
   }
 }
 
@@ -1246,7 +1292,6 @@ static int xi_compute_loops(lua_State *L, GCproto *pt, const LXIR *xi,
   const XIBlock *blocks = xi_blocks(xi);
   const XIInsn *insns = xi_insns(xi);
   const uint32_t *preds = xi_preds(xi);
-  const BCIns *bc = proto_bc(pt);
   uint32_t n = xi->nblocks, nbc = pt->sizebc;
   uint32_t *minpc = NULL, *maxpc = NULL, *stack = NULL;
   uint8_t *mark = NULL;
@@ -1318,14 +1363,19 @@ static int xi_compute_loops(lua_State *L, GCproto *pt, const LXIR *xi,
 	mn = minpc[j];
 	if (mn == 0 || mn > nbc) continue;
 	pc = mn - 1;
-	if (pc >= nbc || bc_op(bc[pc]) != BC_LOOP) continue;
-	exit64 = (int64_t)pc + 1 + (int64_t)bc_j(bc[pc]);
+	if (pc >= nbc) continue;
+	{
+	  BCIns bci = lj_xi_norm_bc(L, pt, pc);
+	  if (bc_op(bci) != BC_LOOP) continue;
+	  exit64 = (int64_t)pc + 1 + (int64_t)bc_j(bci);
+	}
 	if (exit64 <= (int64_t)pc || exit64 >= (int64_t)nbc) continue;
 	exit_pc = (uint32_t)exit64;
 	if (hmin > 0 && pc == hmin - 1) match = 1;
 	jpc = exit_pc - 1;
-	if (jpc < nbc && bc_op(bc[jpc]) == BC_JMP) {
-	  tgt = (int64_t)jpc + 1 + (int64_t)bc_j(bc[jpc]);
+	if (jpc < nbc && bc_op(lj_xi_norm_bc(L, pt, jpc)) == BC_JMP) {
+	  tgt = (int64_t)jpc + 1 +
+		(int64_t)bc_j(lj_xi_norm_bc(L, pt, jpc));
 	  if (hmin > 0 && (tgt == (int64_t)hmin ||
 			   tgt == (int64_t)(hmin - 1))) match = 1;
 	}
@@ -1400,7 +1450,7 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
   lp = &loops[0];
   if (!(lp->flags & XI_LOOP_SIMPLE) || lp->loop_pc >= nbc ||
       lp->entry_pc != lp->loop_pc + 1 ||
-      bc_op(proto_bc(pt)[lp->loop_pc]) != BC_LOOP)
+      bc_op(lj_xi_norm_bc(L, pt, lp->loop_pc)) != BC_LOOP)
     return 0;
   if (lp->header >= n || lp->latch >= n || lp->header == lp->latch)
     return 0;
@@ -1998,6 +2048,7 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 			char *err, size_t errsz)
 {
   const BCIns *bc;
+  BCIns *nbcopy = NULL;
   uint32_t nbc, nslots, nparams, pc, i;
   uint8_t *leader = NULL, *paired = NULL, *enq = NULL;
   int32_t *pc_block = NULL;
@@ -2050,13 +2101,16 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
     xierr(err, errsz, "bad prototype bytecode size");
     return 0;
   }
-  if (bc_op(bc[0]) != BC_FUNCF) {
+  if (bc_op(lj_xi_norm_bc(L, pt, 0)) != BC_FUNCF) {
     xierr(err, errsz, "prototype is not a fixed-arg function");
     return 0;
   }
   nslots = pt->framesize;
   nparams = pt->numparams;
-  c.bc = bc; c.nbc = nbc; c.nslots = nslots; c.nparams = nparams;
+  nbcopy = lj_mem_newvec(L, nbc, BCIns);
+  for (i = 0; i < nbc; i++) nbcopy[i] = lj_xi_norm_bc(L, pt, i);
+  bc = nbcopy;
+  c.bc = nbcopy; c.nbc = nbc; c.nslots = nslots; c.nparams = nparams;
 
   leader = lj_mem_newvec(L, nbc, uint8_t);
   paired = lj_mem_newvec(L, nbc, uint8_t);
@@ -2550,6 +2604,7 @@ done:
   if (hasphi) lj_mem_freevec(G(L), hasphi, (size_t)nfinal * wordslots, uint64_t);
   if (qphi) lj_mem_freevec(G(L), qphi, nfinal*2+4, uint32_t);
   if (inwork) lj_mem_freevec(G(L), inwork, nfinal, uint8_t);
+  if (nbcopy) lj_mem_freevec(G(L), nbcopy, nbc, BCIns);
   xivec_free(L, &c.phis);
   xivec_free(L, &c.phiargs);
   xivec_free(L, &c.consts);
@@ -2786,7 +2841,7 @@ static int xi_v_expected_defslot(VerifyCtx *v, const XIInsn *in,
 				 const char **msg)
 {
   const LXIR *xi = v->xi;
-  BCIns ins = proto_bc(v->pt)[in->srcpc];
+  BCIns ins = lj_xi_norm_bc(v->L, v->pt, in->srcpc);
   BCOp bcop = bc_op(ins);
   uint32_t a = bc_a(ins);
   *slot = XI_NOSLOT;

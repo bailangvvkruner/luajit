@@ -251,6 +251,7 @@ LJ_FUNC int lj_xi_deserialize(lua_State *L, GCproto *pt,
 			      const char *data, size_t size,
 			      LXIR **out, char *err, size_t errsz);
 LJ_FUNC int lj_xi_ir_equal(const LXIR *a, const LXIR *b);
+LJ_FUNC BCIns lj_xi_norm_bc(lua_State *L, GCproto *pt, BCPos i);
 LJ_FUNC void lj_xi_reg(lua_State *L);
 LJ_FUNC void lj_xi_jit_reg(lua_State *L);
 LJ_FUNC int lj_xi_call_original(lua_State *L, int nargs);

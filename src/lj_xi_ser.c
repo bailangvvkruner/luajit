@@ -334,35 +334,7 @@ static void xih_tvalue_scalar(XIH *h, cTValue *o)
 
 static BCIns xih_norm_bc(lua_State *L, GCproto *pt, BCPos i)
 {
-  BCIns ins = proto_bc(pt)[i];
-  BCOp op = bc_op(ins);
-  switch (op) {
-  case BC_IFUNCF:
-    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FUNCF);
-  case BC_IFUNCV:
-    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FUNCV);
-  case BC_IFORL:
-    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FORL);
-  case BC_IITERL:
-    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_ITERL);
-  case BC_ILOOP:
-    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_LOOP);
-  case BC_JFORI:
-    return (BCIns)((ins & ~(BCIns)0xffu) | (BCIns)BC_FORI);
-  case BC_JFUNCF: case BC_JFUNCV: case BC_JFORL: case BC_JITERL:
-  case BC_JLOOP: {
-    uint32_t tn = bc_d(ins);
-    jit_State *J = G2J(G(L));
-    if (tn > 0 && (MSize)tn < J->sizetrace && gcref(J->trace[tn]) != NULL) {
-      GCtrace *T = traceref(J, tn);
-      if (mref(T->startpc, const BCIns) == &proto_bc(pt)[i])
-	return T->startins;
-    }
-    return ins;  /* unresolved patch: retain raw opcode */
-  }
-  default:
-    return ins;
-  }
+  return lj_xi_norm_bc(L, pt, i);
 }
 
 /* Deterministic prototype fingerprint: normalized bytecode, numeric
