@@ -12,9 +12,9 @@
 ## 当前状态
 
 - 集成分支：`v3-integ`
-- 当前集成状态：`v3-integ` 当前为 `a66eb404`（x64-first 阶段）。已合并 Stage B（`v3/platform-baseline-remove`，`a0032a3f`）、XI-SSA M4（`v3/core-xi-m4` `7b0264f5` + verifier `9ccbe1e3`，merge `e536eae3`）与 XI-SSA M5（冻结候选 `0768bdbf` + 独立 verifier PASS `a66eb404`）；实验方向，不是上游 #1092 共识，也不声称完整 LuaJIT 3.0。
+- 当前集成状态：`v3-integ` 当前 x64-first 阶段（M5 `a66eb404` + docs `589402cb`/`743da180` + W1b C1 bench merge `d8a7880a`）。已合并 Stage B（`v3/platform-baseline-remove`，`a0032a3f`）、XI-SSA M4（`v3/core-xi-m4` `7b0264f5` + verifier `9ccbe1e3`，merge `e536eae3`）、XI-SSA M5（冻结候选 `0768bdbf` + 独立 verifier PASS `a66eb404`）与 W1b C1 证据（`82174ad3`）；实验方向，不是上游 #1092 共识，也不声称完整 LuaJIT 3.0。
 - 核心代码集成提交：`c8dc75d`（M3 合并后的集成修复）→ Stage B `a0032a3f`（删除 obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/disassembler 后端，x64 GC64 + provisional arm64）→ M4 `7b0264f5`（closed numeric-loop read-only table-load JIT）→ M5 `0768bdbf`（closed acyclic branch/PHI scalar loop JIT，verifier `a66eb404`）；随后合并独立验证分支及文档收尾（含 XI-SSA M0–M5、preload format 2、selfhost standalone seed M0a/M0b/M0c、platform policy Stage A+C）。
-- 方向审计与 x64-first 目标：`v3/docs/ROUTE_REVIEW.md` 给出诚实定位（方向对齐 75–85%，直接核心工作约 10–18%，#1092 核心完成度约 5–10%；M5 是前置验证切片，不是实测 fallback/abort 收益证明）；x64-first 收敛约束与 C0–C5 门禁见 `v3/docs/X64_CONVERGENCE_SPEC.md`，初始 benchmark 证据见 `v3/docs/X64_BENCH_BASELINE.md`。
+- 方向审计与 x64-first 目标：`v3/docs/ROUTE_REVIEW.md` 给出诚实定位（方向对齐 75–85%，直接核心工作约 10–18%，#1092 核心完成度约 5–10%；M5 是前置验证切片，不是实测 fallback/abort 收益证明）；x64-first 收敛约束与 C0–C5 门禁见 `v3/docs/X64_CONVERGENCE_SPEC.md`，W1b C1 9-workload blocker 排名见 `v3/docs/X64_BENCH_BASELINE.md`（#1 table stores/effect-safe writes；下一步 G2 按实测 blocker 规划 M6，未达 C4 阈值不默认推广）。
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行

@@ -49,6 +49,22 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   前置验证切片（v4/format 2 不变；无 stores/allocations/calls/upvalues/globals/string
   concat/table PHI/nested loops/side traces）；**不是**统一 IR JIT 完成、不是完整 #1092
   或新 VM/`dasc` 淘汰，也没有证明实测 fallback/deopt/abort 降低。
+- **G1 C1 证据已完成（`v3-integ` `d8a7880a`）**：W1b bench 扩展
+  `82174ad3`（merge `d8a7880a`；raw artifacts `v3/bench/results/x64_c1_*`，
+  日志 `/workspace/luajit3/coord/x64/bench_logs/c1_*`，报告
+  `/workspace/luajit3/coord/x64/bench.md`；`X64_BENCH_BASELINE.md` 记录完整表）
+  新增 `branch_phi_loop`、`table_store_loop`、`table_alloc_loop`、
+  `call_helper_loop`、`string_ops_loop`，共 9 workload。远端 x64 QUICK
+  `108 runs ok=58 skip=50 fail=0 PASS`；timing `REPEAT=3`
+  `324 runs ok=174 skip=150 fail=0 PASS`（共享机残余 load 0.6–0.7，仅低负载
+  指示性、不是专用硬件声明）。M5 branch/PHI coverage 已实测（
+  `branch_phi_loop` M5 accepted、JIT `trace_built=1`、`trace_aborts=0`、checksum
+  一致），但**不降低既有 blocker**。Blocker 排名：#1 table stores/effect-safe
+  writes（`table_store_loop`/`mixed_workload` M5 reject），#2 helper call +
+  whole-call fallback/deopt（`call_helper_loop` M2 fallbacks/midfallbacks/deopts=1、
+  executed=0；M5 reject），#3 coercion fallback+trace aborts（`fallback_coercion`），
+  #4 per-iteration alloc（`table_alloc_loop`），#5 string CAT/LEN lowerer reject
+  （`string_ops_loop`）。下一步 G2 按 #1 规划 effect-safe table-store loop JIT。
 - **路线审计与 x64-first 目标**：`ROUTE_REVIEW.md` 的诚实结论为方向对齐约 75–85%，
   直接核心工作约 10–18%，#1092 核心完成度约 5–10%；不能声称“90% 没走偏”。
   冻结 ARM64/RV64/selfhost seed/Platform Stage B/C 扩展；下一步先完成 C1 实测
