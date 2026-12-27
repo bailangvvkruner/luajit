@@ -914,6 +914,9 @@ do
   local bc0 = bc_list(f)
   local w = assert(xi.jit.compile(f))
   local m2_0 = m2_snapshot()
+  local js_pre = xi.jit.stats()
+  local ju0 = ju.stats()
+  local dump0 = dump_bytes(f)
   assert(warm_until(f, w, arglist(base, 5, 1), 150, true))
   same(w(base, 5, 1), 20, "guard warm result")
   local m2ok, m2why = m2_same(m2_snapshot(), m2_0)
@@ -995,6 +998,87 @@ do
   else
     same(ju.funcinfo(f).trace, 0, "-joff guard trace zero")
     verify(not jit_on, "-joff guard mode")
+    local after = bc_list(f)
+    local changed, jloop_count, loop_count, table_pcs = {}, 0, 0, {}
+    local loop_pc, ret_pc = -1, nil
+    for pc = 0, #bc0 - 1 do
+      local oldop = bc_op(bc0[pc + 1])
+      if oldop == 85 then
+        loop_pc = pc
+        loop_count = loop_count + 1
+      end
+      if oldop == 56 or oldop == 57 or oldop == 58 then
+        table_pcs[#table_pcs + 1] = pc
+      end
+      if oldop == 73 or oldop == 74 or oldop == 75 or oldop == 76 then
+        ret_pc = pc
+      end
+      if after[pc + 1] ~= bc0[pc + 1] then
+        changed[#changed + 1] = pc
+      end
+      if bc_op(after[pc + 1]) == 87 then
+        jloop_count = jloop_count + 1
+      end
+    end
+    local lp_ok = loop_pc >= 0 and loop_pc < #bc0
+    local entry_pc = loop_pc + 1
+    local lpi = lp_ok and loop_pc or 0
+    local old_loop_op = lp_ok and bc_op(bc0[lpi + 1]) or -1
+    local new_loop_op = lp_ok and bc_op(after[lpi + 1]) or -1
+    local ret_ok = ret_pc ~= nil and ret_pc >= 0 and ret_pc < #bc0
+    local rpi = ret_ok and ret_pc or 0
+    local old_ret_op = ret_ok and bc_op(bc0[rpi + 1]) or -1
+    local new_ret_op = ret_ok and bc_op(after[rpi + 1]) or -1
+    local ret_start = ret_pc
+    while ret_start and ret_start > 0 do
+      local rop = bc_op(bc0[ret_start])
+      if rop == 18 or rop == 44 then ret_start = ret_start - 1
+      else break end
+    end
+    local fresh = load_fresh(GSRC)
+    local fresh_bc = bc_list(fresh)
+    local fresh_dump = dump_bytes(fresh)
+    local cur_dump = dump_bytes(f)
+    local cur_js = xi.jit.stats()
+    local cur_ju = ju.stats()
+    -- Bytecode/no-patch state between interpreted and JIT-disabled modes.
+    verify(#after == #bc0, "-joff guard bytecode length unchanged")
+    verify(bc_same(after, bc0), "-joff guard bytecode unchanged")
+    verify(#changed == 0, "-joff guard zero patch sites")
+    verify(loop_pc >= 0, "-joff guard BC_LOOP located")
+    verify(lp_ok, "-joff guard loop PC in range")
+    verify(old_loop_op == 85, "-joff guard original loop op BC_LOOP")
+    verify(new_loop_op == 85, "-joff guard loop op remains BC_LOOP")
+    verify(new_loop_op ~= 87, "-joff guard no BC_JLOOP patch")
+    verify(jloop_count == 0, "-joff guard no BC_JLOOP anywhere")
+    verify(loop_count == 1, "-joff guard single BC_LOOP backedge")
+    verify(#table_pcs >= 3, "-joff guard table source PCs preserved")
+    verify(ret_pc ~= nil, "-joff guard return PC located")
+    verify(ret_ok, "-joff guard return PC in range")
+    verify(old_ret_op == new_ret_op,
+           "-joff guard return opcode unchanged")
+    verify(ret_start ~= nil and ret_start >= 0 and ret_start < #bc0,
+           "-joff guard return-prep region preserved")
+    verify(entry_pc >= 0 and entry_pc < #bc0,
+           "-joff guard loop entry PC in range")
+    -- Stats/negative trace state in -joff.
+    verify(cur_js.trace_built == js_pre.trace_built,
+           "-joff guard no XI trace built")
+    verify(cur_js.trace_aborts == js_pre.trace_aborts,
+           "-joff guard no XI trace abort")
+    verify(cur_js.compile_attempts == js_pre.compile_attempts,
+           "-joff guard no new compile attempt")
+    verify(cur_js.compile_rejections == js_pre.compile_rejections,
+           "-joff guard no new compile rejection")
+    verify(cur_ju.compiled == ju0.compiled,
+           "-joff guard no side trace compiled")
+    -- Dump and bytecode baseline integrity.
+    verify(cur_dump == dump0, "-joff guard dump stable after warm")
+    verify(#dump0 > 0, "-joff guard dump nonempty")
+    verify(fresh_dump == dump0, "-joff guard dump matches fresh source")
+    verify(bc_same(fresh_bc, bc0), "-joff guard bytecode matches fresh source")
+    verify(w(base, 5, 1) == f(base, 5, 1),
+           "-joff guard wrapper matches direct interpreter call")
   end
 
   local oracle = load_fresh(GSRC)
@@ -1033,6 +1117,8 @@ do
   else
     same(ju.funcinfo(f).trace, 0, "-joff branch exits no trace")
     same(ju.stats().compiled, st0.compiled, "-joff branch exits no side traces")
+    verify(bc_same(bc_list(f), bc0),
+           "-joff branch exits bytecode unchanged/no patch")
   end
 
   -- Scalar/table value/shape mutations and errors.
@@ -1099,6 +1185,8 @@ do
     same(ju.funcinfo(f).trace, trace, "bad value root trace attached")
   else
     same(ju.funcinfo(f).trace, 0, "-joff bad value no trace")
+    verify(bc_same(bc_list(f), bc0),
+           "-joff bad value exits bytecode unchanged/no patch")
   end
 
   -- Metatable added after build: null-metatable guard exits before raw read;
@@ -1145,6 +1233,8 @@ do
     same(ju.funcinfo(f).trace, trace, "metatable root trace attached")
   else
     same(ju.funcinfo(f).trace, 0, "-joff metatable no trace")
+    verify(bc_same(bc_list(f), bc0),
+           "-joff metatable exits bytecode unchanged/no patch")
   end
   local tchain = setmetatable({ [1] = 2 },
                              { __index = { a = 9 } })
@@ -1176,6 +1266,8 @@ do
     same(ju.funcinfo(f).trace, trace, "zero-trip root trace attached")
   else
     same(ju.funcinfo(f).trace, 0, "-joff zero-trip no trace")
+    verify(bc_same(bc_list(f), bc0),
+           "-joff zero-trip exits bytecode unchanged/no patch")
   end
 end
 

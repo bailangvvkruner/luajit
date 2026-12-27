@@ -36,6 +36,17 @@ Linux only for the closed M5 slice; no performance, zero-warmup, zero-bytecode,
 unified-VM/unified-engine, or full LuaJIT 3.0 claim; arm64/rv64 runtime remains
 unverified.
 
+Post-gatefix note: the earlier `0768bdbf` PASS evidence below included a
+verifier-owned M5 differential harness output mismatch (default `checks=1924`
+vs `-joff` `checks=1894`; 368 lines otherwise identical). Lead's merged-tree
+`v3/scripts/gate.sh` check caught it. The verifier-only fix and full re-check
+are recorded in the final **Gate compatibility addendum** at the bottom: both
+modes now emit byte-identical 368-line stdout, `checks=1924 failures=0`, SHA
+`6ae2787ede0b8bac2606092f8100e330ce6cd44325ad50d1ac15377ffaa88eae`, and the
+non-external gate reports `ALL GATE CHECKS PASSED`. Earlier pre-gatefix
+`checks=1894` / SHA `941c54c4...` entries below remain honest historical
+records.
+
 ## Historical post-PASS audit on old candidate 07f20bc9 (FAIL; superseded by 0768 PASS)
 
 **Historical status: FAIL of old candidate `07f20bc9` end-to-end remote x64
@@ -505,3 +516,97 @@ verification can pass the deterministic full-suite gate.
   test/doc was edited by W3; no push, merge to integration, or CNB trigger was
   performed. Old `07f20bc9` FAIL history and earlier PASS records are preserved
   above.
+
+## Gate compatibility addendum (post-0768 PASS; final verifier-only fix)
+
+### Defect caught by lead merged-tree gate
+
+Lead ran `v3/scripts/gate.sh` on the exact merged tree `09d0dbee`
+(`LuaJIT 2.1.1798370001`, binary SHA-256
+`190e809e790a9c04bcc4999c04970239e6759145eafb65ee8cb50a170933524d`) and
+reported `FAIL xi_ssa_m5_diff.lua (default vs -joff output differs)` in
+`/workspace/luajit3/coord/x64/m5_final_lead_gate_bench.log`: default
+`checks=1924`, `-joff` `checks=1894`, all other 368 lines identical. This was
+a **verifier-owned gate-policy defect only**: `v3/docs/CI_GATE.md` and
+`v3/scripts/gate.sh` require deterministic byte-identical stdout across
+default/`-joff` for `test/v3/*.lua` except timing-based `pattern_redos.lua`
+and the two internal benchmarks. Production and candidate-owned files were
+clean and unchanged; W3 did not modify `src/`, candidate-owned
+`test/v3/xi_ssa_m5.lua` / `v3/docs/XI_SSA_M5.md`, or `v3/scripts/gate.sh`.
+
+Root cause in verifier-owned `test/v3/xi_ssa_m5_diff.lua`: mode-specific
+`if jit_on` blocks executed 30 fewer checks under `-joff`:
+- guard trace structural/snapshot block: 28 JIT checks (14 fixed + 2 per each
+  of 7 trace snapshots) versus 2 `-joff` checks, delta 26;
+- branch-exit, bad-value, metatable-exit and zero-trip `-joff` branches each
+  had one fewer check than the JIT branch (delta 4).
+
+### Fix (verifier-owned only)
+
+Updated only `test/v3/xi_ssa_m5_diff.lua` (commit recorded in
+`/workspace/luajit3/coord/x64/m5_verify_track.md`) without weakening any JIT
+check or dropping output lines:
+- Guard `-joff` branch now runs 26 additional meaningful negative/no-trace
+  checks (total 28 matching the JIT branch): bytecode length/content unchanged
+  from pre-warm, zero patch sites, `BC_LOOP` located/in range/remains opcode
+  85, no `BC_JLOOP` at loop or anywhere, single loop backedge, table-source
+  PCs preserved, return PC/opcode/return-prep/entry range preserved; raw
+  pre-warm stats show no XI trace build/abort/new compile attempt/rejection and
+  no side-trace compile; dump stable/nonempty and equal fresh-source dump;
+  fresh-source bytecode equality; wrapper equals direct interpreter call.
+- Added one equivalent `-joff` bytecode-unchanged/no-patch check to each of
+  branch-exit, bad-value, metatable-exit and zero-trip blocks, matching the
+  three-check JIT counterparts.
+- Default JIT path and check total remain unchanged; stdout remains the same
+  368 lines. Both modes now emit `PASS xi_ssa_m5_diff checks=1924 failures=0`
+  with byte-identical stdout SHA
+  `6ae2787ede0b8bac2606092f8100e330ce6cd44325ad50d1ac15377ffaa88eae`. The
+  pre-fix `-joff` `checks=1894` / SHA
+  `941c54c4ad962cad1e8d2cabe10920ac9affa582193489b0e7138cf2dc285f21` is
+  preserved as historical evidence only.
+
+### Re-verification on unchanged frozen candidate `0768bdbf`
+
+All remote x64 runs were on unchanged production/candidate blobs (11-blob
+manifest `v3/verify_m5/frozen_candidate_0768.sha256` verified exact after the
+verifier-only edit; only `test/v3/xi_ssa_m5_diff.lua` changed):
+- Clean build/identity and manifest (`53_sync_and_build_gatefix.log`):
+  `BUILD_RC=0`, 0 warning/error/rolling lines, `LuaJIT 2.1.1798370001`
+  (`RELVER=1798370001`), binary SHA-256
+  `190e809e790a9c04bcc4999c04970239e6759145eafb65ee8cb50a170933524d`;
+  all 11 candidate blobs and 9 source blobs `OK`.
+- Independent core (`54_core_gatefix.log`): selftest true; M5 diff default and
+  `-joff` both `checks=1924 failures=0`, 368 lines, identical SHA
+  `6ae2787e...eae`; trace audit `904/0`; IR metadata `163/0`; source/docs
+  `75/0`; M4 diff `2042/0` both modes SHA `1f152574...874d`; M3 diff `918/0`
+  both modes SHA `d2d0fe56...3deb`.
+- Official non-external gate (`55_gate_gatefix.log`) with
+  `V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 V3_CHECK_SELFHOST=1
+  V3_CHECK_BENCH=0 V3_CHECK_PERF=0 V3_CHECK_INTERNAL_BENCH=0 V3_CHECK_DOCS=1`:
+  `PASS xi_ssa_m5_diff.lua (default)`, `PASS xi_ssa_m5_diff.lua (-joff)`, no
+  output-diff failure; selfhost `ALL SELFHOST TESTS PASSED`; `doc_check
+  failures=0`; final `ALL GATE CHECKS PASSED`, `GATE_RC=0`.
+- Determinism subset after harness change (`56_determinism_subset_gatefix.log`):
+  candidate-owned `test/v3/xi_ssa_m5.lua` default `100/100` PASS, `-joff`
+  `20/20` PASS, 0 failures, identical stdout SHA
+  `a653ce8dcf079fe56f85b4879dc846f88b07d0f2d270dbb73dd691e67a9afbb8`, last
+  line `PASS xi_ssa_m5`; fresh full `test/v3/run.sh` `1/1` PASS, `rc=0`,
+  `headers=120`, `fail_lines=0`; `DET_TOTAL... impl_runs=120 runsh_runs=1
+  failures=0`. Prior full determinism evidence (`46`: 400/100 + 5 full runs)
+  remains valid and unaffected.
+- Fresh-process stress (`57_stress_gatefix.log`): **330 runs / 0 failures**:
+  M5 diff default `120/0` + `-joff` `30/0`, both identical stdout SHA
+  `6ae2787e...eae`; M3 default `50/0` + joff `10/0`; M4 `50/0` + joff `10/0`;
+  trace audit `50/0`; IR metadata `10/0`.
+- ASan/UBSan was not rerun because production and unmodified test-suite bytes
+  did not change and this edit is verifier-only; prior new-candidate ASan
+  scope remains `48_asan_ubsan_new_0768.log` (61 files x 2 = 122, 0 ASan/LSan
+  failures, 2220 recoverable UBSan lines tolerated). Strict zero-UB not
+  claimed.
+- Final post-commit tree sync/audit and cleanup logs are
+  `58_postcommit_sync_audit_gatefix.log` and
+  `59_cleanup_gatefix.log`; consolidated identity/digests are in
+  `60_identity_and_digests_gatefix.txt`. Final verdict remains **PASS** for
+  frozen candidate `0768bdbf` remote x64 closed M5 slice; prior PASS/FAIL
+  history and pre-gatefix mismatch evidence are preserved honestly. No push,
+  integration merge, CNB trigger, or implementation edit was performed.
