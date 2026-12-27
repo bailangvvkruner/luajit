@@ -41,6 +41,7 @@ v3/docs/XI_SSA_PRELOAD.md
 v3/docs/XI_SSA_PRELOAD_PROOF.md
 v3/docs/XI_SSA_M3.md
 v3/docs/XI_SSA_M3_PROOF.md
+v3/docs/XI_SSA_M4.md
 v3/docs/SELFHOST_SEED_M0.md
 v3/docs/SELFHOST_SEED_M0_PROOF.md
 v3/docs/SELFHOST_SEED_M0B.md
@@ -117,6 +118,7 @@ scan_regex "stale quick-mode 48 scripts" '48[[:space:]]+scripts|48[[:space:]]+no
 scan_regex "stale 50-script breakdown" '50-script breakdown|all 50[[:space:]]+`test/v3`'
 scan_regex "stale current xi/script count" 'xi 4\b|xi 7\b|：53 个脚本'
 scan_regex "stale ASan selector count/claim" 'resolves to 54 files|normal/ASan selector|covered by the normal gate and the ASan selector'
+scan_regex "stale M3-only JIT rejection message" 'XI IR is not eligible for M3 numeric-loop JIT|prototype has unsupported flags for M3 JIT'
 scan_regex "stale M3 independent-verification pending claim" 'M3 independent verification pending|independent verification pending at merge time|独立验证进行中|独立验证待完成|合并时独立验证待完成|独立验证进行中/完成后'
 scan_regex "unqualified sidecar serialization claim" 'Sidecar IR is (still )?not serialized([;.]|$)'
 scan_regex "unqualified sidecar serialization non-goal" 'or serialization of the sidecar IR\.|JIT/trace replacement and sidecar serialization\.|or any new bytecode dump/load serialization for XI IR\.|serialization (of the sidecar IR )?is a non-goal'

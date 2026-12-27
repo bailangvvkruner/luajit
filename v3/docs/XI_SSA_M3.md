@@ -1,5 +1,18 @@
 # XI-SSA M3: v4 metadata and XI-built numeric-loop root traces
 
+> **Current-tree note (M4 supersedes the M3 gate/consumer):** M3 remains the
+> v4 metadata and opt-in JIT API baseline. The current tree's M4 slice extends
+> the same verified v4 sidecar and consumer with read-only raw table loads in
+> closed numeric loops and updates the rejection messages to
+> `prototype has unsupported flags for M4 JIT` /
+> `XI IR is not eligible for M4 numeric/table loop JIT`; see
+> [`XI_SSA_M4.md`](XI_SSA_M4.md). M3's closed numeric-only eligibility and
+> trace mapping below are the historical baseline; the verifier-owned
+> `XI_SSA_M3_PROOF.md`/`test/v3/xi_ssa_m3_diff.lua` artifacts are preserved
+> unchanged and retain historical M3 rejection-message assertions. The M3
+> implementation test `test/v3/xi_ssa_m3.lua` is updated for the current
+> messages.
+
 ## Scope and non-claims
 
 M3 is the first slice of the XI-SSA sidecar that is consumed directly by the
@@ -32,10 +45,10 @@ unverified.
   sidecar untouched and do not attach a JIT flag:
   - non-Lua/absent argument: `expected a Lua function`;
   - `PROTO_VARARG`/`PROTO_CHILD`/`PROTO_FFI`, or a build without JIT:
-    `prototype has unsupported flags for M3 JIT` / `JIT compiler not available`;
-  - M2 lowerer/verifier failure: lowerer/verifier error;
-  - verified M2 IR outside the closed M3 shape:
-    `XI IR is not eligible for M3 numeric-loop JIT`.
+    `prototype has unsupported flags for M4 JIT` / `JIT compiler not available`;
+  - lowerer/verifier failure: lowerer/verifier error;
+  - verified IR outside the closed current M4 shape:
+    `XI IR is not eligible for M4 numeric/table loop JIT`.
 - For an accepted proto, compiling flushes any previous trace for the proto and
   the original loop's `BC_LOOP` warms up normally. With JIT enabled, the root
   loop trace is built from verified XI IR at the hot `BC_LOOP`; subsequent
@@ -78,9 +91,9 @@ destination and recomputes natural loops/`BC_LOOP` PCs from CFG + bytecode; it
 validates packed metadata against those results and rejects malformed layout,
 slot spans, loop header/latch/PCs, and eligibility flags. Deserialization
 clears transient flags, verifies, then recomputes eligibility. `_verify_selftest`
-includes the v4 loop template and M3 defslot/loop negative mutations.
+includes the v4 loop template, M3 defslot/loop negative mutations, and the M4 known-good table-loop template plus M4 negative mutations.
 
-## Closed M3 numeric-loop eligibility
+## Closed numeric-loop eligibility (M3 baseline; M4 extends with read-only tables)
 
 The verified sidecar must have exactly one natural loop whose hot bytecode
 point is `BC_LOOP` and whose entry is `loop_pc + 1`, with a header block and a
@@ -98,10 +111,11 @@ single straight-line latch block:
 - Loop-carried live header PHIs must be numeric with numeric incoming args;
   incoming args cannot be defined in the header. Outside defs used by the loop
   must be numeric constants or have a scalar destination slot for entry SLOAD.
-- Rejected examples: tables/strings/upvalues/calls/allocations/`NOT`/boolean
+- Rejected examples: strings/upvalues/calls/allocations/`NOT`/boolean
   PHIs/`RETN`, branches or returns in the body, nested or multiple loops,
   short-circuit header conditions (`or`/`and` producing extra blocks), `for`
-  loops, vararg/child/FFI protos.
+  loops, vararg/child/FFI protos. (M3 also rejected all table reads; M4 lifts
+  only the closed read-only table-load shape documented in `XI_SSA_M4.md`.)
 - Known shape limitation: a condition that short-circuits into multiple CFG
   blocks is rejected rather than partially traced.
 
@@ -116,6 +130,7 @@ recorder is bypassed for that root trace) and maps:
 | --- | --- |
 | live header PHIs / outside numeric operands | `IR_SLOAD` with numeric type and `IRSLOAD_TYPECHECK` (`lj_ir_set` + `lj_opt_fold`) |
 | numeric `CONST` | `lj_ir_knum`; boolean constants use `TREF_*` (never emitted in current shape) |
+| M4 table base/key/reads | see `XI_SSA_M4.md`: typed `IRT_TAB`/`IRT_NUM` SLOADs, metatable-null `FLOAD` guard, raw `RecordIndex`/`lj_record_idx` (`idxchain=0`) with table-instruction snapshots and numeric normalization |
 | `MOV` | TRef rename and slot-map update |
 | `ADD/SUB/MUL/DIV` | `IR_ADD/SUB/MUL/DIV` numeric |
 | `MOD` | `IR_DIV` + `IR_FPMATH(FLOOR)` + `IR_MUL` + `IR_SUB` |
@@ -138,7 +153,7 @@ Compile abort/rejection never commits mcode or patches bytecode.
 
 ## Validation and tests
 
-- `test/v3/xi_ssa_m3.lua` covers v4 selftest/verifier, API/stats isolation,
+- The historical M3 test `test/v3/xi_ssa_m3.lua` (updated for M4 rejection messages) covers v4 selftest/verifier, API/stats isolation,
   eligibility/rejection and M2 untouched, genuine XI-built trace evidence
   (`funcinfo`, `traceinfo`, `traceir`, `tracemc`, `tracesnap`, bytecode patch
   site, `IR_LOOP`/numeric ops/PHIs), guard exits and hook/line-event resume,
@@ -152,7 +167,9 @@ Compile abort/rejection never commits mcode or patches bytecode.
   harness reported 1912 checks on the candidate; after the independent
   verification merge the committed file is the verifier-authored independent
   harness reporting 909 checks on the integrated tree (see
-  `XI_SSA_M3_PROOF.md`).
+  `XI_SSA_M3_PROOF.md`). The independent M3 harness predates M4 and is not
+  edited by M4; its old message assertions are superseded on the verifier
+  branch.
 - Remote validation on the x64 Docker builder (candidate `ab2999e`,
   `LuaJIT 2.1.1798345914`, `src/luajit` SHA-256
   `5426d74c66050b5fbb98404c41f682aa941d06dccfa9ba7c17555619b69a83f0`):

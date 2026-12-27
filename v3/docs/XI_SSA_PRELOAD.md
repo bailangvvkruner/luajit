@@ -2,8 +2,9 @@
 
 Status: experimental tooling follow-on to XI-SSA M2, now carrying the
 `LXIR_VERSION=4` (`XIB1` format 2) def→slot/natural-loop metadata introduced by
-M3. Preload tooling itself still attaches a verified M2 interpreter sidecar;
-M3's opt-in `xi.jit.compile` is a separate API/consumer. It does not persist
+M3 and unchanged by M4's read-only table-load extension. Preload tooling itself
+still attaches a verified M2 interpreter sidecar; `xi.jit.compile` is a separate
+API/consumer for the closed numeric/read-only-table loop shapes. It does not persist
 XI IR into `string.dump` output and does not claim a stable cross-version
 format.
 
@@ -151,9 +152,21 @@ default/`-joff` all PASS; full `test/v3/run.sh` 53 scripts × 2 = 106
 invocations RC=0, 0 FAIL. ASan/UBSan validation is recorded in
 `V3_STATUS.md`/the integration validation log.
 
+## M4 compatibility notes
+
+M4 adds read-only table loads to the closed XI-built loop JIT consumer using
+the same `LXIR_VERSION=4`/`XIB1` format 2 sidecar; the serializer layout,
+canonical blob and provenance rules are unchanged. `xi.dump`/`xi.preload`
+roundtrip a table-loop sidecar, `xi.preload` recomputes transient eligibility
+after re-lowering, and JIT-patched table-loop prototypes dump stably because
+`lj_xi_norm_bc` normalizes patched bytecode. Forged eligibility flags,
+parameter guard metadata, defslot entries or CONST instruction indices reject;
+debug-line mutations remain accepted. See `XI_SSA_M4.md` for the M4 shape and
+tests.
+
 ## Honest limits
 
-- This tooling is separate from M3's opt-in numeric-loop JIT consumer; it does
+- This tooling is separate from the opt-in M3/M4 loop JIT consumer; it does
   not by itself generate mcode, and `xi.preload` executes through the M2 XI
   interpreter unless the caller separately invokes `xi.jit.compile`.
 - `xi.dump`/`xi.preload` are explicit tooling APIs. XI IR is still not

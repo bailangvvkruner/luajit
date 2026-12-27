@@ -127,6 +127,22 @@ local function bc_equal(a, b)
   return true
 end
 
+-- Keep test-driver helpers (loops/hot-call prototypes) out of global JIT
+-- stats so trace assertions only observe target prototypes.
+jitmod.off(check)
+jitmod.off(eq)
+jitmod.off(fresh)
+jitmod.off(A)
+jitmod.off(pack)
+jitmod.off(fmt)
+jitmod.off(capture)
+jitmod.off(same_result)
+jitmod.off(jitstats_shape)
+jitmod.off(m2stats_copy)
+jitmod.off(m2stats_equal)
+jitmod.off(bc_snapshot)
+jitmod.off(bc_equal)
+
 -- ---------------------------------------------------------------------------
 -- API, selftest and v4 metadata basics
 -- ---------------------------------------------------------------------------
@@ -230,7 +246,7 @@ do
       [[local u=1
         return function(n) local i=0 local s=0
         while i<n do s=s+u i=i+1 end return s end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "call",
       [[local function id(x) return x end
         return function(n) local i=0 local s=0
@@ -238,32 +254,32 @@ do
     { "alloc",
       [[return function(n) local i=0
         while i<n do local t={} i=i+1 end return i end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "not",
       [[return function(n) local i=0 local b=false
         while i<n do b=not b i=i+1 end return b end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "boolean_phi",
       [[return function(n) local i=0 local b=true
         while i<n do b=(i==0) i=i+1 end return b end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "branch_body",
       [[return function(n) local i=0 local s=0
         while i<n do if i==1 then s=s+1 end i=i+1 end return s end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "nested_loop",
       [[return function(n) local i=0 local s=0
         while i<n do local j=0
           while j<2 do s=s+j j=j+1 end
           i=i+1
         end return s end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "return_in_loop",
       [[return function(n) local i=0 local s=0
         while i<n do if i==2 then return s end
           s=s+i i=i+1
         end return s end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "for_loop",
       [[return function(n) local s=0
         for i=1,n do s=s+i end return s end]], nil },
@@ -272,22 +288,30 @@ do
         while i<n do s=s+i i=i+1 end
         local j=0 while j<n do s=s+j j=j+1 end
         return s end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "short_circuit_header",
       [[return function(n) local i=0 local s=0
         while i%4~=0 or i==0 do s=s+i i=i+1 end return s end]],
-      "XI IR is not eligible for M3 numeric-loop JIT" },
+      "XI IR is not eligible for M4 numeric/table loop JIT" },
     { "vararg",
       [[return function(n,...) local i=0 local s=0
         while i<n do s=s+i i=i+1 end return s end]],
-      "prototype has unsupported flags for M3 JIT" },
+      "prototype has unsupported flags for M4 JIT" },
     { "child_proto",
       [[return function(n)
         local function inner() return n end
         local i=0 local s=0
         while i<n do s=s+i i=i+1 end return s end]],
-      "prototype has unsupported flags for M3 JIT" },
+      "prototype has unsupported flags for M4 JIT" },
   }
+  local function reject_loop_body(f)
+    for k = 1, 100 do f(3) end
+  end
+  local function reject_call_loop(f)
+    pcall(reject_loop_body, f)
+  end
+  jitmod.off(reject_loop_body)
+  jitmod.off(reject_call_loop)
   for _, c in ipairs(rejects) do
     local label, src, want = c[1], c[2], c[3]
     local f = fresh(src)
@@ -312,9 +336,7 @@ do
     local same, why = m2stats_equal(m2stats_copy(), m2before)
     check(same, "reject " .. label .. ": M2 stats untouched" ..
                  (why and (" (" .. why .. ")") or ""))
-    pcall(function()
-      for k = 1, 100 do f(3) end
-    end)
+    reject_call_loop(f)
     eq(xi.jit.stats().trace_built, js1.trace_built,
        "reject " .. label .. ": no XI trace built")
   end
@@ -327,7 +349,7 @@ do
   local before_bc = bc_snapshot(f)
   local before_dump = string.dump(f)
   local w, err = xi.jit.compile(f)
-  check(w == nil and err == "XI IR is not eligible for M3 numeric-loop JIT",
+  check(w == nil and err == "XI IR is not eligible for M4 numeric/table loop JIT",
         "M2 non-loop shape rejected")
   check(bc_equal(bc_snapshot(f), before_bc) and
         string.dump(f) == before_dump,
@@ -518,6 +540,7 @@ local function compile_and_warm(label, src, warmargs)
   end
   return f, w
 end
+jitmod.off(compile_and_warm)
 
 local differential = {
   {
@@ -737,6 +760,7 @@ do
       if n <= 0 then return wrap(4) end
       return deep(n - 1, fn, wrap) + 0
     end
+    jitmod.off(deep)
     eq(deep(80, f, w), 6, "deep stack wrapper result")
 
     local decl = { "return function(n)" }

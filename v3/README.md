@@ -8,15 +8,19 @@ this is a runnable vertical slice of syntax, GC, pattern, JIT, FFI, debug,
 self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
-Current branch for this README: `v3/platform-baseline-remove` (Stage B
-platform-baseline removal, experimental direction, not #1092 consensus) based
-on `v3-integ` baseline `dab1c711`. It includes the enhancement, docs-sync,
-selfhost TCO/host-reentry merges, XI-SSA M0–M3/preload, standalone seed
-M0a/M0b/M0c, and platform policy Stage A/C history; Stage B deletes the
-obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/disassembler backends so
-only x64 GC64 and provisional arm64 remain buildable. Stage A/C/C-era reports
-and verification runs are recorded in `coord/` and
-`docs/PLATFORM_BASELINE.md` (historical where they predate Stage B). Selfhost now has **19 test files: 16 guest differential tests + 3
+Current branch for this README: `v3-integ` after the experimental Stage B
+platform-baseline removal (`v3/platform-baseline-remove`, merged) and XI-SSA
+M4 read-only table-load loop JIT (`v3/core-xi-m4`, merged); not #1092
+consensus. It includes the enhancement, docs-sync, selfhost TCO/host-reentry
+merges, XI-SSA M0–M4/preload, standalone seed M0a/M0b/M0c, and platform policy
+Stage A/C history plus Stage B removal (obsolete x86/arm/ppc/mips/mips64
+VM/DynASM/emitter/disassembler backends deleted; only x64 GC64 and provisional
+arm64 remain buildable; legacy non-GC64 x64 rejected). M4 extends the verified
+closed numeric-loop root trace to read-only table loads (`TGETS`/`TGETB`/
+numeric-key `TGETV`) with typed SLOADs, metatable-null guard, raw table loads,
+table-PC snapshots and clean abort; limits remain closed. Stage A/C-era reports
+and verification runs are recorded in `coord/` and `docs/PLATFORM_BASELINE.md`
+(historical where they predate Stage B). Selfhost now has **19 test files: 16 guest differential tests + 3
 host-only tests** (host default == `-joff`: 391 lines); full selfhost
 `run_tests.sh` takes about 469s on the development host, so the gate defaults
 are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
@@ -57,7 +61,8 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `4e4390b` | Merge platform baseline policy Stage A + policy tests/crossbuild/CI cutover (`v3/platform-baseline-policy`; `f3d638b`) |
 | `a21c347` | Merge XI-SSA canonical preload/serialization tooling (`v3/core-xi-preload`; `7d9d454`): `xi.dump`/`xi.preload`, `XIB1` blob + CRC-32 + prototype fingerprint, strict verify; not M3 JIT |
 | `v3/core-xi-m3` | XI-SSA M3 branch merged into `v3-integ` (based `b7f064a`): `LXIR_VERSION=4`/`XIB1` format 2 def→slot/natural-loop metadata, independent verifier/selftest negatives, opt-in `xi.jit.compile`/`xi.jit.stats`, XI-built closed numeric-loop root traces via the standard trace state machine/optimizer/assembler with snapshots/deopt and side-trace blocking; original candidate FAIL on 2 independent probes (forged preload constant, JIT-patched dump), fixed on integration; integrated tree PASS (independent 909-check diff + 674-check trace audit) |
-| `v3-integ` | Integration head at Stage B base (XI-SSA M0+M1+M2+Preload+M3 + standalone seed M0a/M0b/M0c + platform policy Stage A + Stage C fix + full prior feature set; remote build/tests/matrix/ASan + independent XI/preload/seed/Stage C/M3 verification; M3 independent verification PASS on integrated tree). Stage B work is on the separate experimental review branch `v3/platform-baseline-remove` based on that integration base (`dab1c711`); promotion into `v3-integ` is outside this branch. |
+| `v3/core-xi-m4` | XI-SSA M4 branch based on `v3-integ` `dab1c711`, merged: read-only table loads in verified closed numeric-loop traces — `TGETS`/`TGETB`/numeric-key `TGETV`, outside-loop TAB bases with metatable-null guard, raw `RecordIndex`/table-PC snapshots, numeric normalization/clean abort; no serializer/M2/recorder/trace core change; implementation-owned `test/v3/xi_ssa_m4_diff.lua` replaced/owned by independent verifier branch `v3/core-xi-m4-verify` (`9ccbe1e3`) with `v3/verify_m4` + `XI_SSA_M4_PROOF.md` |
+| `v3-integ` | Current integration head (XI-SSA M0+M1+M2+Preload+M3+M4 + standalone seed M0a/M0b/M0c + platform policy Stage A+C + Stage B removal + full prior feature set; remote build/tests/matrix/ASan + independent XI/preload/seed/Stage C/M3/Stage B verification; M4 candidate independent verification PASS, integrated-tree rerun pending at this merge; current counts 58 scripts / xi 12 / quick 56 / default 116 invocations / ASan 59 files x2 = 118) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
 reported validation provenance, and detailed remaining gaps.
@@ -66,7 +71,7 @@ reported validation provenance, and detailed remaining gaps.
 
 | Area | Status at base | Entry point / docs | Key limits / notes |
 |---|---|---|---|
-| XI-SSA executable unified IR (M0+M1+M2+Preload+M3) | M0: opt-in per-function CFG-SSA sidecar bytecode→CFG/dominators/PHIs→immutable `LXIR`, verifier, bytecode-free C interpreter over real `TValue` slots, numeric scalar/control flow, entry fallback. M1: general Lua `TValue`, string constants via proto KGc index, local tables `TNEW`/`TDUP` (template tables via proto KGc index + `lj_tab_dup`), raw `TGETS/TGETB/TGETV/TSETS/TSETB/TSETV`, entry numeric/table-read guards, runtime guards + safe mid-run fallback (effect-free external invariant), `lj_gc_barriert` write barriers and stack-slot rooting. M2: `LXIR_VERSION=3`, read-only `BC_UGET` live open/closed upvalue reads, strict XI-to-XI nested fixed-arg calls (arbitrary fixed nargs, 0/1 results; wrapper-only target; guard/non-wrapper/depth abort → original caller once; depth cap 64), fixed `RET0/RET1/RETN` exact multi-returns/nil/truncation, verifier/selftest extensions, stats preserved. Preload tooling: canonical `XIB1` `xi.dump`/`xi.preload` with LE encoding, CRC-32, canonical template-table/bytecode prototype fingerprint, verifier-gated attachment and re-lowering provenance; stats untouched; `string.dump` still carries no sidecar. M3 (`v3/core-xi-m3`, merged + integration fixes; independent verification PASS on integrated tree after fixing candidate forged-preload/JIT-patched-dump/CFG-bounds defects): `LXIR_VERSION=4`/`XIB1` format 2 def→slot and natural-loop metadata, verifier/selftest negatives, opt-in `xi.jit.compile(fn)`/`xi.jit.stats()` (separate counters), XI-built closed numeric-loop root traces via `lj_xi_jit.c` inside the standard trace state machine with snapshots/deopt, side-trace blocking and `-joff` preservation; not tables/strings/calls/side traces | `src/lj_xi*.{h,c}`, `test/v3/xi_ssa_*.lua` (10), `docs/XI_SSA_M0.md`, `docs/XI_SSA_PROOF.md`, `docs/XI_SSA_M1.md`, `docs/XI_SSA_M1_PROOF.md`, `docs/XI_SSA_M2.md`, `docs/XI_SSA_M2_PROOF.md`, `docs/XI_SSA_PRELOAD.md`, `docs/XI_SSA_PRELOAD_PROOF.md`, `docs/XI_SSA_M3.md`, `docs/XI_SSA_M3_PROOF.md` | Not full #1092 XI-SSA: M3 only handles a closed numeric-loop shape (no tables/strings/upvalues/calls/allocations/boolean PHIs/short-circuit headers/nested loops/side traces); no globals/varargs/closures/upvalue writes/multi-result CALL/CALLM/tail calls/RETM/metamethod execution/FFI/coroutine/`^`/`//`/bitwise/for/LEN/CAT/input-table writes/VM replacement; recursion >64 falls back; preload is explicit tooling, not automatic bytecode persistence or full shared JIT; validation x64 remote only; M0 perf ~3.7x `-joff`, ~28x trace JIT |
+| XI-SSA executable unified IR (M0+M1+M2+Preload+M3+M4) | M0: opt-in per-function CFG-SSA sidecar bytecode→CFG/dominators/PHIs→immutable `LXIR`, verifier, bytecode-free C interpreter over real `TValue` slots, numeric scalar/control flow, entry fallback. M1: general Lua `TValue`, string constants via proto KGc index, local tables `TNEW`/`TDUP` (template tables via proto KGc index + `lj_tab_dup`), raw `TGETS/TGETB/TGETV/TSETS/TSETB/TSETV`, entry numeric/table-read guards, runtime guards + safe mid-run fallback (effect-free external invariant), `lj_gc_barriert` write barriers and stack-slot rooting. M2: `LXIR_VERSION=3`, read-only `BC_UGET` live open/closed upvalue reads, strict XI-to-XI nested fixed-arg calls (arbitrary fixed nargs, 0/1 results; wrapper-only target; guard/non-wrapper/depth abort → original caller once; depth cap 64), fixed `RET0/RET1/RETN` exact multi-returns/nil/truncation, verifier/selftest extensions, stats preserved. Preload tooling: canonical `XIB1` `xi.dump`/`xi.preload` with LE encoding, CRC-32, canonical template-table/bytecode prototype fingerprint, verifier-gated attachment and re-lowering provenance; stats untouched; `string.dump` still carries no sidecar. M3 (`v3/core-xi-m3`, merged + integration fixes; independent verification PASS on integrated tree after fixing candidate forged-preload/JIT-patched-dump/CFG-bounds defects): `LXIR_VERSION=4`/`XIB1` format 2 def→slot and natural-loop metadata, verifier/selftest negatives, opt-in `xi.jit.compile(fn)`/`xi.jit.stats()` (separate counters), XI-built closed numeric-loop root traces via `lj_xi_jit.c` inside the standard trace state machine with snapshots/deopt, side-trace blocking and `-joff` preservation. M4 (`v3/core-xi-m4`, based on `dab1c711`): extends the same v4 sidecar/consumer with closed read-only raw table loads — outside-loop TAB bases with scalar slots/no metatable, `TGETS` string const, `TGETB` 0..255, numeric-key `TGETV`, typed `IRT_TAB`/`IRT_NUM` SLOADs, metatable-null guard, raw `lj_record_idx` (`idxchain=0`) with table-PC snapshots, numeric result normalization and clean nonnumeric abort; no serializer/M2/recorder/trace-core changes; not full tables/strings/calls/stores/side traces | `src/lj_xi*.{h,c}`, `test/v3/xi_ssa_*.lua` (12; implementation-owned `xi_ssa_m4_diff.lua` replaced/owned by independent verifier on verify branch), `docs/XI_SSA_M0.md`, `docs/XI_SSA_PROOF.md`, `docs/XI_SSA_M1.md`, `docs/XI_SSA_M1_PROOF.md`, `docs/XI_SSA_M2.md`, `docs/XI_SSA_M2_PROOF.md`, `docs/XI_SSA_PRELOAD.md`, `docs/XI_SSA_PRELOAD_PROOF.md`, `docs/XI_SSA_M3.md`, `docs/XI_SSA_M3_PROOF.md`, `docs/XI_SSA_M4.md` | Not full #1092 XI-SSA: M3 handles a closed numeric-loop shape; M4 adds only closed read-only table loads (no stores/allocations/calls/globals/upvalues/metamethod trace ops/boolean PHIs/short-circuit headers/nested loops/side traces); no globals/varargs/closures/upvalue writes/multi-result CALL/CALLM/tail calls/RETM/metamethod execution/FFI/coroutine/`^`/`//`/bitwise/for/LEN/CAT/input-table writes/VM replacement; recursion >64 falls back; preload is explicit tooling, not automatic bytecode persistence or full shared JIT; validation x64 remote only; M0 perf ~3.7x `-joff`, ~28x trace JIT |
 | v3 syntax extensions (C) | Implemented: `//`/`//=`/`__idiv`, bitops and metamethods, compound assignments, named vararg `...name`, cdata/constants/errors | `src/lj_parse.c`, `test/v3/test_*.lua`, `doc/extensions.html` | Extended opcodes gated by `BCDUMP_F_EXT`. x64 JIT records `//`, numeric/bitwise compounds, and `..=`; `BC_VARGT` keeps `PROTO_NOJIT`; cdata/128-bit compounds fall back safely. `PROTO_BITOP` removed (legacy dump bit accepted/stripped); `PROTO_NOJIT` not serialized. |
 | Pattern rewrite + memory accounting | Implemented: token compiler, fast/iterative matcher, bounded memo/backref/gsub budgets, TLS cache, heap fallback; pattern buffers now GC-accounted | `src/lib_string.c`, `docs/PATTERN_REWRITE.md` | No optional pattern JIT; extreme patterns may return `pattern too complex` earlier than classic Lua; memo/aux caps 16 MiB/8 MiB; selfhost pattern library is separate. |
 | GC limits / profiling / hardening | Implemented additive GC API, allocator limits/emergency GC, meminfo/memprofile; caught-OOM flag restoration in finalizers/vmevents; GC matrix test | `docs/GC_API.md`, `test/v3/gc_*.lua`, `doc/extensions.html` | Extension, not a new GC algorithm; emergency GC skips finalizer/shrink; some baseline `lua5.1_test` `gc.lua` failure remains; `gc_matrix` covers weak/finalizers/limits. |
@@ -101,7 +106,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 54 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 56 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -136,13 +141,16 @@ sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 Test counts at the current integration tree (measured from the tree; runtime pass
 results from implementation/independent verification and lead remote validation):
 
-- `test/v3/*.lua`: **56 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 10 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+- `test/v3/*.lua`: **58 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 12 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
-  `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`). Two are internal benchmarks
-  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 56 x
-  default/`-joff` (112 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 54 x2
-  (108) and skips the benchmarks.
+  `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
+  `xi_ssa_m4_diff` [implementation-owned; the independent verifier branch
+  replaces/owns it plus proof on the verify branch]). Two are internal
+  benchmarks (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate
+  runs all 58 x default/`-joff` (116 invocations), quick/
+  `V3_CHECK_INTERNAL_BENCH=0` runs 56 x2 (112) and skips the benchmarks; ASan
+  selector 59 files x2 = 118.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
@@ -205,8 +213,9 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/XI_SSA_M0.md`](docs/XI_SSA_M0.md) / [`docs/XI_SSA_PROOF.md`](docs/XI_SSA_PROOF.md) | XI-SSA M0 executable unified IR slice: API, accepted subset, non-goals, independent proof/hypotheses |
 | [`docs/XI_SSA_M1.md`](docs/XI_SSA_M1.md) / [`docs/XI_SSA_M1_PROOF.md`](docs/XI_SSA_M1_PROOF.md) | XI-SSA M1 real values/strings/local tables/raw ops/guards/fallback contract, GC root/barrier argument, independent H11–H18 proof |
 | [`docs/XI_SSA_M2.md`](docs/XI_SSA_M2.md) / [`docs/XI_SSA_M2_PROOF.md`](docs/XI_SSA_M2_PROOF.md) | XI-SSA M2 read-only upvalues, strict nested calls/abort safety, fixed multiple returns, independent H19–H27 proof |
-| [`docs/XI_SSA_PRELOAD.md`](docs/XI_SSA_PRELOAD.md) | XI-SSA canonical preload/serialization tooling: `xi.dump`/`xi.preload`, `XIB1` format, prototype fingerprint/CRC/verifier checks, tests and limits (not M3 JIT) |
+| [`docs/XI_SSA_PRELOAD.md`](docs/XI_SSA_PRELOAD.md) | XI-SSA canonical preload/serialization tooling: `xi.dump`/`xi.preload`, `XIB1` format, prototype fingerprint/CRC/verifier checks, tests and limits (not the opt-in loop JIT consumer; M4 uses format 2 unchanged) |
 | [`docs/XI_SSA_M3.md`](docs/XI_SSA_M3.md) / [`docs/XI_SSA_M3_PROOF.md`](docs/XI_SSA_M3_PROOF.md) | XI-SSA M3 v4 defslot/loop metadata, independent verifier, `xi.jit.compile`/stats API, closed numeric-loop XI→trace-IR mapping, snapshots/deopt, side-trace blocking and honest limits; independent proof (candidate FAIL on forged preload/JIT-patched dump; integrated tree PASS with 909-check diff + 674-check trace audit) |
+| [`docs/XI_SSA_M4.md`](docs/XI_SSA_M4.md) | XI-SSA M4 closed read-only table-load loop JIT slice: accepted/rejected shapes, M4 rejection messages, typed SLOAD/metatable-null guard/raw `lj_record_idx`/table-PC snapshots, numeric normalization/clean abort, safety invariants, tests and limits; independent verifier proof lives on the verifier branch |
 | [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a (historical/archived) kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
 | [`docs/SELFHOST_SEED_M0B.md`](docs/SELFHOST_SEED_M0B.md) / [`docs/SELFHOST_SEED_M0B_PROOF.md`](docs/SELFHOST_SEED_M0B_PROOF.md) | Standalone seed M0b (default): generic data-driven VM engine, guest IR schema, call frames/multi-return/closures/GC roots, caps and independent H-T1–H-T8 proof |
 | [`docs/SELFHOST_SEED_M0C.md`](docs/SELFHOST_SEED_M0C.md) | Standalone seed M0c (opt-in): canonical `LJ3VM` external program format, validated loader bounds/invariants/ownership/error policy, generator/build/CLI integration, tests and honest limits; default M0b compiled-in route unchanged |
