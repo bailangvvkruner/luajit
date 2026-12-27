@@ -12,7 +12,7 @@
 ## 当前状态
 
 - 集成分支：`v3-integ`
-- 代码集成提交：`4e4390b`（含 XI-SSA M0/M1/M2、selfhost standalone seed M0a/M0b、platform policy Stage A 与独立验证；之后为文档/收尾提交）
+- 代码集成提交：`a21c347`（含 XI-SSA M0/M1/M2、canonical preload 工具、selfhost standalone seed M0a/M0b、platform policy Stage A 与独立验证；之后为文档/收尾提交）
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行
@@ -166,6 +166,17 @@
   **52×2=104 次调用 RC=0、0 FAIL**；`matrix.sh` **pass=60 skip=3 fail=0**；
   ASan/UBSan（53 文件×2，跳过慢 selfhost）**ASAN/UBSAN CHECKS PASSED**、1851 行既有
   core recover-mode UBSan、无 ASan/LSan、零 `lj_xi*`；`doc_check` 0 failures。
+- **XI-SSA Preload 工具切片最终远程验证**（192.168.10.183 Docker，串行，合并头 `a21c347`）：
+  clean build `LuaJIT 2.1.1798338591`（0 warning/error）；`xi_ssa_preload` 双模式 PASS；
+  `xi_ssa_m0/m1/m2` 双模式 PASS；`xi_ssa_diff` **13410**、`xi_ssa_m1_diff` **8442**、
+  `xi_ssa_m2_diff` **5262** checks 双模式全 PASS；全 `test/v3/run.sh`
+  **53×2=106 次调用 RC=0、0 FAIL**；`matrix.sh` **pass=60 skip=3 fail=0**；
+  `test_platform_policy.sh` **36/36 PASS**；默认 `crossbuild.sh` **pass=4 skip=1
+  fail=0 expected_removed=0 expected_unimplemented=0**；`doc_check` 0 failures；
+  ASan/UBSan（`V3_ASAN_SKIP_SELFHOST=1`，54 文件×2）**ASAN/UBSAN CHECKS PASSED**、
+  108 PASS、1918 行既有 recover-mode UBSan、零 ASan/LSan、7 个 xi 测试日志零 `lj_xi*`。
+  日志：`/workspace/xp_test_v3.log`、`xp_matrix.log`、`xp_cross.log`、`xp_policy.log`、
+  `/workspace/xi_preload_asan.log`（远端容器）。
 - **Core XI-SSA M1 历史远程验证**（192.168.10.183 Docker，串行，合并头 `54b0b74`）：
   clean build `LuaJIT 2.1.1798312431`（0 warning/error）；
   `xi_ssa_m0`/`xi_ssa_m1` PASS default/`-joff`；`xi_ssa_diff` **13285 checks** 与

@@ -13,8 +13,9 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current code base for this document is `v3-integ` at `ab73b35` (XI-SSA M2
-and selfhost standalone seed M0a/M0b merged; docs/cleanup afterward). Counts below
+Current code base for this document is `v3-integ` at `a21c347` (XI-SSA M2 +
+preload tooling + selfhost standalone seed M0a/M0b + platform policy Stage A
+merged; docs/cleanup afterward). Counts below
 were measured directly from that tree; runtime pass results are marked as
 reported by implementation/independent verification runs or the lead remote
 validation.
@@ -306,7 +307,7 @@ notes are allowed). It also requires `v3/README.md` and
 It prints `PASS`/`FAIL` per category with `file:line:content` for matches and
 exits nonzero on any failure. It is wired into `gate.sh` with
 `V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). It requires the
-XI M0/M1/M2 and seed M0/M0B + proof docs and reports 0 failures on the current tree;
+XI M0/M1/M2/preload and seed M0/M0B + proof docs and reports 0 failures on the current tree;
 the checker is not weakened to hide stale claims.
 
 ## 8. GitHub Actions workflow

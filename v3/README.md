@@ -47,6 +47,7 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `v3/platform-baseline-policy` | Stage A platform policy: manifest/helper, default build rejection of obsolete targets + legacy non-GC64 x64, crossbuild/CI cutover (x64/arm64), policy tests; no backend deletion or new baseline backend |
 | `v3/core-xi-preload` | XI-SSA canonical preload/serialization tooling: `xi.dump`/`xi.preload`, `XIB1` LE blob + CRC-32 + prototype fingerprint, strict decode/verify, tests/docs; not M3 shared JIT |
 | `4e4390b` | Merge platform baseline policy Stage A + policy tests/crossbuild/CI cutover (`v3/platform-baseline-policy`; `f3d638b`) |
+| `a21c347` | Merge XI-SSA canonical preload/serialization tooling (`v3/core-xi-preload`; `7d9d454`): `xi.dump`/`xi.preload`, `XIB1` blob + CRC-32 + prototype fingerprint, strict verify; not M3 JIT |
 | `v3-integ` | Current integration head (XI-SSA M0+M1+M2 + preload tooling + standalone seed M0a/M0b + platform policy Stage A + full prior feature set; remote build/tests/matrix/ASan + independent XI/seed verification) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
