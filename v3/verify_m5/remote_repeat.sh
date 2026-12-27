@@ -10,6 +10,7 @@ fail=0
 run_repeat() { # run_repeat label script n
   local label="$1" script="$2" n="$3" mode sha prev=""
   for mode in default joff; do
+    prev=""
     for i in $(seq 1 "$n"); do
       if [ "$mode" = joff ]; then
         timeout 300 $LJ -joff "$script" > "$TMP/$label.$mode.$i.out" 2>&1

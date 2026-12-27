@@ -1,89 +1,114 @@
-# XI-SSA M5 independent verification proof (prep scaffold)
+# XI-SSA M5 independent verification proof
 
 Verifier branch: `v3/x64-m5-verify` (local only; no remote publication and no
 CNB/upstream trigger), worktree `/workspace/luajit3/wt_x64_m5_verify`,
 exclusive remote workspace `luajit3_x64_m5_verify`.
 Base commit: `c93a90b0` (`v3-integ` before W2 M5 implementation).
+Frozen W2 candidate: `07f20bc98344a67367d04d7d1a2421879c71e9b8` on branch
+`v3/x64-m5` (worktree `/workspace/luajit3/wt_x64_m5_impl`, clean at freeze).
 Ownership: W3 independent verifier only. No `src/` or implementation-owned
-test/doc file was modified on this branch. M3/M4 historical proof files and
-`test/v3/xi_ssa_m3.lua`, `test/v3/xi_ssa_m4.lua`, `test/v3/xi_ssa_m5.lua` were
-left untouched.
+test/doc file was modified on this branch. The three candidate `src/` blobs
+(`lj_xi.h`, `lj_xi_lower.c`, `lj_xi_jit.c`) are carried at their exact frozen
+hashes; `lj_xi.c`, `lj_xi_ser.c`, `lj_record.c`, `lj_trace.c`, `lj_jit.h`, and
+`Makefile.dep` match the frozen base/candidate hashes. M3/M4 historical proof
+files and implementation-owned `test/v3/xi_ssa_m3.lua`,
+`test/v3/xi_ssa_m4.lua`, `test/v3/xi_ssa_m5.lua` were left untouched.
 
-## Current status (HONEST PREP STATE)
+## Final verdict
 
-**PREP ONLY — frozen W2 candidate SHA has not been provided. Final M5 verdict is
-PENDING; this document makes no final PASS or FAIL claim and does not certify
-the unfrozen base `c93a90b0` as M5.**
+**PASS on remote x64 Linux for the closed M5 branch/PHI scalar-loop JIT slice
+of frozen candidate `07f20bc98344a67367d04d7d1a2421879c71e9b8`; confirmed
+production defects: none observed within the closed M5 scope.**
 
-- Verifier artifacts prepared and committed on `v3/x64-m5-verify`:
-  - `test/v3/xi_ssa_m5_diff.lua` (independent differential/adversarial harness)
-  - `v3/verify_m5/trace_audit.lua` (independent trace/guard/snapshot audit)
-  - `v3/verify_m5/ir_metadata_audit.lua` (independent XIB1/LXIR metadata audit)
-  - `v3/verify_m5/source_docs_audit.sh` (verifier-only source/docs honesty audit)
-  - `v3/verify_m5/frozen_candidate.sha256` (exact-hash manifest; entries are
-    `PENDING_FREEZE` until W3 receives the frozen W2 candidate SHA)
-  - `v3/verify_m5/remote_build.sh`, `remote_candidate.sh`,
-    `remote_verify_core.sh`, `remote_aux.sh`, `remote_repeat.sh`,
-    `remote_probe.sh`, `probe_trace.lua`
-  - this proof scaffold and `/workspace/luajit3/coord/x64/m5_verify_track.md`
-- Remote build/tests of the frozen M5 candidate: **PENDING** (not run against
-  any W2 implementation commit; no unfrozen base is verified or claimed).
-- Final verdict: **PENDING**.
+This verdict is limited to the frozen contract stated below. It makes no
+performance, zero-warmup, zero-bytecode, unified-VM/unified-engine, or full
+LuaJIT 3.0 claim, and arm64/rv64 runtime behavior remains unverified.
+
+## Candidate identity and combined tree
+
+- Candidate diff `c93a90b0..07f20bc9` contains only the allowed files:
+  `README.md`, `src/lj_xi.h`, `src/lj_xi_jit.c`, `src/lj_xi_lower.c`,
+  `test/v3/xi_ssa_m3.lua`, `test/v3/xi_ssa_m4.lua`,
+  `test/v3/xi_ssa_m5.lua`, `v3/README.md`, `v3/docs/CI_GATE.md`,
+  `v3/docs/V3_DESIGN.md`, `v3/docs/V3_STATUS.md`, `v3/docs/XI_SSA_M3.md`,
+  `v3/docs/XI_SSA_M4.md`, `v3/docs/XI_SSA_M5.md`, `v3/scripts/README.md`,
+  `v3/scripts/doc_check.sh`.
+- Candidate frozen source manifest (`v3/verify_m5/frozen_candidate.sha256`,
+  filled before verification and checked fail-closed by the source audit):
+  - `src/lj_xi.h`: `43017655411946adfbfe3ae82698bbc41c05290eb06b2d0574f952b358c06b81`
+  - `src/lj_xi.c`: `648a8184443e2e3dd1a7644ec832ed575b6dbe5c0efbeada0ed3417d503d892f`
+  - `src/lj_xi_lower.c`: `3388d3d0fb1d6e619f09fe90ec84af8e1091e020eb5ce556e5be82f47e680bd3`
+  - `src/lj_xi_ser.c`: `72f0de945c23fc295fb712e25dd20b186e4dca70c54a1ce0ea08fbe0d1c5a43a`
+  - `src/lj_xi_jit.c`: `1f84a521ad463274db2661ced14df2ed22b135d1dbb6c75fae15c9aad1c6e119`
+  - `src/lj_record.c`: `dedfd6900cee0f9d6c031665c31b594e7734252ace563bed1afe9aaf586db5e8`
+  - `src/lj_trace.c`: `6115ce9e1c686db6aa6d30024274200b4e3d54a3c7b4d719ac405d5b4eab5530`
+  - `src/lj_jit.h`: `9194b66b1c2ab3abaf1b851d96c033c76233778853212acde44b063568f18200`
+  - `src/Makefile.dep`: `f530bd75a36351809a906866ac10982fddcef80cd7488fd1cf4a43cb4ec62454`
+- Unchanged core baseline hashes were corrected to the actual `c93a90b0`
+  values (`lj_xi.c`, `lj_trace.c`, `lj_jit.h`, `Makefile.dep`) in the verifier
+  source audit; older M4-proof hash values predated the benchmark merge in the
+  base and are not M5 candidate changes.
+- Verifier branch merge commit combining the frozen candidate with W3
+  artifacts: `d6ef61ab` (conflicts in six shared count docs resolved truthfully;
+  candidate M5 docs and verifier proof scaffold preserved). Final verifier
+  commit SHA after harness lifts/proof update is recorded in
+  `/workspace/luajit3/coord/x64/m5_verify_track.md`.
+- Combined tree counts: **60 `test/v3/*.lua` scripts / 14 `xi_ssa_*.lua` /
+  58 quick scripts / 120 default invocations / ASan selector 61 files x 2 = 122
+  invocations**. Shared current-tree count docs were updated truthfully;
+  historical M3/M4 counts and proofs were preserved. `doc_check.sh` reports
+  `failures=0`.
 
 ## Frozen contract basis and scope assumptions
 
-Derived from `coord/x64/m5_plan.md` and
-`v3/docs/X64_CONVERGENCE_SPEC.md` section 6 (proposal): single simple natural
-loop; acyclic body control flow with forward branch diamonds and PHI merges;
+Derived from `coord/x64/m5_plan.md`, `v3/docs/X64_CONVERGENCE_SPEC.md` §6,
+and W2's completed memo `coord/x64/m5_impl.md`: single simple natural loop;
+acyclic body control flow with forward branch diamonds and PHI merges;
 short-circuit scalar conditions in header/body; numeric/boolean scalar values
 and read-only raw table loads; no stores, allocations, calls, globals, varargs,
 nested/multiple loops, return-in-loop, table PHIs, or side traces; effect-free
-abort invariant; `LXIR_VERSION=4` / `XIB1` format 2 unchanged if possible;
-default/`-joff` differential parity, exact error strings, guard exits and
-repeated exits resuming exact bytecode PCs/progress without side traces, clean
-abort on nonnumeric/noneligible runtime types and unsupported shapes,
-NaN/inf/`-0`/div/mod/coercion/metatable/mutation edges, negative verifier
-metadata mutations, and remote x64 only.
+abort invariant; `LXIR_VERSION=4` / `XIB1` format 2 unchanged; default/`-joff`
+differential parity; exact error strings; guard exits and repeated exits
+resuming exact bytecode PCs/progress without side traces; clean abort on
+nonnumeric/noneligible runtime types and unsupported shapes; NaN/inf/`-0`/
+div/mod/coercion/metatable/mutation edges; negative verifier metadata
+mutations; remote x64 only.
 
-W2's early design memo (`coord/x64/m5_impl.md`) additionally records intended
-narrower shape boundaries: table-load results stay numeric-only M4 consumption
-(no load equality, load PHI/loop-carried load, or truthiness branch test on a
-load); table keys stay M4-compatible (numeric constant, live header PHI, or
-outside scalar slot); comparison defs are usable as their block's paired branch
-condition rather than materialised boolean data; boolean loop-carried PHIs are
-statically accepted but trace build may cleanly abort when the traced backedge
-would change a primitive boolean value (`b=not b` is tested for exact
-differential semantics and clean trace behavior, not forced trace creation).
-The independent harness keeps accepted families within these stated boundaries
-while adding adversarial negative matrices and mutation/guard coverage.
+W2 memo boundaries were kept in the independent accepted families: table-load
+results stay numeric-only M4 consumption (no load equality, load PHI/loop-
+carried load, or truthiness branch test on a load); table keys stay
+M4-compatible; comparison defs are usable as paired branch conditions rather
+than materialised boolean data; boolean loop-carried PHIs are statically
+accepted and trace build may cleanly abort when the traced backedge would
+change primitive boolean (`b=not b` is tested for exact differential semantics
+and clean trace behavior without forcing trace creation).
 
-Verifier-assumed exact rejection constants (recorded explicitly in the harness;
-if the frozen candidate chooses different wording this is reported as a
-contract/candidate mismatch for lead routing rather than silently weakened):
+Exact M5 rejection constants were confirmed in candidate source and behavior:
 - `XI IR is not eligible for M5 branch/PHI loop JIT`
 - `prototype has unsupported flags for M5 JIT`
 Serialization checksum/header diagnostics remain the frozen `XIB1` format 2
-strings checked explicitly by the harness (bad magic/format/version/flags,
-truncated header/payload, payload length/checksum/prototype metadata/fingerprint,
-and lowering-provenance diagnostic).
+strings checked explicitly (bad magic/format/version/flags, truncated
+header/payload, payload length/checksum/prototype metadata/fingerprint,
+lowering-provenance diagnostic).
 
-## Independent artifact coverage plan
+## Independent artifact coverage (executed)
 
 - `test/v3/xi_ssa_m5_diff.lua`:
   - API/selftest/stats isolation; M2 stats untouched by M5 compile/reject/warm;
     exact rejection messages; bytecode/dump stability.
   - Accepted differential families: numeric baseline; body diamond numeric PHI;
-    single-arm PHI; boolean PHI diamond; boolean `NOT`/PHI branch;
-    header/body `and`/`or` short-circuit conditions; nested diamond PHI; table
-    loads in branch arms; equality/`<` branch PHI; short-circuit branch PHI;
-    multi-table/base alias arm; boolean-toggle loop carry (`b=not b`, exact
-    differential and clean trace behavior).
+    single-arm PHI; boolean PHI diamond; boolean `NOT`/PHI branch; header/body
+    `and`/`or` short-circuit conditions; nested diamond PHI; table loads in
+    branch arms; equality/`<` branch PHI; short-circuit branch PHI;
+    multi-table/base alias arm; boolean-toggle loop carry.
   - Guard exits/snapshots/table-PC: patched `BC_LOOP->BC_JLOOP` exactly once;
-    entry/table/return snapshots within bytecode range and never at patched
-    PC; repeated branch exits; nonnumeric/nil/boolean/table values; string
-    coercion/errors; NaN/inf/`-0`; shape grow/rehash; metatable-null guard,
-    missing-key `__index` exact count, metatable chain; line hooks resume;
-    zero-trip repeated exits; no side traces/rebuilds and root stays attached.
+    entry/table/return snapshots within bytecode range (exit/return snapshots
+    accept contiguous return-prep MOV/KNIL bytes before RET as valid exit
+    targets) and never at patched PC; repeated branch exits;
+    nonnumeric/nil/boolean/table values; string coercion/errors; NaN/inf/`-0`;
+    shape grow/rehash; metatable-null guard, missing-key `__index` exact count,
+    metatable chain; line hooks resume; zero-trip repeated exits; no side
+    traces/rebuilds and root stays attached.
   - Clean aborts: dead nonnumeric load, initial nonnumeric arm value, initial
     nonnumeric param key, initial metatable table; abort count/build/patch/dump
     isolation and exact differential/error results.
@@ -97,9 +122,9 @@ and lowering-provenance diagnostic).
     magic/format/version/flags/truncation/CRC/proto-size/fingerprint and forged
     CONST provenance errors, negative verifier metadata mutations on branch/PHI
     blob (duplicate/out-of-range PHI slot, PHI arity, PHI arg, PHI defslot,
-    loop flags/entry/pc, param guard metadata, defslot), line-only mutation
-    acceptance, JIT-patched dump normalization/preload/compile.
-  - 55-cycle compile/warm/morph repeat robustness across branch/PHI shapes.
+    loop flags/entry/pc, param guard metadata, PARAM defslot), line-only
+    mutation acceptance, JIT-patched dump normalization/preload/compile.
+  - 55-cycle compile/warm/morph repeat block.
 - `v3/verify_m5/trace_audit.lua`: root restrictions on zero-trip calls; genuine
   XI branch/table trace IR whitelist and required typed SLOADs, metatable
   guard, raw `AREF/ALOAD`/`HREFK/HREF/HLOAD`, `ABC`/CONV, comparison guards,
@@ -112,53 +137,109 @@ and lowering-provenance diagnostic).
   flags/defslot/block/successor/pred/PHI/instruction/loop metadata consistency;
   simple vs body-CFG loop flags; preload/JIT round-trip; exact provenance and
   checksum mutations.
-- `v3/verify_m5/source_docs_audit.sh`: exact candidate hash manifest plus
-  unchanged core hashes (`lj_xi.c`, `lj_xi_ser.c`, `lj_record.c`, `lj_trace.c`,
-  `lj_jit.h`, `Makefile.dep`), v4/format-2 invariants, official hooks/emitter/
+- `v3/verify_m5/source_docs_audit.sh`: exact frozen candidate hash manifest plus
+  unchanged core hashes, v4/format-2 invariants, official hooks/emitter/
   snapshots/loop stop, no direct mcode/bytecode patch, builder branch/PHI/loop/
-  table/guard checks, no store/call/alloc ops, M5 messages, M5 selftest/verifier
-  metadata checks, M5 implementation-doc honesty and verifier artifact presence.
+  table/guard checks, no store/call/alloc ops, M5 messages, M5 selftest/
+  verifier metadata checks, M5 implementation-doc honesty and verifier artifact
+  presence.
 
-## Honest history and pending placeholders
+## Remote x64 verification evidence
+
+All build/test commands used the remote x64 Linux Docker builder via
+`/home/node/.pi/agent/skills/openwrt-docker-build/scripts/owbuild.py` in
+exclusive workspace `luajit3_x64_m5_verify`, serialized under
+`/workspace/luajit3/run.lock`, with `timeout` inside remote commands. No local
+compilation, remote push, upstream push, or CNB trigger was used. Raw logs are
+under `/workspace/luajit3/coord/x64/m5_verify_logs/`.
+
+| Check | Result | Log / identity |
+|---|---|---|
+| Clean sync/build | RC=0, 0 warning/error/rollback lines, `LuaJIT 2.1.1798370001` (`RELVER=1798370001`), binary SHA-256 `190e809e790a9c04bcc4999c04970239e6759145eafb65ee8cb50a170933524d` | `01_sync.log`, `02_build.log` |
+| Frozen source identity | All nine source hashes match `frozen_candidate.sha256`; `LXIR_VERSION=4`, `XIB1 format 2`, `XI_LOOP_BODY_CFG=2` present | `02_build.log`, `09_verify_core_final.log` |
+| Candidate selftest/own tests | `_verify_selftest() true`; M0/M1/M2/preload/M3/M4/M5 tests PASS default and `-joff` | `03_candidate.log` |
+| Independent M5 differential default | **PASS** `checks=1924 failures=0`, stdout lines=368, stdout SHA-256 `6ae2787ede0b8bac2606092f8100e330ce6cd44325ad50d1ac15377ffaa88eae` | `09_verify_core_final.log` |
+| Independent M5 differential `-joff` | **PASS** `checks=1894 failures=0`, stdout lines=368, stdout SHA-256 `941c54c4ad962cad1e8d2cabe10920ac9affa582193489b0e7138cf2dc285f21` | `09_verify_core_final.log` |
+| Independent trace audit | **PASS** `checks=904 failures=0` | `09_verify_core_final.log` |
+| Independent IR metadata audit | **PASS** `checks=163 failures=0` | `09_verify_core_final.log` |
+| Independent source/docs audit | **PASS** `checks=75 failures=0` | `09_verify_core_final.log` |
+| M3 verifier differential (lifted) | **PASS** `checks=918 failures=0` both default and `-joff`; stdout SHA-256 `d2d0fe56987a10b4991e59e8bdb5e89a0e178e702b0caaf98a669f0043203deb` both | `08_m3_diff_after_fix.log`, `09_verify_core_final.log` |
+| M4 verifier differential (lifted) | **PASS** `checks=2042 failures=0` both default and `-joff`; stdout SHA-256 `1f152574f18ae737f97e3bce261edf3acac617569da9c1e2561d7fb0f4e1874d` both | `06_lift_m3m4_diffs.log`, `09_verify_core_final.log` |
+| M0–M2/preload diffs | **PASS** default and `-joff`: M0 13410/0, M1 8442/0, M2 5262/0, preload 1131/0 | `10_aux.log` |
+| Full `test/v3/run.sh` | **PASS**, 120 invocations (60 scripts x2 modes), RC=0 | `10_aux.log` |
+| `doc_check.sh` | **PASS** `failures=0`, 60 scripts / xi 14 / quick 58 / ASan 61x2=122 | `10_aux.log` |
+| Platform policy tests | **PASS** `pass=72 fail=0` | `10_aux.log` |
+| Seed checks | **PASS**, all M0b/M0c checks, RC=0 | `10_aux.log` |
+| Repeat stability | **PASS**: M5 diff 5x default + 5x `-joff` identical per-mode stdout SHAs; trace audit 5x; IR audit 3x; 0 failures | `13_repeat_after_fix.log` |
+| ASan/UBSan selector | **PASS** `ASAN/UBSAN CHECKS PASSED`, selected 61 files x2 modes = 122, 0 ASan/LSan, 2233 recoverable UBSan diagnostic lines tolerated (known pre-existing core diagnostics; strict zero-UB not claimed; selfhost skipped by contract `V3_ASAN_SKIP_SELFHOST=1`) | `15_asan_ubsan_run.log` |
+| Cleanup check | No matching lingering owbuild/M5 containers (`NO_MATCHING_CONTAINERS`); `owbuild.py run --rm` containers exited | `16_cleanup_check.log` |
+
+### Historical prep state (preserved honestly)
 
 | Stage | Commit/context | Result | Evidence / note |
 |---|---|---|---|
-| Prep baseline check | base `c93a90b0`, before adding verifier harness | **PASS** (`doc_check.sh failures=0`) | Baseline counts 58 scripts / xi 12 / quick 56 / default 116 / ASan 59x2=118; this was only a static docs baseline check, not M5 verification. |
-| Prep harness addition | verifier prep commit (see track file) | **FAIL -> FIXED -> PASS** for static `doc_check.sh` only | Adding `test/v3/xi_ssa_m5_diff.lua` initially produced `doc_check failures=25` because shared current-tree count docs were stale. Required count updates were applied honestly to the current verifier tree: 59 scripts / xi 13 / quick 57 / default 118 / ASan 60x2=120. Historical M3/M4 counts and proof texts were preserved. Final prep static check: `doc_check failures=0`. This is NOT a candidate verdict. |
-| Frozen W2 candidate provided | — | **PENDING** | Lead has not supplied exact W2 candidate SHA; manifest entries remain `PENDING_FREEZE`. |
-| Remote clean x64 build / selftest | — | **PENDING** | Logs and binary/source hashes to be recorded at candidate verification. |
-| M5 independent differential default/`-joff` | — | **PENDING** | Check count and stdout SHA equality to be recorded. |
-| Trace audit / IR metadata audit / source-docs audit | — | **PENDING** | Check counts and exact candidate manifest to be recorded. |
-| M3/M4 verifier harness regression | — | **PENDING** | Any M4-lift for M5-intended widening will be limited to verifier-owned `test/v3/xi_ssa_m4_diff.lua` and reported honestly; no weakening. |
-| Full `test/v3/run.sh`, doc_check, policy/seed, ASan/UBSan | — | **PENDING** | Remote x64 only; logs/digests to be recorded. |
-| Repeat stability (default/`-joff`, trace/IR audits) | — | **PENDING** | Repeated stdout SHAs and failures to be recorded. |
-| Final independent verdict | — | **PENDING** | W3 final PASS/FAIL will be written only after frozen candidate remote verification; defects stop verification and are reported to lead/W2. |
+| Prep baseline check | base `c93a90b0`, before adding verifier harness | **PASS** (`doc_check.sh failures=0`) | Baseline counts 58 scripts / xi 12 / quick 56 / default 116 / ASan 59x2=118; static docs baseline only, not M5 verification. |
+| Prep harness addition | verifier prep commit `77722395` | **FAIL -> FIXED -> PASS** for static `doc_check.sh` only | Adding `xi_ssa_m5_diff.lua` initially produced `doc_check failures=25`; shared current-tree count docs updated honestly to prep counts 59/13/57/118/60x2=120; historical M3/M4 counts preserved; final prep static check `failures=0`. |
+| Frozen W2 candidate provided | `07f20bc98344a67367d04d7d1a2421879c71e9b8` | Merge `d6ef61ab` on verifier branch | Candidate clean at exact SHA; manifest filled and source audit passes; combined tree counts 60/14/58/120/61x2=122. |
+| Candidate initial M3/M4 regression | pre-lift verifier harnesses | Expected stale/widened failures only | M4 initial 2046 checks: 36 failures default / 34 `-joff` (all M5-message or M5-accepted-shape/trace-count deltas; no M4 table semantics failures). M3 initial 918 checks: 25 failures default/`-joff` (all M5-message/M5-widening deltas). W2 report estimated 37 JIT M4 failures; actual observed was 36. |
+| Candidate first independent core run | verification run `04_verify_core_initial.log` | Independent M5 checks PASS; M3/M4 expected lifts required | M5 diff 1924/1894, trace 904, IR 163, source 75 all failures=0; M3/M4 lifted as documented below. |
+| ASan prerequisite hiccup | `14_asan_ubsan.log` | Fixed verifier setup, not production | Non-clean sync restored tracked `.relver` template over the remote numeric materialization; ASan rerun with remote numeric `.relver=1798370001` passed (`15_asan_ubsan_run.log`). |
+| Repeat script hiccup | `11_repeat.log` | Fixed verifier script, not production | `remote_repeat.sh` retained prior mode's stdout SHA across the default/`-joff` boundary and reported a false drift at `-joff` run 1; resetting `prev` per mode fixed it; final repeat run `13_repeat_after_fix.log` PASS. |
 
-## Count-change note (honest, prep branch only)
+## Verifier-side harness fixes and M3/M4 lifts
 
-This verifier branch has 59 `test/v3/*.lua` scripts, 13 `xi_ssa_*.lua`
-scripts, 57 quick scripts (118 default / 114 quick invocations), and 60 ASan
-selector files (120 invocations). Global current-tree count lines in
-`v3/README.md`, `v3/docs/CI_GATE.md`, `v3/scripts/README.md`,
-`v3/docs/V3_DESIGN.md`, `v3/docs/V3_STATUS.md`, and root `README.md` were
-updated only as required for `doc_check.sh failures=0` on this branch, while
-historical counts were left intact. The W2 candidate branch adds its own
-`test/v3/xi_ssa_m5.lua`; when verifier artifacts are combined with the frozen
-candidate (expected 60 scripts / 14 xi / 58 quick / 120 default / 61 ASan
-files x2=122), W2/lead must synchronize shared count docs truthfully before the
-final gate/merge. No count was reused as verification evidence.
+Only verifier-owned files were changed during frozen verification; candidate
+`src/` blobs stayed exact and implementation tests/docs were untouched.
 
-## Remaining risks / blockers
+- Harness fixes (no weakening of independence/coverage):
+  - return-PC snapshot checks accept valid exit-target MOV/KNIL return-preparation
+    PCs before RET as well as RET itself;
+  - expected capture shapes include the pcall boolean (e.g. `true|20|4`), while
+    preserving exact success/error differential comparison;
+  - preload defslot negative mutation targets a PARAM definition slot (not the
+    first defslot, because PHIs precede PARAM in the branch blob) and expects
+    `def slot metadata mismatch`; PHI defslot coverage remains separately checked;
+  - `ir_metadata_audit.lua` renamed reserved local `in`, normalized CRC to
+    unsigned mod 2^32, unpacked case args from `c[3]`, and added accepted
+    `XI_OP_RETN` (26) to the allowed instruction whitelist while still
+    forbidding store/alloc/call/upvalue ops;
+  - `source_docs_audit.sh` unchanged-core hashes updated to actual `c93a90b0`
+    base values; `remote_repeat.sh` resets per-mode SHA state.
+- Verifier-owned `test/v3/xi_ssa_m3_diff.lua` M5 lift:
+  - updated exact rejection expectations for still-rejected shapes to M5
+    eligibility/prototype diagnostics;
+  - moved formerly rejected M4 shapes now accepted by M5 (`not`, `boolean_phi`,
+    `branch_body`, `short_circuit`) into a positive M5-lift block checking
+    compile acceptance, no rejection, compile-time bytecode/dump stability,
+    M2 stats isolation, warm/cold oracle differential, and trace/`-joff`
+    behavior where applicable;
+  - updated M2-attached nonloop and tget-result-base rejection messages to M5.
+    M3 remains 918 checks both modes; no M3 numeric semantic assertions were
+    weakened and M3/M4 history was preserved.
+- Verifier-owned `test/v3/xi_ssa_m4_diff.lua` M5 lift:
+  - updated exact rejection constants to M5 diagnostics and M2 nonloop label;
+  - moved the four M4-rejected/M5-accepted entries (`not`, `boolean_phi`,
+    `branch_body`, `short_circuit_header`) into a positive M5-lift block with
+    compile/no-rejection checks, bytecode/dump stability at compile, M2 stats
+    isolation, warm/post-warm differential, expected loop-linked trace build
+    for `boolean_phi` and `short_circuit_header` under JIT, monotonic stats for
+    the other accepted shapes, and zero trace under `-joff`;
+  - all unrelated M4 table load/guard/exit/snapshot/mutation/preload/API
+    assertions and 55-cycle repeat coverage were retained. Check total changes
+    2046 -> 2042 because obsolete rejection-loop checks for the four now-
+    accepted shapes were replaced by the positive M5 block; initial 36/34
+    failures all resolved without relaxing unrelated assertions.
 
-- No frozen W2 candidate SHA or exact candidate tree is available yet;
-  remote verification and final verdict remain blocked on lead freeze.
-- M5 exact rejection wording is a verifier contract assumption recorded above;
-  a mismatch must be reported and routed, not hidden by relaxing checks.
-- M3/M4 historical harnesses and docs may expose expected stale-message or
-  widened-shape failures on the frozen candidate; the verifier may lift only
-  M5-intended expectations in verifier-owned `test/v3/xi_ssa_m4_diff.lua`
-  without weakening coverage or relaxing unrelated assertions, preserving
-  M3/M4 history honestly.
-- Remote x64 Linux only; arm64/rv64 runtime behavior remains unverified. No
-  performance, zero-warmup, zero-bytecode, unified-VM or full LuaJIT 3.0 claim
-  is made or verified here.
+## Honest limits / non-claims
+
+- Verdict applies only to remote x64 Linux for the closed M5 slice; arm64/rv64
+  runtime is unverified.
+- No performance improvement, benchmark speedup, zero-warmup, zero-bytecode,
+  full unified-engine/VM replacement, or full LuaJIT 3.0 compatibility is
+  claimed or verified.
+- Recover-mode UBSan diagnostics (2233 lines) are existing tolerated core
+  diagnostics; strict zero-UB mode was not claimed. ASan selector skipped the
+  slow selfhost suite by documented contract (`V3_ASAN_SKIP_SELFHOST=1`).
+- No changes were made to `/workspace/luajit3/integ`, W2's worktree,
+  implementation `src/`, implementation-owned tests/docs, or historical M3/M4
+  proof records. No remote push/upstream push or CNB trigger was performed.

@@ -14,8 +14,13 @@ local unpack_fn = unpack or table.unpack
 if debug.getinfo(1, "f").func then jitmod.off(debug.getinfo(1, "f").func) end
 local jit_on = jitmod.status()
 
-local M4_ERR = "XI IR is not eligible for M4 numeric/table loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M4 JIT"
+-- M5 lift: historical M4 exact expectations were
+-- "XI IR is not eligible for M4 numeric/table loop JIT" and
+-- "prototype has unsupported flags for M4 JIT"; M5 intentionally updates
+-- diagnostics and widens the closed loop slice. All non-widened assertions
+-- keep their substantive coverage below.
+local M5_ERR = "XI IR is not eligible for M5 branch/PHI loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M5 JIT"
 
 local checks, failures = 0, 0
 local printed_fail = 0
@@ -1031,48 +1036,43 @@ end
 do
   local rejects = {
     { "upvalue", [[local u=1 return function(n)
-      local i=0 local s=0 while i<n do s=s+u i=i+1 end return s end]], M4_ERR },
+      local i=0 local s=0 while i<n do s=s+u i=i+1 end return s end]], M5_ERR },
     { "call", [[local function id(x) return x end return function(n)
-      local i=0 local s=0 while i<n do s=s+id(i) i=i+1 end return s end]], M4_ERR },
+      local i=0 local s=0 while i<n do s=s+id(i) i=i+1 end return s end]], M5_ERR },
     { "alloc_tnew", [[return function(n) local i=0
-      while i<n do local t={} i=i+1 end return i end]], M4_ERR },
+      while i<n do local t={} i=i+1 end return i end]], M5_ERR },
     { "table_store_local", [[return function(t,n) local u={} local i=0 local s=0
-      while i<n do u[1]=i s=s+u[1] i=i+1 end return s end]], M4_ERR },
+      while i<n do u[1]=i s=s+u[1] i=i+1 end return s end]], M5_ERR },
     { "table_store_param", [[return function(t,n) local i=0 local r=0
       while i<n do t[1]=i r=r+t[1] i=i+1 end return r end]], nil },
-    { "not", [[return function(n) local i=0 local b=false
-      while i<n do b=not b i=i+1 end return b end]], M4_ERR },
-    { "boolean_phi", [[return function(n) local i=0 local b=true
-      while i<n do b=(i==0) i=i+1 end return b end]], M4_ERR },
-    { "branch_body", [[return function(n) local i=0 local s=0
-      while i<n do if i==1 then s=s+1 end i=i+1 end return s end]], M4_ERR },
+    -- M5 lift: `not`, `boolean_phi`, `branch_body`, and
+    -- `short_circuit_header` are accepted under M5 and covered positively in
+    -- the M5 accepted-shape block below.
     { "nested_loop", [[return function(n) local i=0 local s=0
       while i<n do local j=0 while j<2 do s=s+j j=j+1 end i=i+1 end
-      return s end]], M4_ERR },
+      return s end]], M5_ERR },
     { "return_in_loop", [[return function(n) local i=0 local s=0
       while i<n do if i==2 then return s end s=s+i i=i+1 end
-      return s end]], M4_ERR },
+      return s end]], M5_ERR },
     { "two_loops", [[return function(n) local i=0 local s=0
       while i<n do s=s+i i=i+1 end
-      local j=0 while j<n do s=s+j j=j+1 end return s end]], M4_ERR },
-    { "short_circuit_header", [[return function(n) local i=0 local s=0
-      while i%4~=0 or i==0 do s=s+i i=i+1 end return s end]], M4_ERR },
+      local j=0 while j<n do s=s+j j=j+1 end return s end]], M5_ERR },
     { "dynamic_key_expr", [[return function(t,n) local i=0 local s=0
-      while i<n do s=s+t[i+1] i=i+1 end return s end]], M4_ERR },
+      while i<n do s=s+t[i+1] i=i+1 end return s end]], M5_ERR },
     { "tget_result_base", [[return function(t,n) local i=0 local s=0
-      while i<n do s=s+t[i][1] i=i+1 end return s end]], M4_ERR },
+      while i<n do s=s+t[i][1] i=i+1 end return s end]], M5_ERR },
     { "tget_result_carried", [[return function(t,n) local i=0 local x=0
-      while i<n do x=t[i] i=i+1 end return x end]], M4_ERR },
+      while i<n do x=t[i] i=i+1 end return x end]], M5_ERR },
     { "tget_result_equality", [[return function(t,n) local i=0 local r=0
-      while t[i] == 1 do r=r+i i=i+1 end return r end]], M4_ERR },
+      while t[i] == 1 do r=r+i i=i+1 end return r end]], M5_ERR },
     { "table_phi_loop", [[return function(a,b,n) local u=a local i=0 local s=0
-      while i<n do s=s+u[i] u=b i=i+1 end return s end]], M4_ERR },
+      while i<n do s=s+u[i] u=b i=i+1 end return s end]], M5_ERR },
     { "string_variable_key", [[return function(t,n) local k="x" local i=0 local r=0
-      while i<n do r=r+t[k] i=i+1 end return r end]], M4_ERR },
+      while i<n do r=r+t[k] i=i+1 end return r end]], M5_ERR },
     { "boolean_key", [[return function(t,n) local i=0 local r=0
-      while i<n do r=r+t[true] i=i+1 end return r end]], M4_ERR },
+      while i<n do r=r+t[true] i=i+1 end return r end]], M5_ERR },
     { "nil_key", [[return function(t,n) local i=0 local r=0
-      while i<n do r=r+t[nil] i=i+1 end return r end]], M4_ERR },
+      while i<n do r=r+t[nil] i=i+1 end return r end]], M5_ERR },
     { "string_concat", [[return function(n) local i=0 local s=""
       while i<n do s=s.."x" i=i+1 end return s end]], nil },
     { "length", [[return function(t,n) local i=0 local r=0
@@ -1130,12 +1130,90 @@ do
   local j0 = jit_snapshot()
   local w, err = xi.jit.compile(f)
   verify(w == nil, "M2 nonloop JIT reject nil")
-  same(err, M4_ERR, "M2 nonloop JIT reject exact M4 message")
+  same(err, M5_ERR, "M2 nonloop JIT reject exact M5 message")
   verify(bc_same(bc_list(f), bc0), "M2 nonloop reject bytecode stable")
   same(dump_bytes(f), dump0, "M2 nonloop reject dump stable")
   same(mw(2, 3), 5, "M2 wrapper survives JIT rejection")
   same(jit_snapshot().compile_attempts, j0.compile_attempts + 1,
        "M2 nonloop reject attempts")
+end
+
+-- ---------------------------------------------------------------------------
+-- M5-lift accepted shapes: previously M4 rejections, now accepted by M5.
+-- Retain substantive compile/differential/trace coverage instead of silently
+-- dropping those rejection-matrix entries.
+-- ---------------------------------------------------------------------------
+do
+  local accepts = {
+    { "not", [[return function(n) local i=0 local b=false
+      while i<n do b=not b i=i+1 end return b end]], arglist(3) },
+    { "boolean_phi", [[return function(n) local i=0 local b=true
+      while i<n do b=(i==0) i=i+1 end return b end]], arglist(3) },
+    { "branch_body", [[return function(n) local i=0 local s=0
+      while i<n do if i==1 then s=s+1 end i=i+1 end return s end]],
+      arglist(3) },
+    { "short_circuit_header", [[return function(n) local i=0 local s=0
+      while i%4~=0 or i==0 do s=s+i i=i+1 end return s end]], arglist(3) },
+  }
+  for _, c in ipairs(accepts) do
+    local label, src, args = c[1], c[2], c[3]
+    local f = load_fresh(src)
+    local oracle = load_fresh(src); jitmod.off(oracle)
+    local bc0, dump0 = bc_list(f), dump_bytes(f)
+    local m2_0 = m2_snapshot()
+    local j0 = jit_snapshot()
+    local w, err = xi.jit.compile(f)
+    verify(w ~= nil and err == nil,
+           "M5 lift accept " .. label .. " compile: " .. tostring(err))
+    local j1 = jit_snapshot()
+    same(j1.compile_attempts, j0.compile_attempts + 1,
+         "M5 lift accept " .. label .. " attempts")
+    same(j1.compile_rejections, j0.compile_rejections,
+         "M5 lift accept " .. label .. " not rejected")
+    verify(bc_same(bc_list(f), bc0),
+           "M5 lift accept " .. label .. " bytecode stable at compile")
+    same(dump_bytes(f), dump0,
+         "M5 lift accept " .. label .. " dump stable at compile")
+    local m2ok, m2why = m2_same(m2_snapshot(), m2_0)
+    verify(m2ok, "M5 lift accept " .. label .. " M2 stats isolated" ..
+                  (m2why and (" (" .. m2why .. ")") or ""))
+    if w then
+      local want = invoke_capture(oracle, args)
+      local warmok = true
+      for _ = 1, 220 do
+        if invoke_capture(w, args) ~= want then warmok = false break end
+      end
+      verify(warmok, "M5 lift accept " .. label .. " warm differential")
+      same(invoke_capture(w, args), want,
+           "M5 lift accept " .. label .. " post-warm differential")
+      local m2ok2, m2why2 = m2_same(m2_snapshot(), m2_0)
+      verify(m2ok2, "M5 lift accept " .. label .. " warm M2 stats isolated" ..
+                   (m2why2 and (" (" .. m2why2 .. ")") or ""))
+      local j2 = jit_snapshot()
+      if jit_on then
+        if label == "boolean_phi" or label == "short_circuit_header" then
+          verify(j2.trace_built > j1.trace_built,
+                 "M5 lift accept " .. label .. " trace built")
+          local tr = ju.funcinfo(f).trace
+          verify(tr > 0, "M5 lift accept " .. label .. " root trace attached")
+          if tr > 0 then
+            local ti = ju.traceinfo(tr)
+            verify(type(ti) == "table" and ti.linktype == "loop" and
+                   ti.link == tr,
+                   "M5 lift accept " .. label .. " root trace loop-linked")
+          end
+        else
+          verify(j2.trace_built >= j1.trace_built and
+                 j2.trace_aborts >= j1.trace_aborts,
+                 "M5 lift accept " .. label .. " stats monotonic")
+        end
+      else
+        same(ju.funcinfo(f).trace, 0,
+             "M5 lift accept " .. label .. " -joff no trace")
+        verify(not jit_on, "-joff mode")
+      end
+    end
+  end
 end
 
 -- ---------------------------------------------------------------------------
