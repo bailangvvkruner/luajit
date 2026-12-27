@@ -160,7 +160,7 @@
    与官方 trace IR 的关系（替换、下沉为同一 IR，还是保留桥接但给出退出条件），
    定义判断收敛的里程碑与 **`dasc` 淘汰/旧 bytecode 解释器退出**的判据。
    在该规格下决定每个 M 阶段是向主引擎收敛还是冻结为实验分支，避免永久
-   side-by-side。
+   side-by-side。x64 收敛规格见 [`X64_CONVERGENCE_SPEC.md`](X64_CONVERGENCE_SPEC.md)。
 2. **补齐性能/fallback 基准**
    用标准程序与真实工作负载比较官方 LuaJIT 2.1、当前 M4、`-joff`（以及
    XI 解释器路径），记录 JIT hit/fallback/deopt、compile time、内存占用、
