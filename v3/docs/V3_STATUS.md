@@ -57,7 +57,7 @@
 | `v3/core-seed-m0b` / `v3/core-seed-m0b-verify` | `2793a38`,`4da1ff7`,`bbec7b9`,`f308a26` (merge `1e2ce34`,`ab73b35`) | **核心 Selfhost Seed M0b**：通用数据驱动独立 C VM 引擎 + 确定性 guest IR 数据；多函数/调用帧/PHI/0/1/2+ 返回/闭包/可变 upvalue/递归 cap 256/表字符串/GC roots；9 custom guests 共用同一 normalized 引擎代码；独立 366 checks H-T1–H-T8 全 PASS |
 | `v3/platform-baseline-policy` | Stage A policy branch | **平台基线政策 Stage A**：manifest/helper、默认拒绝 obsolete 目标与 legacy non-GC64 x64、crossbuild/CI 裁到 x64/arm64、obsolete/rv64 诚实计数；36 checks PASS；未删后端/未实现新 baseline 后端 |
 | `v3/core-xi-preload` | `xi.dump`/`xi.preload` canonical blob + prototype fingerprint + strict verify | **XI-SSA Preload 工具切片**：`XIB1` LE blob、CRC-32、64-bit 原型指纹、严格解码/`lj_xi_verify`；不改 M2 stats/`string.dump`；`test/v3/xi_ssa_preload.lua` 双模式 PASS；不是 M3 shared JIT |
-| `v3/core-xi-m3` | 候选分支（基于 `b7f064a`，未合并入 `v3-integ`） | **XI-SSA M3 候选切片**：`LXIR_VERSION=4`/`XIB1` format 2 def→slot 与 natural-loop 元数据、独立 verifier/selftest 负例、`xi.jit.compile`/`xi.jit.stats`、`lj_xi_jit.c` 在标准 trace 状态机内生成 closed numeric-loop XI-built root trace（快照/deopt、侧 trace 禁用、`-joff` 保留）；不是完整 LuaJIT 3.0/新 VM/性能声明；仅 x64 远程验证 |
+| `v3/core-xi-m3` | 候选分支（基于 `b7f064a`，独立于 `v3-integ`） | **XI-SSA M3 候选切片**：`LXIR_VERSION=4`/`XIB1` format 2 def→slot 与 natural-loop 元数据、独立 verifier/selftest 负例、`xi.jit.compile`/`xi.jit.stats`、`lj_xi_jit.c` 在标准 trace 状态机内生成 closed numeric-loop XI-built root trace（快照/deopt、侧 trace 禁用、`-joff` 保留）；不是完整 LuaJIT 3.0/新 VM/性能声明；仅 x64 远程验证 |
 | `v3-integ` | `a21c347` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2+Preload + Selfhost Seed M0a/M0b + Platform Policy Stage A**；远程 clean build/test/v3 53×2、matrix、ASan、独立 XI/seed harness 已验证（见 §2.11–§2.17 与 §3） |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、

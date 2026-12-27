@@ -47,7 +47,7 @@ coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 
 Current code tree for this README is `v3-integ` at the Preload merge
 (XI-SSA M2 + preload tooling + selfhost standalone seed M0b + platform
-policy Stage A merged; docs/cleanup commits afterward) plus the unmerged
+policy Stage A merged; docs/cleanup commits afterward) plus the
 `v3/core-xi-m3` candidate based on `b7f064a`: `test/v3/` has 55 scripts (53 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
 `xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`), `v3/tests/jit_*.lua` has 9 JIT tests, and

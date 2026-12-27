@@ -15,7 +15,7 @@ Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
 Current code base for this document is `v3-integ` at `a21c347` (XI-SSA M2 +
 preload tooling + selfhost standalone seed M0a/M0b + platform policy Stage A
-merged; docs/cleanup afterward), plus the unmerged `v3/core-xi-m3` candidate
+merged; docs/cleanup afterward), plus the `v3/core-xi-m3` candidate
 based on `b7f064a` (counts below include its two `xi_ssa_m3*.lua` tests). Counts below
 were measured directly from that tree; runtime pass results are marked as
 reported by implementation/independent verification runs or the lead remote

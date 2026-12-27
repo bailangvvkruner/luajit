@@ -48,7 +48,7 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `v3/core-xi-preload` | XI-SSA canonical preload/serialization tooling: `xi.dump`/`xi.preload`, `XIB1` LE blob + CRC-32 + prototype fingerprint, strict decode/verify, tests/docs; not M3 shared JIT |
 | `4e4390b` | Merge platform baseline policy Stage A + policy tests/crossbuild/CI cutover (`v3/platform-baseline-policy`; `f3d638b`) |
 | `a21c347` | Merge XI-SSA canonical preload/serialization tooling (`v3/core-xi-preload`; `7d9d454`): `xi.dump`/`xi.preload`, `XIB1` blob + CRC-32 + prototype fingerprint, strict verify; not M3 JIT |
-| `v3/core-xi-m3` | XI-SSA M3 candidate (based `b7f064a`; not yet merged into `v3-integ`): v4 def→slot/natural-loop metadata, independent verifier/selftest negatives, `XIB1` format 2, opt-in `xi.jit.compile`/`xi.jit.stats`, XI-built numeric-loop root traces via the standard trace state machine/optimizer/assembler with snapshots/deopt and side-trace blocking |
+| `v3/core-xi-m3` | XI-SSA M3 candidate (based `b7f064a`; separate candidate branch from `v3-integ`): v4 def→slot/natural-loop metadata, independent verifier/selftest negatives, `XIB1` format 2, opt-in `xi.jit.compile`/`xi.jit.stats`, XI-built numeric-loop root traces via the standard trace state machine/optimizer/assembler with snapshots/deopt and side-trace blocking |
 | `v3-integ` | Current integration head (XI-SSA M0+M1+M2 + preload tooling + standalone seed M0a/M0b + platform policy Stage A + full prior feature set; remote build/tests/matrix/ASan + independent XI/seed verification) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
