@@ -112,7 +112,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 60 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 62 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -144,19 +144,23 @@ for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
 sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 ```
 
-Test counts at the current integration tree (measured from the tree; runtime pass
-results from implementation/independent verification and lead remote validation):
+Test counts at the planned full M7 tree (W7 verifier preparation on base
+`1f36f4b8`: candidate-owned `xi_ssa_m7.lua` is not frozen/merged yet; counts are
+pre-set for the full combined tree. Historical verified M6 tree counts were
+62 scripts / xi 16 / quick 60 / default 124 / ASan 63x2=126; runtime pass
+results for M6 remain recorded in `XI_SSA_M6_PROOF.md`):
 
-- `test/v3/*.lua`: **62 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 16 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+- `test/v3/*.lua`: **64 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 18 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
-  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`
-  [M6 implementation test plus verifier-owned harness; see `XI_SSA_M6.md` and
-  `XI_SSA_M6_PROOF.md`]). Two are internal benchmarks (`pattern_bench.lua`,
-  `global_plus_microbench.lua`); default gate runs all 62 x default/`-joff`
-  (124 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 60 x2 (120) and skips
-  the benchmarks; ASan selector 63 files x2 = 126.
+  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`,
+  `xi_ssa_m7`, `xi_ssa_m7_diff`
+  [planned M7 implementation test plus verifier-owned harness; see
+  `XI_SSA_M7.md` and `XI_SSA_M7_PROOF.md`]). Two are internal benchmarks
+  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 64
+  x default/`-joff` (128 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 62 x2 (124) and skips
+  the benchmarks; ASan selector 65 files x2 = 130.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print

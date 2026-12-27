@@ -268,7 +268,7 @@
   - selfhost：**19 文件**（16 guest + 3 host-only），`ALL SELFHOST TESTS PASSED`
     （约 469s）；host 391 行 default==`-joff`；stage0..3 双模式一致；全模块固定点、
     stage3 `compiler=C2+nestedVM`、guest codec smoke、TCO/reentry 全部通过
-  - `test/v3/*.lua`（当时 46×2=92/92；M1 前 48×2=96/96；M1 时 50×2=100/100；M2 历史 **52×2=104/104**；M3 历史 **56×2=112/112**；M4 集成树历史 **58×2=116/116**（含独立 verifier 接管的 `xi_ssa_m4_diff.lua` 2046 checks 与更新 M3 diff 918 checks，xi 12；M3 历史 56×2=112/112）；当前树 **62×2=124/124** 通过（M6 实现+verifier 合并树；含 `xi_ssa_m6.lua`、`xi_ssa_m6_diff.lua`，xi 16；M6 diff `1359 checks` 双模式同 stdout SHA `12df8a67…e22901`；独立 proof 见 `XI_SSA_M6_PROOF.md`）；此前 M5 树 60×2=120/120 通过（默认 vs `-joff` 逐字节一致）
+  - `test/v3/*.lua`（当时 46×2=92/92；M1 前 48×2=96/96；M1 时 50×2=100/100；M2 历史 **52×2=104/104**；M3 历史 **56×2=112/112**；M4 集成树历史 **58×2=116/116**（含独立 verifier 接管的 `xi_ssa_m4_diff.lua` 2046 checks 与更新 M3 diff 918 checks，xi 12；M3 历史 56×2=112/112）；当前树 **64×2=128/128**（计划完整 M7 树计数；W3 准备分支已含 verifier `xi_ssa_m7_diff.lua`，候选 `xi_ssa_m7.lua` 尚未冻结/合并，M7 独立验证待完成；历史已验 M6 树 **62×2=124/124** 通过，含 `xi_ssa_m6.lua`、`xi_ssa_m6_diff.lua`，xi 16；M6 diff `1359 checks` 双模式同 stdout SHA `12df8a67…e22901`；独立 proof 见 `XI_SSA_M6_PROOF.md`）；此前 M5 树 60×2=120/120 通过（默认 vs `-joff` 逐字节一致）
   - `luajit2_test`：**508 passed**
   - `doc_check.sh`：**failures=0**
 - **Matrix**（default/noffi/gc64）：**pass=60 skip=3 fail=0**

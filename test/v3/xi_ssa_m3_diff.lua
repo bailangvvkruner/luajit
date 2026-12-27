@@ -14,11 +14,12 @@ local jit_on = jitmod.status()
 local maininfo = debug.getinfo(1, "f")
 if maininfo and maininfo.func then jitmod.off(maininfo.func) end
 
--- M6 lift: active diagnostics are the M6 table-store loop messages. Earlier
--- M3/M4/M5 acceptance histories remain covered by positive blocks; all
--- non-widened rejection coverage below is preserved.
-local M5_ERR = "XI IR is not eligible for M6 table-store loop JIT"
-local M5_PROTO_ERR = "prototype has unsupported flags for M6 JIT"
+-- M7 lift: active diagnostics are the M7 coercion/table-store loop messages.
+-- Earlier M3/M4/M5/M6 acceptance histories remain covered by positive blocks;
+-- all non-widened rejection coverage below is preserved with the active M7
+-- error wording (assertion strength unchanged).
+local M5_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
+local M5_PROTO_ERR = "prototype has unsupported flags for M7 JIT"
 
 local checks, failures = 0, 0
 local function check(cond, label)
