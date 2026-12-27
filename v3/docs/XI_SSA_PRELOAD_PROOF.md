@@ -1,8 +1,13 @@
 # XI-SSA Preload / Serialization — Independent Verification Report
 
-**Status: FAIL — D1 (template-table fingerprint false rejection/non-determinism)
-and D2 (unreferenced instruction validation gap) found; verification stopped
-for lead decision.** Candidate implementation files were not modified.
+**Status: RESOLVED — initial candidate `b7f064a` FAILED verification with D1
+(template-table fingerprint false rejection/non-determinism) and D2
+(unreferenced instruction validation gap). The fixed candidate
+`v3/core-xi-preload-fix` (`accf6d0`, plus follow-up audit fixes for canonical
+table hashing, JIT-patched fingerprint normalization, compiler-lowering
+provenance and JIT-patched dump stability) PASSES the independent harness in
+both default and `-joff` modes: `checks=1123 failures=0`. The original
+findings are retained below as historical evidence; see §7 for re-verification.**
 
 ## 1. Provenance and build
 
@@ -289,3 +294,73 @@ the final clean sync/commit and its raw outputs are quoted in §3.
   available. Same-build x64 only; ARM64/RV64 and cross-arch unverified.
 - D1 is a real implementation defect in candidate code `7d9d454`; no
   implementation files were changed by verifier.
+
+
+## 7. Re-verification of fixed candidate
+
+The lead fixed the defects in worktree `wt_xi_preload_fix`, branch
+`v3/core-xi-preload-fix`. The independent harness `test/v3/xi_ssa_preload_diff.lua`
+was merged unchanged (apart from its header comment no longer calling the
+regressions "known defects"); the fixed candidate re-ran on a clean remote
+build in exclusive workspace `luajit3_xi_preload_fix`.
+
+| Item | Fixed candidate |
+| --- | --- |
+| Fix HEAD | `accf6d0` (implementation fix commits `359da03`, `1448fc9`, `accf6d0`) |
+| Candidate epoch / `.relver` | `1798342270` (rebuilt clean in workspace `luajit3_xi_preload_fix`) |
+| Build | clean build success, 0 warnings/errors |
+| Implementation tests | `test/v3/xi_ssa_preload.lua` PASS default and `-joff` |
+| Independent harness (default) | `PASS xi_ssa_preload_diff checks=1123 failures=0` (RC=0) |
+| Independent harness (`-joff`) | `PASS xi_ssa_preload_diff checks=1123 failures=0` (RC=0) |
+
+Fixes confirmed by the harness:
+
+- **D1/D1a/D1c**: `xi_proto_hash()` now hashes canonical template-table
+  contents with a commutative content accumulator (array/hash logical entries,
+  self-marker entries treated as absent, nested tables memoized and
+  cycle/depth bounded). Array3 `string.dump` default/`"d"` roundtrips accept;
+  content-preserving capacity mutation keeps a byte-identical blob; mutating
+  template contents still changes the fingerprint.
+- **D2**: `lj_xi_verify()` now requires every payload instruction index to be
+  covered by exactly one block range; unreferenced/duplicate instructions are
+  rejected.
+- **Audit follow-ups**: canonical table hashing avoids exponential self-marker
+  recursion; JIT-patched bytecode variants normalize in the fingerprint
+  (`BC_JLOOP` resolved from the trace `startins` where present); `xi.preload`
+  re-lowers the target prototype and rejects forged semantically-valid payloads
+  unless equivalent to compiler output (ignoring debug `line` metadata); the
+  implementation test covers self-marker templates, forged payloads, line
+  metadata acceptance, JIT-patched dump/preload and array3 roundtrips.
+
+Re-verification command (serialized with `flock /workspace/luajit3/run.lock`
+around `owbuild.py sync`/`run`; no local build, no CNB):
+
+```sh
+owbuild.py sync /workspace/luajit3/wt_xi_preload_fix --name luajit3_xi_preload_fix   --clean --exclude .git --exclude '*.o' --exclude src/luajit --exclude '*.a'
+owbuild.py run --name luajit3_xi_preload_fix -- bash -lc   'cd /workspace && echo 1798342080 > .relver && make -j8 &&
+   ./src/luajit test/v3/xi_ssa_preload.lua &&
+   ./src/luajit -joff test/v3/xi_ssa_preload.lua &&
+   ./src/luajit test/v3/xi_ssa_preload_diff.lua &&
+   ./src/luajit -joff test/v3/xi_ssa_preload_diff.lua'
+```
+
+Raw final output from the fixed candidate run:
+
+```text
+XI SSA PRELOAD TESTS PASSED
+PRELOAD_RC=0
+XI SSA PRELOAD TESTS PASSED
+PRELOAD_JOFF_RC=0
+PASS xi_ssa_preload_diff checks=1123 failures=0
+DIFF_RC=0
+PASS xi_ssa_preload_diff checks=1123 failures=0
+DIFF_JOFF_RC=0
+```
+
+Remaining honest gaps: full M0–M2 regression/full `test/v3/run.sh`/ASan and
+doc_check for the merged integration candidate are run by the lead at merge
+time, not in this focused re-verification; same-build x64 only. Allocator OOM
+longjmp cleanup is documented as not promised in `XI_SSA_PRELOAD.md`; the
+implementation does not claim OOM recovery. Cross-process D1b determinism is
+covered by the canonical table hash and by harness D1a/D1c; no separate
+multi-process fuzz was re-run here.
