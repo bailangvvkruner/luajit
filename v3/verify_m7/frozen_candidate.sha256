@@ -1,8 +1,10 @@
-# LuaJIT v3 XI-SSA M7 frozen candidate SHA-256 manifest (PLACEHOLDER).
+# LuaJIT v3 XI-SSA M7 frozen candidate SHA-256 manifest (PREP PLACEHOLDER).
 # W3 preparation only: candidate is not frozen yet. Do not invent hashes.
-# After W2/lead freeze, replace every <PENDING_FREEZE> marker below with the
-# exact SHA-256 of the frozen candidate path. All entries must be 64 lowercase
-# hex digits; missing/extra/pending/mismatched entries fail closed.
+# Replace every pending entry line below with the exact SHA-256 of the frozen
+# candidate path after W2/lead freeze. Pending detection inspects only
+# non-comment manifest lines: once every entry line is filled with a 64
+# lowercase hex digest, this manifest is frozen even if this header remains.
+# Missing/extra/malformed/pending/mismatched entries fail closed.
 #
 # Required manifest entries (19):
 <PENDING_FREEZE>  src/lj_xi.h
