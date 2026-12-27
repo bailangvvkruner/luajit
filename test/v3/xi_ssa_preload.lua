@@ -327,7 +327,7 @@ do
     local b = assert(xi.dump(f))
     local nb = get_u32(b, 48 + 4)
     local ni = get_u32(b, 48 + 8)
-    local ioff = 48 + 36 + nb * 44
+    local ioff = 48 + 44 + nb * 44
     local found = false
     for i = 0, ni - 1 do
       local io = ioff + i * 28
