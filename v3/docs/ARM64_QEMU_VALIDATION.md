@@ -86,6 +86,11 @@ exec qemu-aarch64-static -L /usr/aarch64-linux-gnu /workspace/src/luajit "$@"
   `a0b86bc515d8589616c24b06b16a407a5452d9b455b690e749f69cae57b08035`); the
   committed candidate audit script is unchanged and retains its historical
   candidate-pinned hashes, as documented by the integrated M4 re-verification.
+  That 69-check temporary-copy run predates the later `978b810b` follow-up
+  (which changes `src/lj_xi.c`); it was not re-run after that change. The
+  follow-up is covered by clean ARM64/x64 builds, the full `run.sh`, mixed
+  integer/constant tests and all M0-M4/preload differentials; the committed
+  source/docs audit script remains historical/candidate-pinned.
 - **Post-QEMU audit follow-up (`978b810b`, branch `v3/qemu-arm64-audit-fix`)**:
   a read-only audit found that XI lowering stores all numeric constants as
   `XI_C_NUM` doubles and `xi_set_const()` always materialized them with

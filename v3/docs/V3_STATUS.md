@@ -715,7 +715,10 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   该复核为 lead 使用 verifier harness 执行，历史独立 integrated 证明仍见
   `PLATFORM_B_PROOF.md` §8。
 - **后续只读审计修复（`v3/qemu-arm64-audit-fix`，`978b810b` + docs/scripts）**：
-  修复 XI dual-number 整型常量物化（见上 item 4）；修正 `ARM64_QEMU_VALIDATION.md`
+  修复 XI dual-number 整型常量物化（见上 item 4；此前临时副本 integrated-hash
+  source/docs audit 69/0 运行早于该 `src/lj_xi.c` 改动，未在该 follow-up 后重跑，
+  已在该文档与 `coord/audit_arm64_post_qemu.md` 明示；follow-up 由 clean build、
+  全量 run.sh 与全部差分覆盖）；修正 `ARM64_QEMU_VALIDATION.md`
   中 dispatch layout 变更表述与 `verify_platform_b.sh` epoch 覆盖说明；`doc_check.sh`
   新增 `ARM64_QEMU_VALIDATION.md`/`ROUTE_REVIEW.md` 必需文档检查及非 proof 文档
   的过期“无 ARM64/RV64 runtime validation”声明扫描。该 follow-up 树（源码/测试
