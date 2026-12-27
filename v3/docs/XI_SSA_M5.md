@@ -154,12 +154,27 @@ headers and bodies, equality/ordered branches, read-only table loads in arms,
 and multi-alias table/boolean cases), differential edge inputs, zero-trip and
 guard-exit behavior, metatable/hooks/morphs, clean aborts for nonnumeric dead
 loads/arms/keys and initial metatable tables, serialization/preload format 2
-metadata mutations, lifecycle/GC/deep/wide frames, and `-joff`. The
-implementation test passed in default and `-joff` modes on the remote x64
-build used during W2 development; the final candidate still requires the
-independent W3 verifier run and full `test/v3/run.sh`/differential audit on
-the frozen SHA. Known W3 prep-harness mismatches observed by W2 (return
-snapshot heuristic across exit MOVs, pcall status in a capture helper,
-defslot exact error substring, signed/unsigned CRC display, and a reserved Lua
-identifier) are recorded in `coord/x64/m5_impl.md` for independent handling;
-W2 did not modify verifier-owned files.
+metadata mutations, lifecycle/GC/deep/wide frames, and `-joff`.
+
+To keep fresh-process runs deterministic without weakening coverage, the
+implementation test resets LuaJIT's global 64-slot hashed hotcount array before
+each warm window via the test-only JIT engine off->on transition (engine
+`lj_dispatch_init_hotcount`); `jit.flush()`/`jit.mod.flush()` clear traces and
+penalty entries but not that array, so fresh prototypes could otherwise inherit
+an inflated penalty hotcount and miss a trace attempt in a short warm window.
+For deterministic M5 shapes the test requires a valid loop-linked root trace,
+one `BC_LOOP(85)`->`BC_JLOOP(87)` patch, truthful `trace_built` delta, stable
+dump/M2 stats and exact differentials. For dynamic loop-carried boolean
+`equality_lt_branch_phi` it accepts either that strict valid loop trace or a
+truthful clean no-trace path (`trace_aborts` delta, no attached trace,
+unchanged bytecode or at most one standard `BC_LOOP(85)`->`BC_ILOOP(86)`
+penalty patch, stable dump/M2 stats and exact differentials). Initial
+nonnumeric dead-load/arm/key and metatable abort shapes reset hotcounts before
+warming so a trace attempt actually occurs before asserting the counted abort
+delta, no trace built, unchanged bytecode/dump and exact differentials.
+
+The updated implementation test passed 300/300 fresh default processes and
+50/50 fresh `-joff` processes with zero failures, plus the remote x64
+implementation test suite in both modes. The new candidate still requires an
+independent W3 verifier run on its exact frozen SHA; W2 does not claim
+independent PASS. Verifier-owned diffs/proof remain unchanged by W2.

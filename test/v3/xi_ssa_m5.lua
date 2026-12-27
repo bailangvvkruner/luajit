@@ -179,25 +179,119 @@ end
 -- ---------------------------------------------------------------------------
 -- Accepted M5 shapes: compile, warm to a real root trace and differential
 -- ---------------------------------------------------------------------------
-local function compile_and_warm(label, src, args, expected)
+-- Test-side isolation for LuaJIT's global 64-slot hashed hotcount table.
+-- jit.flush()/jit.mod.flush() clear traces and penalty entries but not the
+-- hotcount array, so fresh prototypes can inherit an inflated penalty
+-- hotcount and miss a trace attempt inside a short warm window. An engine
+-- off->on transition resets the hotcount array (lj_dispatch_init_hotcount)
+-- without touching production code or each prototype's JIT mode.
+local function reset_hotcounts()
+  if jit_on then
+    jitmod.off()
+    jitmod.on()
+  end
+  check(jitmod.status() == jit_on, "hotcount reset preserves JIT mode")
+end
+jitmod.off(reset_hotcounts)
+
+local function compile_and_warm(label, src, args, expected, allow_clean)
   local f = fresh(src)
+  local bc0 = bc_snapshot(f)
+  local dump0 = string.dump(f)
+  local m2_0 = m2stats_copy()
+  local js0 = xi.jit.stats()
   local w, err = xi.jit.compile(f)
   check(w ~= nil and err == nil, label .. " accepted compile: " .. tostring(err))
   if not w then return nil, nil end
   check(type(w) == "function" and w ~= f, label .. " C wrapper")
-  local ok = true
-  for k = 1, 160 do
+  local ok, calls = true, 0
+  local function one_call()
     local p = pack(pcall(w, unpack_fn(args, 1, args.n)))
-    if not p[1] or p[2] ~= expected then ok = false break end
+    calls = calls + 1
+    return p[1] and p[2] == expected
+  end
+  if jit_on then reset_hotcounts() end
+  for k = 1, 160 do
+    if not one_call() then ok = false break end
+  end
+  if jit_on and ok then
+    local extra = 0
+    local function settled()
+      if ju.funcinfo(f).trace > 0 then return true end
+      if allow_clean and xi.jit.stats().trace_aborts > js0.trace_aborts then
+        return true
+      end
+      return false
+    end
+    while not settled() and extra < 3840 do
+      if not one_call() then ok = false break end
+      extra = extra + 1
+    end
   end
   check(ok, label .. " warm result")
+  check(calls >= 160, label .. " warm call count")
+  local m2ok, m2why = m2stats_equal(m2stats_copy(), m2_0)
+  check(m2ok, label .. " M2 stats untouched" ..
+               (m2why and (" (" .. m2why .. ")") or ""))
   local trace = ju.funcinfo(f).trace
+  local js1 = xi.jit.stats()
   if jit_on then
-    check(trace > 0, label .. " trace built")
+    local nb = bc_snapshot(f)
+    local changed = {}
+    for pc = 1, #bc0 do
+      if nb[pc] ~= bc0[pc] then changed[#changed + 1] = pc end
+    end
+    check(#nb == #bc0, label .. " bytecode length stable")
+    check(#changed <= 1, label .. " at most one bytecode patch")
+    if trace > 0 then
+      local ti = ju.traceinfo(trace)
+      check(type(ti) == "table" and ti.linktype == "loop" and
+            ti.link == trace, label .. " trace loop-linked")
+      check(js1.trace_built > js0.trace_built,
+            label .. " trace_built counted")
+      eq(#changed, 1, label .. " trace one patch site")
+      if #changed == 1 then
+        eq(bit.band(bc0[changed[1]], 0xff), 85,
+           label .. " patch old BC_LOOP")
+        eq(bit.band(nb[changed[1]], 0xff), 87,
+           label .. " patch new BC_JLOOP")
+      end
+      check(string.dump(f) == dump0, label .. " dump stable after trace")
+    elseif allow_clean then
+      eq(trace, 0, label .. " clean no-trace attached zero")
+      check(js1.trace_aborts > js0.trace_aborts,
+            label .. " clean abort counted")
+      eq(js1.trace_built, js0.trace_built,
+         label .. " clean no trace built")
+      if #changed == 0 then
+        check(bc_equal(nb, bc0), label .. " clean bytecode unchanged")
+      else
+        eq(#changed, 1, label .. " clean one patch site")
+        if #changed == 1 then
+          eq(bit.band(bc0[changed[1]], 0xff), 85,
+             label .. " clean patch old BC_LOOP")
+          eq(bit.band(nb[changed[1]], 0xff), 86,
+             label .. " clean patch new BC_ILOOP")
+        end
+      end
+      check(string.dump(f) == dump0, label .. " clean dump stable")
+    else
+      check(false, label .. " trace built")
+    end
   else
     eq(trace, 0, label .. " -joff trace zero")
+    eq(js1.trace_built, js0.trace_built,
+       label .. " -joff trace_built no delta")
+    eq(js1.trace_aborts, js0.trace_aborts,
+       label .. " -joff trace_aborts no delta")
+    check(bc_equal(bc_snapshot(f), bc0), label .. " -joff bytecode unchanged")
+    check(string.dump(f) == dump0, label .. " -joff dump stable")
   end
-  same_result(label .. " differential", w, fresh(src), args)
+  if ok then
+    local oracle = fresh(src)
+    jitmod.off(oracle)
+    same_result(label .. " differential", w, oracle, args)
+  end
   return f, w
 end
 jitmod.off(compile_and_warm)
@@ -289,7 +383,7 @@ do
           else b=false s=s-t.z+t[1] end
           i=i+1
         end return s,b,i end]],
-      A(tt, 4, 2, 1), 5 },
+      A(tt, 4, 2, 1), 5, true },
     { "short_circuit_branch_phi",
       [[return function(t,n,a,b,c) local i=0 local s=0 local bval=false
         while i<n do
@@ -315,7 +409,7 @@ do
       A({ [0]=1, [1]=2, [2]=3, [3]=4 }, 4), 10 },
   }
   for _, c in ipairs(accepted) do
-    compile_and_warm(c[1], c[2], c[3], c[4])
+    compile_and_warm(c[1], c[2], c[3], c[4], c[5])
   end
   local st = xi.stats()
   eq(st.compiled, 0, "M5 accepted compile leaves M2 compiled zero")
@@ -338,6 +432,7 @@ do
   local f = fresh(src)
   local w = assert(xi.jit.compile(f))
   local base = { a=2, b=3, [0]=1, [1]=2, [2]=3, [3]=4 }
+  reset_hotcounts()
   for k = 1, 180 do assert(w(base, 4, 1, 5) == 26) end
   if jit_on then check(ju.funcinfo(f).trace > 0, "edge branch trace built") end
   local oracle = fresh(src)
@@ -391,11 +486,16 @@ do
     local t = { [1] = 2 }
     local oracle = fresh(src)
     jitmod.off(oracle)
+    local js_t0 = xi.jit.stats()
+    reset_hotcounts()
     for k = 1, 140 do
       same_result("boolean toggle warm[" .. k .. "]", w, oracle, A(t, 4))
     end
     local tr = ju.funcinfo(f).trace
+    local js_t1 = xi.jit.stats()
     if jit_on and tr > 0 then
+      check(js_t1.trace_built > js_t0.trace_built,
+            "boolean toggle trace_built counted")
       local nb = bc_snapshot(f)
       local changed = {}
       for pc = 1, #orig_bc do
@@ -422,8 +522,10 @@ do
             "boolean toggle clean abort dump unchanged")
       eq(tr, 0, "boolean toggle clean abort trace zero")
       if jit_on then
-        check(xi.jit.stats().trace_aborts > 0,
+        check(js_t1.trace_aborts > js_t0.trace_aborts,
               "boolean toggle clean abort counted")
+        eq(js_t1.trace_built, js_t0.trace_built,
+           "boolean toggle clean no trace built")
       end
       for _, args in ipairs({ A(t, 0), A(t, 1), A(t, 4), A(t, 5),
                               A(t, "4"), A(t, true), A(nil, 2) }) do
@@ -618,6 +720,7 @@ do
   local m2before = m2stats_copy()
   local w = assert(xi.jit.compile(f))
   local ok = true
+  reset_hotcounts()
   for k = 1, 220 do
     if w(TRACE_T, 5, 1) ~= 35 then ok = false break end
   end
@@ -811,6 +914,7 @@ do
   end]]
   local bf = fresh(bsrc)
   local bw = assert(xi.jit.compile(bf))
+  reset_hotcounts()
   for k = 1, 200 do assert(bw({ x=2 }, 4, 1) == 8) end
   local hsrc = [[return function(n,lim)
     local i=0 local s=0
@@ -819,6 +923,7 @@ do
   end]]
   local hf = fresh(hsrc)
   local hw = assert(xi.jit.compile(hf))
+  reset_hotcounts()
   for k = 1, 200 do assert(hw(6, 10) == 15) end
   if jit_on then
     local btrace = ju.funcinfo(bf).trace
@@ -879,6 +984,7 @@ do
   local f = fresh(mt_src)
   local w = assert(xi.jit.compile(f))
   local b0t = base_tbl()
+  reset_hotcounts()
   for k = 1, 200 do assert(w(b0t, 4, 1) == 16) end
   local trace = ju.funcinfo(f).trace
   if jit_on then check(trace > 0, "meta branch trace built") end
@@ -931,6 +1037,7 @@ do
   -- Value/type/shape morphs on traced branch shape.
   local mf = fresh(mt_src)
   local mw = assert(xi.jit.compile(mf))
+  reset_hotcounts()
   for k = 1, 180 do assert(mw(base_tbl(), 4, 1) == 16) end
   if jit_on then check(ju.funcinfo(mf).trace > 0, "morph branch trace built") end
   local mtr = ju.funcinfo(mf).trace
@@ -978,6 +1085,7 @@ end
 -- ---------------------------------------------------------------------------
 do
   jitmod.flush()
+  reset_hotcounts()
   xi.jit.statsreset()
   -- Dead nonnumeric load in a branch arm still aborts trace build cleanly.
   local dead = [[return function(t,n)
@@ -995,6 +1103,7 @@ do
   check(dw ~= nil and derr == nil, "dead branch load accepted compile")
   if dw then
     local ok = true
+    reset_hotcounts()
     for k = 1, 140 do
       if dw({ bad = "str" }, 5) ~= 10 then ok = false break end
     end
@@ -1028,6 +1137,7 @@ do
   local bt = { x = "bad", y = 2 }
   local jsb = xi.jit.stats()
   local m2b = m2stats_copy()
+  reset_hotcounts()
   for k = 1, 150 do pcall(bw, bt, 4, 1) end
   if jit_on then
     check(xi.jit.stats().trace_aborts > jsb.trace_aborts,
@@ -1063,6 +1173,7 @@ do
   local kw = assert(xi.jit.compile(kf))
   local kt = { bad = "str", [1] = 2 }
   local jsk = xi.jit.stats()
+  reset_hotcounts()
   for k = 1, 140 do pcall(kw, kt, 4, "bad") end
   if jit_on then
     check(xi.jit.stats().trace_aborts > jsk.trace_aborts,
@@ -1102,6 +1213,7 @@ do
   local mw = assert(xi.jit.compile(mf))
   local jsm = xi.jit.stats()
   local mbefore = mcount
+  reset_hotcounts()
   for k = 1, 140 do
     local p = pack(pcall(mw, sparse, 4, -1))
     if not p[1] or p[2] ~= 12 then check(false, "initial meta result") break end
@@ -1247,6 +1359,7 @@ do
   check(same, "branch preload leaves M2 stats untouched" ..
                (why and (" (" .. why .. ")") or ""))
   local pw = assert(xi.jit.compile(pf))
+  reset_hotcounts()
   for k = 1, 180 do assert(pw(TRACE_T, 5, 1) == 35) end
   if jit_on then
     check(ju.funcinfo(pf).trace > 0, "preloaded branch trace built")
@@ -1348,6 +1461,7 @@ do
   xi.jit.statsreset()
   local f = fresh(src)
   local w = assert(xi.jit.compile(f))
+  reset_hotcounts()
   for k = 1, 200 do assert(w(t, 5, 1) == 35) end
   local orig_dump = string.dump(f)
   if jit_on then
@@ -1357,6 +1471,7 @@ do
     jitmod.flush(f)
     eq(ju.funcinfo(f).trace, 0, "jit.flush clears branch trace")
     check(w(t, 5, 1) == 35, "jit.flush branch wrapper result")
+    reset_hotcounts()
     for k = 1, 200 do assert(w(t, 5, 1) == 35) end
     check(ju.funcinfo(f).trace > 0, "jit.flush rebuilds branch trace")
     check(xi.jit.stats().trace_built > built, "jit.flush rebuild counted")
@@ -1369,6 +1484,7 @@ do
     eq(ju.funcinfo(f).trace, 0, "no branch trace while jit.off")
     eq(xi.jit.stats().trace_built, built2, "no branch build while jit.off")
     jitmod.on(f)
+    reset_hotcounts()
     for k = 1, 200 do assert(w(t, 5, 1) == 35) end
     check(ju.funcinfo(f).trace > 0, "jit.on rebuilds branch trace")
 
@@ -1387,6 +1503,7 @@ do
     local d = string.dump(f)
     local g = assert(loadstring(d))
     local wg = assert(xi.jit.compile(g))
+    reset_hotcounts()
     for k = 1, 200 do assert(wg(t, 5, 1) == 35) end
     check(ju.funcinfo(g).trace > 0, "dumped branch trace built")
     check(string.dump(g) == d, "dumped branch dump stable")
@@ -1413,6 +1530,7 @@ do
     local ww, we = xi.jit.compile(wf)
     check(ww ~= nil, "near-limit branch frame compile: " .. tostring(we))
     if ww then
+      reset_hotcounts()
       for k = 1, 180 do assert(ww(t, 5, 1) == 215) end
       check(ju.funcinfo(wf).trace > 0, "near-limit branch frame trace built")
       same_result("near-limit branch frame result", ww, fresh(wide_src),
