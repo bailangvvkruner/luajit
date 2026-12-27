@@ -81,7 +81,7 @@
   bytecode patch；marked proto 禁用侧 trace；`-joff`/拒绝/abort 保持原字节码。
   只支持封闭数值循环形状（无表/字符串/upvalue/调用/分配/boolean PHI/短条件多块/
   嵌套循环/侧 trace），不是零字节码/无 warmup/性能声明；仅 x64 远程验证。
-  独立验证与诚实限制见 `XI_SSA_M3_PROOF.md`（独立验证进行中/完成后同步）。
+  独立验证与诚实限制见 `XI_SSA_M3_PROOF.md`（原候选独立 FAIL 2 项已修复；集成树 `a616018` 独立 PASS：差分 909 checks + trace audit 674 checks）。
 - **验证**：verifier 校验布局/CFG/支配/SSA/类型/字符串与模板常量索引/局部表来源/入口
   guard 元数据/M2 upvalue 界/CALL 参数结果跨度/RETN 跨度；`_verify_selftest` 覆盖
   M0/M1/M2 畸形模板。独立差分：改编 M0 `xi_ssa_diff.lua` **13410 checks**、M1
@@ -97,7 +97,7 @@
   numeric-loop root trace，不是完整 XI-SSA/JIT 统一/VM 替换。
   详见 `v3/docs/XI_SSA_M0.md`、`XI_SSA_PROOF.md`、`XI_SSA_M1.md`、
   `XI_SSA_M1_PROOF.md`、`XI_SSA_M2.md`、`XI_SSA_M2_PROOF.md`、`XI_SSA_PRELOAD.md`、
-  `XI_SSA_PRELOAD_PROOF.md`、`XI_SSA_M3.md`。
+  `XI_SSA_PRELOAD_PROOF.md`、`XI_SSA_M3.md`、`XI_SSA_M3_PROOF.md`。
 
 ### 平台基线政策 Stage A + Stage C（实验方向，非 #1092 共识）
 - `v3/platform_baseline.tsv` 列出三个 baseline 目标（`x64-v3`/`arm64-crypto`/`rv64-rva23`，均 `implemented=0`、`capability_implemented=0`、`planned_unimplemented`）和五个 `deprecated_by_policy` 旧目标（`x86/arm/ppc/mips/mips64`，后端文件仍存在至后续删除阶段）；Stage C 追加 `capability_id`/`capability_status`/`capability_implemented`/`probe` 字段。
@@ -160,7 +160,7 @@
 日志保存在开发环境 `/workspace/luajit3/{gate_final2,matrix_final2,crossbuild_final2,asan_final2}.log`。
 
 - **XI-SSA M3 + preload/M0c/Stage C 集成树最终远程验证**（192.168.10.183 Docker，串行，`v3-integ` 代码头 `c8dc75d` + 文档提交，`LuaJIT 2.1.1798347067`，binary SHA-256 `895cbbc2…edfece0`）：
-  clean build 0 warnings/errors；`test/v3/run.sh` **56×2=112 次调用 RC=0**（含 `xi_ssa_m3`/`xi_ssa_m3_diff` 1912 checks、`xi_ssa_preload_diff` 1131 checks，均 default/`-joff` 同结果）；`matrix.sh` **pass=60 skip=3 fail=0**；`crossbuild.sh` 默认 **pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0**；`test_platform_policy.sh` **70/70 PASS**；`seed_check.sh` 与 `test_m0c_loader.sh` PASS；`gate.sh`（selfhost+docs）**ALL GATE CHECKS PASSED**；ASan/UBSan selector **57 文件×2 = 114** **ASAN/UBSAN CHECKS PASSED**（0 ASan/LSan；既有 recover-mode UBSan 容忍）；`doc_check.sh` failures=0。M3 独立验证证据见 `XI_SSA_M3_PROOF.md`（进行中/完成后同步）；日志 `/workspace/luajit3/coord/xi_m3_integ_*.log`。
+  clean build 0 warnings/errors；`test/v3/run.sh` **56×2=112 次调用 RC=0**（含 `xi_ssa_m3`、`xi_ssa_m3_diff`、`xi_ssa_preload_diff` 1131 checks，均 default/`-joff` 同结果；合并独立 verifier harness 后 M3 差分 909 checks + `v3/verify_m3/trace_audit.lua` 674 checks 独立 PASS）；`matrix.sh` **pass=60 skip=3 fail=0**；`crossbuild.sh` 默认 **pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0**；`test_platform_policy.sh` **70/70 PASS**；`seed_check.sh` 与 `test_m0c_loader.sh` PASS；`gate.sh`（selfhost+docs）**ALL GATE CHECKS PASSED**；ASan/UBSan selector **57 文件×2 = 114** **ASAN/UBSAN CHECKS PASSED**（0 ASan/LSan；既有 recover-mode UBSan 容忍）；`doc_check.sh` failures=0。M3 独立验证证据见 `XI_SSA_M3_PROOF.md`（原候选 `ea27d32` 独立 FAIL 2 项；集成树 `a616018` 独立 PASS）；日志 `/workspace/luajit3/coord/xi_m3_integ_*.log`、`coord/xi_m3_verify_logs/`。
 - **Core Selfhost Seed M0b 最终远程验证**（192.168.10.183 Docker，串行，合并头 `ab73b35`）：
   独立 `v3/seed/verify_m0b/verify_m0b.sh` **checks=366 failures=0**、
   `SEED M0b INDEPENDENT VERIFICATION PASSED`（H-T1–H-T8 全 PASS）；
@@ -270,7 +270,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 | [`v3/docs/XI_SSA_M1.md`](v3/docs/XI_SSA_M1.md) / [`v3/docs/XI_SSA_M1_PROOF.md`](v3/docs/XI_SSA_M1_PROOF.md) | XI-SSA M1 真实 `TValue`/字符串/局部表/guard/回退契约、GC/写屏障论证与独立 H11–H18 验证报告 |
 | [`v3/docs/XI_SSA_M2.md`](v3/docs/XI_SSA_M2.md) / [`v3/docs/XI_SSA_M2_PROOF.md`](v3/docs/XI_SSA_M2_PROOF.md) | XI-SSA M2 只读 upvalue、严格嵌套调用、固定多返回、abort 效果安全论证与独立 H19–H27 验证 |
 | [`v3/docs/XI_SSA_PRELOAD.md`](v3/docs/XI_SSA_PRELOAD.md) / [`v3/docs/XI_SSA_PRELOAD_PROOF.md`](v3/docs/XI_SSA_PRELOAD_PROOF.md) | XI-SSA canonical preload/serialization 工具切片：`xi.dump`/`xi.preload` API、`XIB1` format 2、canonical 原型指纹/CRC/verifier/provenance 校验、D1/D2 独立验证与诚实边界 |
-| [`v3/docs/XI_SSA_M3.md`](v3/docs/XI_SSA_M3.md) | XI-SSA M3 窄 JIT 消费切片：v4 defslot/loop 元数据、`xi.jit.compile/stats`、XI-built numeric-loop root trace、快照/deopt、side-trace 禁用与诚实限制 |
+| [`v3/docs/XI_SSA_M3.md`](v3/docs/XI_SSA_M3.md) / [`v3/docs/XI_SSA_M3_PROOF.md`](v3/docs/XI_SSA_M3_PROOF.md) | XI-SSA M3 窄 JIT 消费切片：v4 defslot/loop 元数据、`xi.jit.compile/stats`、XI-built numeric-loop root trace、快照/deopt、side-trace 禁用与诚实限制；独立验证原候选 FAIL（forged preload/JIT-patched dump）→ 集成树 PASS（909-check 独立差分 + 674-check trace audit） |
 | [`v3/docs/SELFHOST_SEED_M0.md`](v3/docs/SELFHOST_SEED_M0.md) / [`v3/docs/SELFHOST_SEED_M0_PROOF.md`](v3/docs/SELFHOST_SEED_M0_PROOF.md) | Selfhost standalone seed M0a（历史/归档）：自有 kernel/GC/roots、构建期 SSA→C generator、独立 ELF 边界与 H-S1–H-S8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0B.md`](v3/docs/SELFHOST_SEED_M0B.md) / [`v3/docs/SELFHOST_SEED_M0B_PROOF.md`](v3/docs/SELFHOST_SEED_M0B_PROOF.md) | Selfhost standalone seed M0b（默认编译内置路线）：通用数据驱动 VM 引擎、guest IR schema、调用帧/多返回/闭包/GC roots、genericity/linkage/ASan 证据与 H-T1–H-T8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0C.md`](v3/docs/SELFHOST_SEED_M0C.md) / [`v3/docs/SELFHOST_SEED_M0C_PROOF.md`](v3/docs/SELFHOST_SEED_M0C_PROOF.md) | Selfhost standalone seed M0c（可选外部 `VmProgram` loader）：`LJ3VM` 二进制格式、校验器/不变量、CLI `--program`、确定性/安全/ASan/GC 独立 244 checks 验证 |
@@ -295,7 +295,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   严格嵌套调用/固定多返回切片（独立 13410+8442+5262 checks 验证）、Preload format 2
   工具切片（1131 checks，显式 canonical blob + provenance，非自动持久化）与 M3
   窄 JIT 消费切片（v4 metadata、`xi.jit.compile`、closed numeric-loop XI-built root
-  trace、快照/deopt、侧 trace 禁用；1912 checks + 独立验证）；但仍未完成统一所有
+  trace、快照/deopt、侧 trace 禁用；主代理 1912-check impl harness + 独立 verifier 909-check 差分、674-check trace audit、原候选缺陷复测均 PASS）；但仍未完成统一所有
   层级、完整 JIT/VM 替换、表/字符串/调用/侧 trace JIT、globals/varargs/closures/
   upvalue 写/多结果 CALL/CALLM/尾调用/RETM/metamethod 执行/FFI/coroutine/输入表写；
   递归 >64 回退原字节码；M0 性能探测约 3.7x `-joff`、28x trace JIT（非性能实现）。

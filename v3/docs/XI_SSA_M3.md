@@ -148,8 +148,11 @@ Compile abort/rejection never commits mcode or patches bytecode.
   with side-trace blocking, `jit.flush`/`jit.off`/`jit.on`/GC/dump/deep and
   near-limit frames, and `-joff`.
 - `test/v3/xi_ssa_m3_diff.lua` is a deterministic differential harness whose
-  stdout is identical under default JIT and `-joff` (1912 checks on the
-  current tree).
+  stdout is identical under default JIT and `-joff`.  The implementation-era
+  harness reported 1912 checks on the candidate; after the independent
+  verification merge the committed file is the verifier-authored independent
+  harness reporting 909 checks on the integrated tree (see
+  `XI_SSA_M3_PROOF.md`).
 - Remote validation on the x64 Docker builder (candidate `ab2999e`,
   `LuaJIT 2.1.1798345914`, `src/luajit` SHA-256
   `5426d74c66050b5fbb98404c41f682aa941d06dccfa9ba7c17555619b69a83f0`):
@@ -163,6 +166,24 @@ Compile abort/rejection never commits mcode or patches bytecode.
   `doc_check.sh` failures=0. Local captured logs: `/tmp/xi_m3_full1.log`,
   `/tmp/xi_m3_matrix_run.log`, `/tmp/xi_m3_asan_run.log`,
   `/tmp/xi_m3_test2.log`, `/tmp/xi_m3_diff*.log`, `/tmp/xi_m3_binhash.log`.
+- Independent verification (verifier branch `v3/core-xi-m3-verify`, commit
+  `f1878865`, merged `860b6df`): original candidate `ea27d32` **FAIL** on two
+  independent probes (forged numeric constant payload accepted by `xi.preload`;
+  `xi.dump` failed after JIT patched `BC_LOOP`) plus a missing CFG
+  predecessor-range bounds check in `lj_xi_verify`.  All were fixed on
+  integration (`6ca03cb`/`1abda7c`/`9d866db`, `a3e7942`, `7beb287`) and
+  independently re-tested on integrated tree `a616018` (epoch `1798347422`,
+  `LuaJIT 2.1.1798347422`, `src/luajit` SHA-256
+  `2c887b9c7e827e0c4e30f469bc12692930cbb05bc0b2daa3e5428d2144e24dda`):
+  **PASS** — independent differential harness 909 checks / 0 failures in both
+  modes with identical stdout; `v3/verify_m3/trace_audit.lua` 674 checks / 0
+  failures; full `test/v3/run.sh` 56×2 = 112 invocations RC=0; ASan/UBSan
+  selector 57 files x2 = 114 PASS (`V3_ASAN_SKIP_SELFHOST=1`); `doc_check.sh`
+  failures=0.  Limits remain: x64 remote only, closed numeric-loop subset, no
+  `LUAJIT_ENABLE_CHECKHOOK`, selfhost gate not independently rerun, trace
+  authenticity based on source audit + `jit.util`, no performance/warmup/
+  zero-bytecode claim.  Full record: `XI_SSA_M3_PROOF.md`,
+  `/workspace/luajit3/coord/xi_m3_track.md`.
   Implementation report: `/workspace/luajit3/coord/xi_m3_impl.md`.
 - Known limits: LUAJIT_ENABLE_CHECKHOOK is not integrated into the XI builder
   (default builds do not enable it); line hooks resume on guard exits but

@@ -64,7 +64,9 @@ coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 Current code tree for this README is `v3-integ` after the Preload fix/harness,
 selfhost seed M0c, platform baseline Stage A+C merges (with Stage C
 schema/capability fix `v3/platform-baseline-probe-fix`), and the XI-SSA M3
-candidate merge (independent verification pending at merge time):
+merge with integration fixes and independent verification PASS on the
+integrated tree (independent 909-check differential harness + 674-check trace
+audit):
 `test/v3/` has **56 scripts** (54 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
 `xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`),

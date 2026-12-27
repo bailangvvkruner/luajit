@@ -18,7 +18,9 @@ Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 Current code base for this document is `v3-integ` after the XI preload
 fix/harness, selfhost seed M0c, platform baseline Stage A+C merges (with Stage C
 schema/capability fix `v3/platform-baseline-probe-fix`), and the XI-SSA M3
-candidate merge (independent verification pending at merge time). Counts below
+merge with integration fixes and independent verification PASS on the
+integrated tree (independent 909-check differential harness + 674-check trace
+audit; original candidate failed 2 independent probes). Counts below
 were measured directly from the current tree; runtime pass results are marked as
 reported by implementation/independent verification runs or the lead remote
 validation (historical snapshots are labeled with their commits).
