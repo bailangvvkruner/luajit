@@ -15,13 +15,13 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current code base for this document is `v3-integ` after the XI preload fix and
-independent preload harness merge (`eebe86b`; XI-SSA M2 + preload tooling/fixes,
-selfhost standalone seed M0a/M0b, and platform policy Stage A merged;
-docs/cleanup afterward). Counts below were measured directly from the current
-tree; runtime pass results are marked as reported by
-implementation/independent verification runs or the lead remote validation
-(historical snapshots are labeled with their commits).
+Current code base for this document is `v3-integ` after the XI preload
+fix/harness, selfhost seed M0c, and platform baseline Stage A+C merges (with
+Stage C schema/capability fix `v3/platform-baseline-probe-fix`; docs/cleanup
+afterward). Counts below were measured directly from the current tree; runtime
+pass results are marked as reported by implementation/independent verification
+runs or the lead remote validation (historical snapshots are labeled with
+their commits).
 
 Concurrency/lock/timeout expectations: the scripts are strictly serial
 internally and do not acquire a lock themselves. On a shared builder or CI
@@ -353,21 +353,37 @@ Commands and semantics:
 - C5 non-claims: probes/checks report compiler/CPU/prerequisite facts only and
   never convert static generation, compile probes or manifest flags into
   runtime/JIT/backend support claims.
+- Manifest schema validation (fail closed): `platform_policy.sh` validates the
+  11-field header, non-empty data rows, exact 11 tab fields, valid policy/
+  capability statuses, unique ids/arch/capability ids, numeric implementation
+  fields, `implemented=0`/`capability_implemented=0` for
+  `planned_unimplemented` and capability/target consistency before every
+  command. Malformed, truncated, comment-only, duplicate or tampered manifests
+  fail nonzero with a diagnostic instead of emitting capability summaries.
 
 `v3/scripts/test_platform_policy.sh` keeps all Stage A checks (manifest,
 obsolete rejection/override, default x64 acceptance, crossbuild accounting) and
 adds Stage C checks for capability `implemented=0`, probe non-claims, RV64
-selection rejection/no-fake-source checks and source non-leak checks
-(55 checks total). Stage C remote x64 Docker validation
-(`v3/platform-baseline-probe`): policy tests `pass=55 fail=0`; clean x64 build
-rc 0 with runtime `jit.arch == "x64"`; `probe x64` `prereq_status=present`
-still `implemented=0`, `probe arm64-crypto`/`probe rv64`
-`prereq_status=missing` on x64 Docker (no aarch64/riscv64 host/cross compiler),
-`expect-unimplemented rv64` prints `EXPECTED-UNIMPLEMENTED ... implemented=0`;
-default crossbuild `pass=4 skip=1 fail=0 expected_removed=0
-expected_unimplemented=0`; matrix `pass=60 skip=3 fail=0`; `doc_check` 0
-failures. Logs are under remote workspace `luajit3_platform_c`
-`logs/platform_c_*.log` and fetched locally (see
+selection rejection/no-fake-source checks, source non-leak checks and
+isolated malformed/tampered/duplicate manifest negatives (70 checks total;
+initial Stage C candidate was 55 checks). Default rejection and override
+warnings are exercised for all five obsolete targets plus legacy non-GC64 x64
+with `CC`/detected `gcc`/`clang`/`cc`. Stage C remote x64 Docker validation
+(`v3/platform-baseline-probe`, initial historical candidate `f935cd9`): policy
+tests `pass=55 fail=0`; clean x64 build rc 0 with runtime `jit.arch == "x64"`;
+`probe x64` `prereq_status=present` still `implemented=0`, `probe arm64-crypto`/
+`probe rv64` `prereq_status=missing` on x64 Docker (no aarch64/riscv64 host/
+cross compiler), `expect-unimplemented rv64` prints
+`EXPECTED-UNIMPLEMENTED ... implemented=0`; default crossbuild `pass=4 skip=1
+fail=0 expected_removed=0 expected_unimplemented=0`; matrix `pass=60 skip=3
+fail=0`; `doc_check` 0 failures. Fix branch
+`v3/platform-baseline-probe-fix` remote validation in workspace
+`luajit3_platform_c_fix`: policy tests `pass=70 fail=0`; clean x64 build 0
+warnings/errors (`LuaJIT 2.1.1798344039`); `doc_check.sh` 0 failures; default
+crossbuild `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0`;
+independent verifier harness (copied with only the hardcoded policy-test count
+expectation updated `55 -> 70`) `pass=156 fail=0`, `PLATFORM C VERIFICATION
+PASSED`. Logs are under `/workspace/luajit3/coord/platform_c_fix_logs/` (see
 `v3/docs/PLATFORM_BASELINE.md`).
 
 ## 8. `doc_check.sh`

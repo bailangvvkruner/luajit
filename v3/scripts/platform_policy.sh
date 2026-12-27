@@ -24,15 +24,165 @@ if [ ! -f "$MANIFEST" ]; then
   exit 2
 fi
 
+split_tab_fields() { # line -> SPLIT_FIELDS array (preserves empty fields)
+  SPLIT_FIELDS=()
+  local rest="$1" tab=$'\t' idx=0
+  while :; do
+    case "$rest" in
+      *"$tab"*)
+        SPLIT_FIELDS[$idx]="${rest%%"$tab"*}"
+        rest="${rest#*"$tab"}"
+        idx=$((idx + 1))
+        ;;
+      *)
+        SPLIT_FIELDS[$idx]="$rest"
+        break
+        ;;
+    esac
+  done
+}
+
+validate_manifest() {
+  local line trimmed id arch status impl cid cstatus cimpl probe lineno=0
+  local header_found=0 data_rows=0 errors=0 ntabs no_tabs i
+  local seen_id="|" seen_arch="|" seen_cid="|"
+  local expected_header=$'#   id\tarch_token\tpolicy_status\timplemented\tbackend\trequired_features\tnotes\tcapability_id\tcapability_status\tcapability_implemented\tprobe'
+  local -a v=()
+
+  verr() {
+    echo "platform_policy: invalid manifest line $lineno: $1" >&2
+    errors=$((errors + 1))
+  }
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    trimmed="$(trim "$line")"
+    case "$trimmed" in
+      '') continue ;;
+      '#'*)
+        if [ "$line" = "$expected_header" ]; then header_found=1; fi
+        continue
+        ;;
+    esac
+    data_rows=$((data_rows + 1))
+    no_tabs="${line//$'\t'/}"
+    ntabs=$(( ${#line} - ${#no_tabs} ))
+    if [ "$ntabs" -ne 10 ]; then
+      verr "expected 11 tab-separated fields, got $((ntabs + 1))"
+      continue
+    fi
+    split_tab_fields "$line"
+    v=()
+    for i in 0 1 2 3 4 5 6 7 8 9 10; do
+      v[$i]="$(trim "${SPLIT_FIELDS[$i]:-}")"
+    done
+    id="${v[0]}"; arch="${v[1]}"; status="${v[2]}"; impl="${v[3]}"
+    cid="${v[7]}"; cstatus="${v[8]}"; cimpl="${v[9]}"; probe="${v[10]}"
+
+    [ -n "$id" ] || verr "empty id"
+    [ -n "$arch" ] || verr "empty arch_token"
+    case "$status" in
+      baseline_planned|baseline_provisional|baseline_active|deprecated_by_policy) ;;
+      *) verr "invalid policy_status \"$status\"" ;;
+    esac
+    case "$impl" in
+      ''|*[!0-9]*) verr "invalid implemented value \"$impl\"" ;;
+    esac
+    case "$cimpl" in
+      ''|*[!0-9]*) verr "invalid capability_implemented value \"$cimpl\"" ;;
+    esac
+    [ -n "$cid" ] || verr "empty capability_id"
+    case "$cstatus" in
+      planned_unimplemented|not_applicable|implemented) ;;
+      *) verr "invalid capability_status \"$cstatus\"" ;;
+    esac
+    [ -n "$probe" ] || verr "empty probe"
+
+    if [ -n "$id" ]; then
+      case "$seen_id" in
+        *"|$id|"*) verr "duplicate id \"$id\"" ;;
+        *) seen_id="${seen_id}${id}|" ;;
+      esac
+    fi
+    if [ -n "$arch" ]; then
+      case "$seen_arch" in
+        *"|$arch|"*) verr "duplicate arch_token \"$arch\"" ;;
+        *) seen_arch="${seen_arch}${arch}|" ;;
+      esac
+    fi
+    if [ -n "$cid" ] && [ "$cid" != "-" ]; then
+      case "$seen_cid" in
+        *"|$cid|"*) verr "duplicate capability_id \"$cid\"" ;;
+        *) seen_cid="${seen_cid}${cid}|" ;;
+      esac
+    fi
+
+    case "$status" in
+      baseline_*)
+        [ "$cid" != "-" ] || verr "baseline row must define capability_id"
+        [ "$cstatus" != "not_applicable" ] || verr "baseline row cannot have capability_status=not_applicable"
+        [ "$probe" != "none" ] || verr "baseline row must define probe"
+        if [ "$status" = "baseline_planned" ] || [ "$status" = "baseline_provisional" ]; then
+          [ "$impl" = "0" ] || verr "policy_status $status requires implemented=0, got $impl"
+        fi
+        ;;
+      deprecated_by_policy)
+        [ "$cid" = "-" ] || verr "obsolete row capability_id must be \"-\""
+        [ "$cstatus" = "not_applicable" ] || verr "obsolete row capability_status must be not_applicable"
+        [ "$cimpl" = "0" ] || verr "obsolete row capability_implemented must be 0"
+        [ "$impl" = "0" ] || verr "obsolete row implemented must be 0"
+        [ "$probe" = "none" ] || verr "obsolete row probe must be none"
+        ;;
+    esac
+    if [ "$cstatus" = "planned_unimplemented" ]; then
+      [ "$cid" != "-" ] || verr "planned_unimplemented row must define capability_id"
+      [ "$impl" = "0" ] || verr "planned_unimplemented requires implemented=0, got $impl"
+      [ "$cimpl" = "0" ] || verr "planned_unimplemented requires capability_implemented=0, got $cimpl"
+    fi
+    if [ "$cstatus" = "not_applicable" ]; then
+      [ "$cid" = "-" ] || verr "capability_status=not_applicable requires capability_id \"-\""
+      [ "$cimpl" = "0" ] || verr "capability_status=not_applicable requires capability_implemented=0"
+    fi
+    if [ "$cstatus" = "implemented" ]; then
+      [ "$cid" != "-" ] || verr "capability_status=implemented requires capability_id"
+      [ "$cimpl" != "0" ] || verr "capability_status=implemented requires capability_implemented!=0"
+      [ "$impl" != "0" ] || verr "capability_status=implemented requires implemented!=0"
+    fi
+  done < "$MANIFEST"
+
+  if [ "$header_found" -ne 1 ]; then
+    echo "platform_policy: invalid manifest: missing or malformed 11-field header" >&2
+    errors=$((errors + 1))
+  fi
+  if [ "$data_rows" -eq 0 ]; then
+    echo "platform_policy: invalid manifest: no data rows" >&2
+    errors=$((errors + 1))
+  fi
+  if [ "$errors" -gt 0 ]; then
+    echo "platform_policy: manifest schema validation failed ($errors error(s)): $MANIFEST" >&2
+    return 1
+  fi
+  return 0
+}
+
 field() { # line index(1-based)
-  printf '%s\n' "$1" | cut -f"$2"
+  local line="$1" idx="$2"
+  split_tab_fields "$line"
+  printf '%s\n' "${SPLIT_FIELDS[$((idx - 1))]:-}"
+}
+
+manifest_skip_line() { # line
+  local trimmed
+  trimmed="$(trim "$1")"
+  case "$trimmed" in ''|'#'*) return 0 ;; esac
+  return 1
 }
 
 find_row() { # arch token
   local arch="$1" line token
   while IFS= read -r line; do
-    case "$line" in ''|'#'*) continue ;; esac
-    token="$(field "$line" 2)"
+    if manifest_skip_line "$line"; then continue; fi
+    token="$(trim "$(field "$line" 2)")"
     if [ "$token" = "$arch" ]; then
       printf '%s\n' "$line"
       return 0
@@ -44,10 +194,10 @@ find_row() { # arch token
 find_capability_row() { # capability_id | target_id | arch_token
   local key="$1" line cid
   while IFS= read -r line; do
-    case "$line" in ''|'#'*) continue ;; esac
-    cid="$(field "$line" 8)"
+    if manifest_skip_line "$line"; then continue; fi
+    cid="$(trim "$(field "$line" 8)")"
     case "$cid" in ''|-) continue ;; esac
-    if [ "$cid" = "$key" ] || [ "$(field "$line" 1)" = "$key" ] || [ "$(field "$line" 2)" = "$key" ]; then
+    if [ "$cid" = "$key" ] || [ "$(trim "$(field "$line" 1)")" = "$key" ] || [ "$(trim "$(field "$line" 2)")" = "$key" ]; then
       printf '%s\n' "$line"
       return 0
     fi
@@ -59,11 +209,58 @@ status_of() { # arch
   local row
   row="$(find_row "$1" || true)"
   [ -n "$row" ] || return 1
-  field "$row" 3
+  trim "$(field "$row" 3)"
 }
 
 trim() {
-  printf '%s' "${1:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+  local s="${1:-}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+manifest_list() { # baseline | implemented_baseline | obsolete | capability_implemented
+  local kind="$1" line trimmed id status impl cid cimpl emit out="" seen="|"
+  while IFS= read -r line || [ -n "$line" ]; do
+    trimmed="$(trim "$line")"
+    case "$trimmed" in ''|'#'*) continue ;; esac
+    id="$(trim "$(field "$line" 1)")"
+    status="$(trim "$(field "$line" 3)")"
+    impl="$(trim "$(field "$line" 4)")"
+    cid="$(trim "$(field "$line" 8)")"
+    cimpl="$(trim "$(field "$line" 10)")"
+    emit=0
+    case "$kind" in
+      baseline)
+        [ -n "$id" ] || continue
+        case "$status" in baseline_*) emit=1 ;; esac
+        ;;
+      implemented_baseline)
+        [ -n "$id" ] && [ -n "$impl" ] && [ "$impl" != "0" ] || continue
+        case "$status" in baseline_*) emit=1 ;; esac
+        ;;
+      obsolete)
+        [ -n "$id" ] && [ "$status" = "deprecated_by_policy" ] && emit=1
+        ;;
+      capability_implemented)
+        [ -n "$id" ] && [ -n "$cid" ] && [ "$cid" != "-" ] && [ -n "$cimpl" ] && [ "$cimpl" != "0" ] && emit=1
+        ;;
+    esac
+    if [ "$emit" -eq 1 ]; then
+      case "$seen" in
+        *"|$id|"*) ;;
+        *)
+          seen="${seen}${id}|"
+          if [ -n "$out" ]; then out="$out $id"; else out="$id"; fi
+          ;;
+      esac
+    fi
+  done < "$MANIFEST"
+  printf '%s\n' "$out"
+}
+
+list_or_none() { # whitespace-separated list
+  if [ -n "$1" ]; then printf '%s\n' "$1"; else printf 'none\n'; fi
 }
 
 find_cc_command() { # candidate...
@@ -399,14 +596,21 @@ probe_rv64_rva23() { # row
   echo "note=no target ID, VM backend, DynASM module, emitter/assembler or JIT feature detection; rv64-rva23 is planned/unimplemented (implemented=0) and must fail honestly if selected"
 }
 
+validate_manifest || {
+  echo "platform_policy: refusing to use malformed manifest: $MANIFEST" >&2
+  exit 2
+}
+
 cmd="${1:-}"
 case "$cmd" in
   list)
     if [ "$#" -ne 1 ]; then echo "usage: platform_policy.sh list" >&2; exit 2; fi
     echo "id	arch_token	policy_status	implemented	backend	required_features"
     while IFS= read -r line; do
-      case "$line" in ''|'#'*) continue ;; esac
-      printf '%s\n' "$line" | cut -f1-6
+      if manifest_skip_line "$line"; then continue; fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$(field "$line" 1)" "$(field "$line" 2)" "$(field "$line" 3)" \
+        "$(field "$line" 4)" "$(field "$line" 5)" "$(field "$line" 6)"
     done < "$MANIFEST"
     ;;
   describe)
@@ -438,20 +642,28 @@ case "$cmd" in
     ;;
   capabilities)
     if [ "$#" -ne 1 ]; then echo "usage: platform_policy.sh capabilities" >&2; exit 2; fi
+    baseline_list="$(manifest_list baseline)"
+    implemented_baseline_list="$(manifest_list implemented_baseline)"
+    capability_implemented_list="$(manifest_list capability_implemented)"
+    obsolete_list="$(manifest_list obsolete)"
     echo "policy: experimental_v3_platform_baseline"
-    echo "baseline_targets: x64-v3 arm64-crypto rv64-rva23"
-    echo "implemented_baseline_targets: none"
-    echo "capability_implemented_targets: none"
+    printf 'baseline_targets: %s\n' "$(list_or_none "$baseline_list")"
+    printf 'implemented_baseline_targets: %s\n' "$(list_or_none "$implemented_baseline_list")"
+    printf 'capability_implemented_targets: %s\n' "$(list_or_none "$capability_implemented_list")"
     while IFS= read -r line; do
-      case "$line" in ''|'#'*) continue ;; esac
-      cid="$(field "$line" 8)"
+      if manifest_skip_line "$line"; then continue; fi
+      cid="$(trim "$(field "$line" 8)")"
       case "$cid" in ''|-) continue ;; esac
-      cstatus="$(field "$line" 9)"
+      cstatus="$(trim "$(field "$line" 9)")"
       case "$cstatus" in planned_unimplemented) status_disp="planned/unimplemented" ;; *) status_disp="$cstatus" ;; esac
-      echo "capability: $cid target=$(field "$line" 1) arch=$(field "$line" 2) status=$status_disp implemented=$(field "$line" 10) probe=$(field "$line" 11) runtime_support=no jit_support=no"
+      impl="$(trim "$(field "$line" 10)")"
+      [ -n "$impl" ] || impl=unknown
+      probe="$(trim "$(field "$line" 11)")"
+      [ -n "$probe" ] || probe=none
+      echo "capability: $cid target=$(trim "$(field "$line" 1)") arch=$(trim "$(field "$line" 2)") status=$status_disp implemented=$impl probe=$probe runtime_support=no jit_support=no"
     done < "$MANIFEST"
     echo "buildable_bootstrap_targets: x64 arm64"
-    echo "obsolete_rejected_by_default: x86 arm ppc mips mips64"
+    printf 'obsolete_rejected_by_default: %s\n' "$(list_or_none "$obsolete_list")"
     echo "obsolete_override_env: LUAJIT_ALLOW_OBSOLETE_TARGET=1"
     echo "note: obsolete backend files remain until a later removal stage; capability probes are read-only and do not claim runtime/JIT support"
     ;;

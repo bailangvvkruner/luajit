@@ -9,9 +9,10 @@ self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
 Current integration tree for this README: `v3-integ` after the enhancement,
-docs-sync, and selfhost TCO/host-reentry merges (final branch report +
-verification runs are recorded in `coord/STATUS.md` and per-branch notes in
-`coord/`). Selfhost now has **19 test files: 16 guest differential tests + 3
+docs-sync, and selfhost TCO/host-reentry merges plus the platform policy
+Stage A/C capability placeholder/probe/schema-validation candidate branch
+(`v3/platform-baseline-probe-fix`) (final branch report + verification runs
+are recorded in `coord/STATUS.md` and per-branch notes in `coord/`). Selfhost now has **19 test files: 16 guest differential tests + 3
 host-only tests** (host default == `-joff`: 391 lines); full selfhost
 `run_tests.sh` takes about 469s on the development host, so the gate defaults
 are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
@@ -45,11 +46,12 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `06c3c99` | Merge XI-SSA M2 read-only upvalues/strict nested calls/fixed returns + independent verification (`v3/core-xi-m2`/`v3/core-xi-m2-verify`; `08edfd8`/`13e36a9`/`4a0ddb6`/`079e6ce`) |
 | `ab73b35` | Merge selfhost seed M0b generic VM engine/data + kernel frames/closures + independent verification (`v3/core-seed-m0b`/`v3/core-seed-m0b-verify`; `2793a38`/`4da1ff7`/`1e2ce34`) |
 | `v3/core-seed-m0c` | Opt-in canonical external `VmProgram` loader (`--program`/`--load-program`), deterministic `LJ3VM` binary emitter (`ssa2c.lua --prog`/`.vmprog`), validated bounds/invariants/CRC-32/owned libc loader, `SEED_PROG`/Makefile `PROG`, M0c tests/docs; default M0b compiled-in route unchanged (implementation commits `dc8374f`,`e941b0d`) |
-| `v3/platform-baseline-policy` | Stage A platform policy: manifest/helper, default build rejection of obsolete targets + legacy non-GC64 x64, crossbuild/CI cutover (x64/arm64), policy tests; no backend deletion or new baseline backend |
+| `v3/platform-baseline-policy` | Stage A platform policy (historical): manifest/helper, default build rejection of obsolete targets + legacy non-GC64 x64, crossbuild/CI cutover (x64/arm64), policy tests; no backend deletion or new baseline backend |
+| `v3/platform-baseline-probe-fix` | Stage C platform capability placeholders/probes + fail-closed manifest schema validation; all capabilities `implemented=0`, RV64 explicit unimplemented negative check, 70-check policy suite (initial Stage C candidate 55 checks) |
 | `v3/core-xi-preload` | XI-SSA canonical preload/serialization tooling: `xi.dump`/`xi.preload`, `XIB1` LE blob + CRC-32 + prototype fingerprint, strict decode/verify, tests/docs; not M3 shared JIT |
 | `4e4390b` | Merge platform baseline policy Stage A + policy tests/crossbuild/CI cutover (`v3/platform-baseline-policy`; `f3d638b`) |
 | `a21c347` | Merge XI-SSA canonical preload/serialization tooling (`v3/core-xi-preload`; `7d9d454`): `xi.dump`/`xi.preload`, `XIB1` blob + CRC-32 + prototype fingerprint, strict verify; not M3 JIT |
-| `v3-integ` | Current integration head (XI-SSA M0+M1+M2 + preload tooling + standalone seed M0a/M0b + platform policy Stage A + full prior feature set; remote build/tests/matrix/ASan + independent XI/seed verification) |
+| `v3-integ` | Current integration head (XI-SSA M0+M1+M2 + preload tooling + standalone seed M0a/M0b + platform policy Stage A + Stage C candidate + full prior feature set; remote build/tests/matrix/ASan + independent XI/seed verification) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
 reported validation provenance, and detailed remaining gaps.
@@ -73,7 +75,7 @@ reported validation provenance, and detailed remaining gaps.
 | CTFE prototype | Pure Lua sandbox evaluator with step/time/depth/memory/string/output limits, deterministic Lua-literal/JSON output, deterministic serialization budgets | `ctfe/README.md`, `docs/CTFE_PROTOTYPE.md`, `test/v3/ctfe_*.lua` | Cooperative in-process sandbox, not OS isolation; not wired into the C compiler/IR/JIT; independent encoder kept alongside serializer; no macro syntax or dependency graph. |
 | Serializer prototype | Deterministic pure-Lua JSON, versioned/checksummed envelope v1 (`LJ3S`), C `lj_serialize.c` decoder bounds/count hardening, deterministic fuzz/mutation matrix | `serializer/README.md`, `docs/SERIALIZER_ENVELOPE.md`, `test/v3/serializer_*.lua` | Envelope is Lua-only (not integrated into C compiler/IR/selfhost/cache); C binary wire format unchanged/unversioned; single-frame/streaming/schema gaps; ADLER-32 not cryptographic. |
 | Dump loader / compatibility | Hardened `lj_bcread.c` bounds/ULEB/counts/opcode operands; `dump_compat.lua` matrix; legacy `0x80` accepted/stripped; `BCDUMP_F_EXT` gating | `src/lj_bcread.c`, `test/v3/dump_compat.lua`, `docs/JIT_FALLBACK.md` | Extension dumps require v3-aware loader; old v3 loaders reject/NOJIT them; standard source/dump behavior preserved; malformed dumps rejected. |
-| Tooling / reproducibility / CI | `gate.sh`, `ci.sh`, `asan.sh`, `matrix.sh`, `crossbuild.sh`, `doc_check.sh`, `platform_policy.sh`, `test_platform_policy.sh`, workflow template; isolated `.relver` materialization; Makefile deps/ARM asserts; matrix default/noffi/gc64 | `scripts/README.md`, `docs/CI_GATE.md`, `docs/PLATFORM_BASELINE.md`, `.github/workflows/v3.yml` | Current Stage A default: crossbuild `x64 arm64` (`pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0`), policy tests 36/36, matrix `pass=60 skip=3 fail=0`; historical all-target crossbuild `pass=14 skip=5 fail=0` is superseded by policy cutover. Obsolete backend files still present; no x64-v3/ARM64+Crypto/RV64 backend; ASan leak off by default; cross-arch runtime remains environment-dependent. |
+| Tooling / reproducibility / CI | `gate.sh`, `ci.sh`, `asan.sh`, `matrix.sh`, `crossbuild.sh`, `doc_check.sh`, `platform_policy.sh`, `test_platform_policy.sh`, workflow template; isolated `.relver` materialization; Makefile deps/ARM asserts; matrix default/noffi/gc64 | `scripts/README.md`, `docs/CI_GATE.md`, `docs/PLATFORM_BASELINE.md`, `.github/workflows/v3.yml` | Current Stage A+C: crossbuild default `x64 arm64` (`pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0`), policy tests **70/70** (Stage C initial candidate 55 checks; Stage A historical 36 checks), matrix `pass=60 skip=3 fail=0`; manifest schema validation fails closed on malformed/tampered/duplicate rows and capabilities are derived from the manifest; Stage C probes keep `x64-v3`/`arm64-crypto`/`rv64-rva23` at `implemented=0` with no fake backend, and historical all-target crossbuild `pass=14 skip=5 fail=0` is superseded by the Stage A policy cutover. Obsolete backend files still present; ASan leak off by default; cross-arch runtime remains environment-dependent. |
 
 ## 3. Build and self-test quickstart
 
@@ -117,7 +119,7 @@ bash v3/seed/verify_m0b/verify_m0b.sh            # independent M0b verifier (H-T
 ASAN_DETECT_LEAKS=1 ./v3/scripts/asan.sh
 ./v3/scripts/matrix.sh               # default / no-FFI / GC64 isolated copies
 ./v3/scripts/crossbuild.sh           # Stage A default x64 arm64; obsolete EXPECTED-REMOVED, rv64 EXPECTED-UNIMPLEMENTED
-bash v3/scripts/test_platform_policy.sh  # manifest/helper/build rejection/crossbuild accounting
+bash v3/scripts/test_platform_policy.sh  # Stage A/C manifest schema/helper/build rejection/probes/crossbuild accounting
 
 # Documentation consistency (must pass 0 failures)
 bash v3/scripts/doc_check.sh
@@ -200,7 +202,7 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a (historical/archived) kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
 | [`docs/SELFHOST_SEED_M0B.md`](docs/SELFHOST_SEED_M0B.md) / [`docs/SELFHOST_SEED_M0B_PROOF.md`](docs/SELFHOST_SEED_M0B_PROOF.md) | Standalone seed M0b (default): generic data-driven VM engine, guest IR schema, call frames/multi-return/closures/GC roots, caps and independent H-T1–H-T8 proof |
 | [`docs/SELFHOST_SEED_M0C.md`](docs/SELFHOST_SEED_M0C.md) | Standalone seed M0c (opt-in): canonical `LJ3VM` external program format, validated loader bounds/invariants/ownership/error policy, generator/build/CLI integration, tests and honest limits; default M0b compiled-in route unchanged |
-| [`docs/PLATFORM_BASELINE.md`](docs/PLATFORM_BASELINE.md) | Platform baseline policy Stage A manifest/helper, default obsolete rejection, crossbuild/CI accounting, validation and non-claims |
+| [`docs/PLATFORM_BASELINE.md`](docs/PLATFORM_BASELINE.md) | Platform baseline policy Stage A+C manifest/schema validation, capability placeholders/probes, default obsolete rejection, crossbuild/CI accounting, validation and non-claims |
 | [`docs/V3_DESIGN.md`](docs/V3_DESIGN.md) | Design rationale, #1092 scope mapping, current feature/architecture status, honest boundaries |
 | [`docs/CI_GATE.md`](docs/CI_GATE.md) | Gate/CI/matrix/ASan/crossbuild/doc_check behavior, environment variables, timeouts/locks, limitations |
 | [`docs/JIT_FALLBACK.md`](docs/JIT_FALLBACK.md) | JIT telemetry/fallback governance, recording coverage, remaining NYI/fallback paths |
@@ -247,11 +249,14 @@ This tree is a runnable prototype collection, not the finished #1092 LuaJIT
   (`v3/platform_baseline.tsv`, `v3/scripts/platform_policy.sh`) rejects obsolete
   targets and legacy non-GC64 x64 by default, cuts default crossbuild/CI to
   x64+arm64, and reports obsolete/rv64 honestly (`EXPECTED-REMOVED`/
-  `EXPECTED-UNIMPLEMENTED`); backend files are not deleted yet and this is not
-  #1092 consensus. Only x64 (default/GC64/no-FFI) is runtime validated; arm64
-  has static dasc/buildvm generation only (no cross toolchain/QEMU runtime);
-  x64-v3, ARM64 Crypto and RV64 RVA23 backends/features are not implemented
-  (`implemented=0`). Legacy `vm_x86` is outside the support matrix.
+  `EXPECTED-UNIMPLEMENTED`); Stage C adds fail-closed 11-field manifest schema
+  validation, manifest-derived `capabilities`, and read-only x64-v3/ARM64
+  Crypto/RV64 RVA23 prerequisite probes with explicit `implemented=0`
+  non-claims. Backend files are not deleted yet and this is not #1092 consensus.
+  Only x64 (default/GC64/no-FFI) is runtime validated; arm64 has static
+  dasc/buildvm generation only (no cross toolchain/QEMU runtime); x64-v3, ARM64
+  Crypto and RV64 RVA23 backends/features are not implemented (`implemented=0`).
+  Legacy `vm_x86` is outside the support matrix.
 - **FFI**: 128-bit `^` exponentiation, 128-bit bitfields, by-value 128-bit C
   ABI/callback support, specialized 128-bit JIT IR, packed overhang full
   support, and FFI issues #27/#28/#29/#57 remain open.
