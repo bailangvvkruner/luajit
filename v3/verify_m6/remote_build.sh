@@ -6,7 +6,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT" || exit 1
 echo "PWD=$ROOT"
-printf '%s\n' 1798370001 > "$ROOT/.relver"
+printf '%s\n' 1798371001 > "$ROOT/.relver"
 echo "RELVER=$(cat .relver 2>/dev/null || true)"
 timeout 600 make clean >/tmp/xi_m6_verify_clean.log 2>&1
 timeout 1200 make -j8 >/tmp/xi_m6_verify_build.log 2>&1

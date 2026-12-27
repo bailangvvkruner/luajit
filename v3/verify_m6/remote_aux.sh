@@ -4,7 +4,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT" || exit 1
-printf '%s\n' 1798370001 > "$ROOT/.relver"
+printf '%s\n' 1798371001 > "$ROOT/.relver"
 rc=0
 echo "=== doc_check ==="
 timeout 420 bash v3/scripts/doc_check.sh
