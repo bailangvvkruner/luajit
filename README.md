@@ -136,7 +136,7 @@
 - `v3/tests/jit_fallback_budget.lua` 断言热循环零意外 fallback 与边界计数。
 
 ### 跨架构 / FFI
-- 修复非 x64 后端 `vmeta_bitop` 忽略元方法返回值的问题；x86-32 multilib 运行验证；
+- 历史增强（Stage B 删除 obsolete 后端前）：修复非 x64 后端 `vmeta_bitop` 忽略元方法返回值的问题，并曾做 x86-32 multilib 运行期验证（相关 obsolete 后端文件已在实验分支 Stage B 删除，当前不再构建/支持 x86/arm/ppc/mips/mips64）；
 - 可移植 128 位 `& | ~ << >> ~>> / % //`（无 `__int128`，半字实现；shift 0..127、
   除零/符号/129-bit carry 边界；`LJLIB_REC` 标注与错误帧）；
 - bcread malformed dump 加固（帧/寄存器/子 op/NOJIT/VARGT 校验）与 `dump_compat` 矩阵。

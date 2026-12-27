@@ -79,8 +79,10 @@ Stage B 验证记录见 §2.16 与 `/workspace/luajit3/coord/platform_b_impl.md`
 ### 2.1 Syntax Extensions 与跨架构后端
 - `//` / `//=` / `__idiv`，含常量折叠、FFI/cdata 特殊值（除零、`INT64_MIN // -1`）。
 - 位运算元方法 `__bnot/__band/__bor/__bxor/__shl/__shr/__sar`，保留数字/`bit.*` 快路径；
-  非 x64 后端忽略 `lj_meta_bitop` 返回值的问题已修复（`148567c`，覆盖
-  x86/ARM/ARM64/MIPS/MIPS64/PPC；报告称 x86-32 多库运行期验证通过，其他架构仍静态验证）。
+  历史增强（Stage B 删除 obsolete 后端前）：非 x64 后端忽略 `lj_meta_bitop` 返回值的问题
+  已修复（`148567c`，曾覆盖 x86/ARM/ARM64/MIPS/MIPS64/PPC；当时报告称 x86-32 多库运行期
+  已验证通过，其他架构曾静态验证）；Stage B 后仅保留 x64 GC64 + arm64 源文件/静态生成，
+  obsolete 目标被默认拒绝。
 - 复合赋值统一为 `BC_COMPOUND`，所有运算符（含 `//=`、位运算、`..=`）调用元方法
   时第三参为 `true`；x64 JIT 已录制 `//`、数值/位运算复合赋值和 `..=`；
   cdata/128 位复合运算走安全回退/解释器；命名 vararg `BC_VARGT` 保留 `PROTO_NOJIT`
@@ -94,8 +96,10 @@ Stage B 验证记录见 §2.16 与 `/workspace/luajit3/coord/platform_b_impl.md`
   debug 计数上限、扩展 opcode 操作数（COMPOUND subop/reg、IDIV 寄存器、VARGT 参数）
   校验；新增 `test/v3/dump_compat.lua` 正/负向矩阵（EXT 缺失、未知 opcode、非法 subop、
   legacy 0x80 接受并剥离、截断/超长 ULEB/巨大计数等）。
-- `BC_IDIV`/`BC_COMPOUND`/`BC_VARGT` 已为 x86/ARM/ARM64/MIPS/MIPS64/PPC DynASM
-  后端实现，dispatch 范围拆分修复；`BC_KCDATA` GC tag 偏移按 GC64 选 `+9`/`+5`。
+- 历史（Stage B 前）：`BC_IDIV`/`BC_COMPOUND`/`BC_VARGT` 曾为
+  x86/ARM/ARM64/MIPS/MIPS64/PPC DynASM 后端实现并修复 dispatch 范围拆分；Stage B 已删除
+  x86/arm/ppc/mips/mips64 后端，当前仅保留 x64 GC64 与 arm64 源/静态生成；
+  `BC_KCDATA` GC tag 偏移按 GC64 选 `+9`/`+5`。
 - 普通源码 dump 与基线一致；Global+ 表/函数常量不再强制 `PROTO_FFI`
   （仅真实 cdata 常量设置该 flag），`-DLUAJIT_DISABLE_FFI` 构建/矩阵及关键测试已覆盖。
 - 测试：`test/v3/` 中 syntax/dump 7 个脚本（`test_audit_subset`、`test_bitop_metamethods`、

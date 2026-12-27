@@ -70,9 +70,10 @@ leave the template in place and silently produce `ROLLING`.
   missing direct includes (`lib_jit.o`: `lj_ff.h`/`lj_ffdef.h`, `lj_gc.o`:
   `lj_ccallback.h`, `lj_ir.o`: `lj_func.h`, `lj_trace.o`: `lj_ffdef.h`);
   `make depend` is still not run by these scripts.
-- ARM32 has a compile-time assertion in `src/lj_dispatch.h` under
-  `LJ_TARGET_ARM` verifying that the `DISPATCH_GL(strempty/tmpbuf/tmptv)`
-  distances remain encodable as ARM rotated 8-bit immediates.
+- Historical Stage A/C-era ARM32 dispatch-padding compile-time assertions were
+  removed together with obsolete backends in Stage B; current
+  `src/lj_dispatch.h` retains only the x64/ARM64 shared dispatch layout
+  (covered by the matrix/crossbuild/native tests).
 
 ## 2. `gate.sh`
 
