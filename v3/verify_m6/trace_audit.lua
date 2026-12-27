@@ -124,6 +124,7 @@ local function snapshot_info(trace, ti)
   end
   return snaps
 end
+jitmod.off(snapshot_info)
 
 -- Independent guard-before-effect / exact-PC snapshot / effect-chain audit
 -- for one store-bearing trace fixture with exactly one TSET bytecode in the
@@ -423,6 +424,7 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
     }
   }
 end
+jitmod.off(audit_store_trace)
 
 -- ---------------------------------------------------------------------------
 -- 1. Exact M6 benchmark gate shape: table_store_loop from v3/bench.
