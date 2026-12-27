@@ -668,8 +668,10 @@ is recorded below. No speedup/performance/default-promotion/C4 claim is made;
 ### W1 post-M7 benchmark follow-up (G2c, 2026-12-27)
 
 This subsection augments the pre-registered M7 gate facts above with W1's
-post-M7 functional/timing run. It is W1 self-run evidence only; lead/W3 review
-remains required. It is not a dedicated-hardware benchmark, speedup,
+post-M7 functional/timing run. W1 self-run evidence was reviewed and merged
+by lead (merge `dc9a4966`); W3 verification is not applicable to this
+bench/docs-only follow-up (the M7 candidate itself was independently verified
+by W3). It is not a dedicated-hardware benchmark, speedup,
 default-promotion, or full-3.0 claim.
 
 #### Identity, host, and artifacts
@@ -846,5 +848,6 @@ Remaining ranked blockers:
 
 C1, M5, and M6 historical sections/rankings above are preserved as recorded;
 G2c updates the isolated coercion gate status and remaining blocker list. No
-default promotion, full-3.0, speedup, or C4 claim is made; W1 self-run
-evidence only, lead/W3 review remains required.
+default promotion, full-3.0, speedup, or C4 claim is made. W1 self-run
+evidence was reviewed and merged by lead; W3 review is not applicable to
+this bench/docs-only follow-up.
