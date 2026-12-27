@@ -1,0 +1,23 @@
+date_utc=2026-12-27T21:47:27Z
+worktree=/workspace/luajit3/wt_x64_bench_m7
+branch=v3/x64-bench-m7
+base_commit=02efadcfbc2e3958bf1e485347575e21430c5306 (v3-integ; M7 merge aaff9a1c, candidate defa2d9364094cf50c0a7b5aeb469e6a6fc5b7bc, independent W3 PASS 86a39224bc5a6983e7cc91c1f171527fc5ed1506)
+current_version=LuaJIT 2.1.1798372001 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/
+current_sha256=d12030dcc904eeea09eb94a100d56248a6cbca4727c4187613618d436a070587
+current_relver=1798372001 (matched lead merged-build binary identity; clean remote build, 0 warnings/errors)
+reference_source=/workspace/luajit3/base b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+reference_version=LuaJIT 2.1.1795877850 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/
+reference_sha256=36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998
+reference_relver=1795877850 (base commit epoch; built isolated in remote workspace luajit3_x64_bench_m7_ref)
+host=OWRT
+toolchain=remote x64 Docker builder image owbuild-builder:bookworm via owbuild.py; shared flock /workspace/luajit3/run.lock; internal timeout; no CNB/tokens
+workspaces=luajit3_x64_bench_m7 (candidate), luajit3_x64_bench_m7_ref (isolated reference read-only mount at /ref)
+host_load_before_quick=0.00 0.27 0.48 1/307 12449 (precheck; no running containers)
+host_load_before_timing=0.64 0.42 0.52 1/310 15351 (no running containers)
+host_load_after_timing=0.53 0.41 0.51 1/310 19145 (no running containers)
+host_containers_precheck=none
+quick_result=# SUMMARY runs=108 ok=60 skip=48 fail=0 scale=smoke repeat=1; # RESULT=PASS
+timing_result=# SUMMARY runs=324 ok=180 skip=144 fail=0 scale=timing repeat=3; # RESULT=PASS
+fallback_coercion_gate=M2 compiled=1 rejected=0 fallbacks=0 midfallbacks=0 deopts=0 executed=1 xi_insns=10015 smoke / 5000015 timing; XI JIT default compile_attempts=1 rejections=0 trace_built=1 trace_aborts=0 blacklisted=0 penalties=0 trace_count=1 ir_instructions=29 mcode_bytes=401 links_loop=1 checksums 500500/249125; -joff compile_attempts=1 rejections=0 trace_built=0 trace_aborts=0 checksums exact; IR_STRTO guard audit is from W3 proof/lead gate (bench driver exposes stats only)
+table_store_loop_regression=M6 acceptance retained: compile_attempts=1 rejections=0 trace_built=1 trace_aborts=0 trace_count=1 ir_instructions=37 mcode_bytes=313 links_loop=1; checksums 49906/9999864
+note=Shared remote Docker host with low residual load; timing is low-load shared-host indicative only, not a dedicated-hardware benchmark and not a speedup or default-promotion claim. M7 changes fallback_coercion telemetry/checksum path but does not change status counts versus M6 timing (ok=180 skip=144); M7 active reject message applies to table_alloc_loop and call_helper_loop; string_ops_loop/mixed_workload remain lowerer unsupported_bytecode_opcode rejects; all checksums verify; reference XI rows remain honest SKIP jit_xi_unavailable.

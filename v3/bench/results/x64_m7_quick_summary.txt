@@ -1,0 +1,57 @@
+quick_rc=0
+load_before_quick=0.00 0.27 0.48 1/307 12449 (host precheck before build/quick; no running containers)
+# SUMMARY runs=108 ok=60 skip=48 fail=0 scale=smoke repeat=1
+# RESULT=PASS
+=== FAIL_ROWS ===
+=== ROW_STATUS_SUMMARY ===
+count	mode	status	reason
+9	cur.jit	OK	none
+9	cur.joff	OK	none
+7	cur.xi_interp.jit	OK	none
+2	cur.xi_interp.jit	SKIP	xi_rejected_unsupported_bytecode_opcode
+7	cur.xi_interp.joff	OK	none
+2	cur.xi_interp.joff	SKIP	xi_rejected_unsupported_bytecode_opcode
+5	cur.xi_jit.jit	OK	none
+2	cur.xi_jit.jit	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT
+2	cur.xi_jit.jit	SKIP	xi_jit_rejected_unsupported_bytecode_opcode
+5	cur.xi_jit.joff	OK	none
+2	cur.xi_jit.joff	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT
+2	cur.xi_jit.joff	SKIP	xi_jit_rejected_unsupported_bytecode_opcode
+9	ref.jit	OK	none
+9	ref.joff	OK	none
+9	ref.xi_interp.jit	SKIP	jit_xi_unavailable
+9	ref.xi_interp.joff	SKIP	jit_xi_unavailable
+9	ref.xi_jit.jit	SKIP	jit_xi_unavailable
+9	ref.xi_jit.joff	SKIP	jit_xi_unavailable
+=== XI_JIT_REPEAT1_ACCEPTANCE_TRACE ===
+# on SKIP rows trace_count/mcode_bytes/ir_instructions are process-local residue, not an XI trace (trace_built=0)
+workload	mode	status	reason	checksum	expected	verify	compile_attempts	compile_rejections	trace_built	trace_aborts	jit_on	jit_started	jit_compiled	jit_aborted	jit_blacklisted	jit_penalties	jit_links_loop	jit_links_total	trace_count	ir_instructions	mcode_bytes
+numeric_loop	cur.xi_jit.jit	OK	none	1498497	1498497	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	27	205
+numeric_loop	cur.xi_jit.joff	OK	none	1498497	1498497	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+table_read_loop	cur.xi_jit.jit	OK	none	1001000	1001000	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	27	260
+table_read_loop	cur.xi_jit.joff	OK	none	1001000	1001000	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+fallback_coercion	cur.xi_jit.jit	OK	none	500500	500500	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	29	401
+fallback_coercion	cur.xi_jit.joff	OK	none	500500	500500	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+mixed_workload	cur.xi_jit.jit	SKIP	xi_jit_rejected_unsupported_bytecode_opcode	-1	10072	skip	1	1	0	0	1	0	0	0	0	0	0	0	1	8	103
+mixed_workload	cur.xi_jit.joff	SKIP	xi_jit_rejected_unsupported_bytecode_opcode	-1	10072	skip	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+branch_phi_loop	cur.xi_jit.jit	OK	none	1502500	1502500	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	21	180
+branch_phi_loop	cur.xi_jit.joff	OK	none	1502500	1502500	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+table_store_loop	cur.xi_jit.jit	OK	none	49906	49906	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	37	313
+table_store_loop	cur.xi_jit.joff	OK	none	49906	49906	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+table_alloc_loop	cur.xi_jit.jit	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT	-1	1501500	skip	1	1	0	0	1	0	0	0	0	0	0	0	0	0	0
+table_alloc_loop	cur.xi_jit.joff	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT	-1	1501500	skip	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+call_helper_loop	cur.xi_jit.jit	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT	-1	46686	skip	1	1	0	0	1	0	0	0	0	0	0	0	1	8	103
+call_helper_loop	cur.xi_jit.joff	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT	-1	46686	skip	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+string_ops_loop	cur.xi_jit.jit	SKIP	xi_jit_rejected_unsupported_bytecode_opcode	-1	4893	skip	1	1	0	0	1	0	0	0	0	0	0	0	0	0	0
+string_ops_loop	cur.xi_jit.joff	SKIP	xi_jit_rejected_unsupported_bytecode_opcode	-1	4893	skip	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+=== TELEMETRY_REPEAT1_CUR_XI_INTERP_JIT ===
+workload	status	reason	n	checksum	expected	verify	xi_compiled	xi_rejected	xi_fallbacks	xi_midfallbacks	xi_deopts	xi_executed	xi_insns	xi_reused
+numeric_loop	OK	none	1000	1498497	1498497	ok	1	0	0	0	0	1	15015	0
+table_read_loop	OK	none	1000	1001000	1001000	ok	1	0	0	0	0	1	10015	0
+fallback_coercion	OK	none	1000	500500	500500	ok	1	0	0	0	0	1	10015	0
+mixed_workload	SKIP	xi_rejected_unsupported_bytecode_opcode	200	-1	10072	skip	0	1	0	0	0	0	0	0
+branch_phi_loop	OK	none	1000	1502500	1502500	ok	1	0	0	0	0	1	21016	0
+table_store_loop	OK	none	1000	49906	49906	ok	1	0	0	0	0	1	16016	0
+table_alloc_loop	OK	none	1000	1501500	1501500	ok	1	0	0	0	0	1	19016	0
+call_helper_loop	OK	none	1000	46686	46686	ok	1	0	1	1	1	0	18	0
+string_ops_loop	SKIP	xi_rejected_unsupported_bytecode_opcode	1000	-1	4893	skip	0	1	0	0	0	0	0	0
