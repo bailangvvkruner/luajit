@@ -45,6 +45,7 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `06c3c99` | Merge XI-SSA M2 read-only upvalues/strict nested calls/fixed returns + independent verification (`v3/core-xi-m2`/`v3/core-xi-m2-verify`; `08edfd8`/`13e36a9`/`4a0ddb6`/`079e6ce`) |
 | `ab73b35` | Merge selfhost seed M0b generic VM engine/data + kernel frames/closures + independent verification (`v3/core-seed-m0b`/`v3/core-seed-m0b-verify`; `2793a38`/`4da1ff7`/`1e2ce34`) |
 | `v3/platform-baseline-policy` | Stage A platform policy: manifest/helper, default build rejection of obsolete targets + legacy non-GC64 x64, crossbuild/CI cutover (x64/arm64), policy tests; no backend deletion or new baseline backend |
+| `4e4390b` | Merge platform baseline policy Stage A + policy tests/crossbuild/CI cutover (`v3/platform-baseline-policy`; `f3d638b`) |
 | `v3-integ` | Current integration head (XI-SSA M0+M1+M2 + standalone seed M0a/M0b + platform policy Stage A + full prior feature set; remote build/tests/matrix/ASan + independent XI/seed verification) |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,

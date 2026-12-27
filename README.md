@@ -12,7 +12,7 @@
 ## 当前状态
 
 - 集成分支：`v3-integ`
-- 代码集成提交：`ab73b35`（含 XI-SSA M0/M1/M2、selfhost standalone seed M0a/M0b 与独立验证；之后为文档/收尾提交）
+- 代码集成提交：`4e4390b`（含 XI-SSA M0/M1/M2、selfhost standalone seed M0a/M0b、platform policy Stage A 与独立验证；之后为文档/收尾提交）
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行
