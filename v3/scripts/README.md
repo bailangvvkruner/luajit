@@ -18,8 +18,11 @@ Files:
   `EXPECTED-REMOVED`, `rv64` is `EXPECTED-UNIMPLEMENTED`, override
   `LUAJIT_ALLOW_OBSOLETE_TARGET=1` restores legacy compatibility path with warning.
 - `platform_policy.sh` / `test_platform_policy.sh` — read-only manifest query
-  helper and 36-check policy/build-rejection/crossbuild-accounting tests.
-- `../docs/PLATFORM_BASELINE.md` — Stage A policy, manifest and honest limits.
+  and capability-probe helper (`list`, `describe`, `is-baseline`, `is-obsolete`,
+  `capabilities`, `capability`, `expect-unimplemented`, `probe`) plus 55-check
+  Stage A/C policy/build-rejection/capability-probe/crossbuild-accounting tests.
+- `../docs/PLATFORM_BASELINE.md` — Stage A policy, Stage C capability
+  placeholders/probes, manifest and honest limits.
 - `matrix.sh` — native x64 build-variant matrix (`default`, `noffi`, `gc64`)
   with focused v3/arena smoke in separate cleaned copies.
 - `asan.sh` — independent `BUILDMODE=static` ASan+UBSan build and expanded key
@@ -113,7 +116,12 @@ V3_MATRIX_VARIANTS="default noffi" ./v3/scripts/matrix.sh
 V3_CROSS_TARGETS=x64 ./v3/scripts/crossbuild.sh
 V3_CROSS_TARGETS=arm64 ./v3/scripts/crossbuild.sh
 ./v3/scripts/crossbuild.sh    # Stage A default x64 arm64; missing toolchains SKIP static checks
-./v3/scripts/test_platform_policy.sh  # manifest/helper/build-rejection/crossbuild policy tests
+./v3/scripts/test_platform_policy.sh  # manifest/helper/capability/build-rejection/crossbuild tests
+./v3/scripts/platform_policy.sh capabilities  # capability records (all implemented=0)
+./v3/scripts/platform_policy.sh probe x64     # read-only x64-v3 prerequisite facts
+./v3/scripts/platform_policy.sh probe arm64-crypto  # ARM64+Crypto placeholder facts
+./v3/scripts/platform_policy.sh probe rv64    # RV64 RVA23 missing-prereq/unimplemented facts
+./v3/scripts/platform_policy.sh expect-unimplemented rv64  # explicit negative check
 
 # Documentation consistency check
 SEED_CHECK_ASAN=1 ./v3/scripts/seed_check.sh  # standalone seed M0b/M0c checks
@@ -279,6 +287,37 @@ Behavior and build facts:
   `BUILDMODE=static`, `TARGET_LDFLAGS=-static`); it is untested where zig is
   absent. QEMU user mode runs only `-v` + a tiny Lua smoke, not the full gate.
 
+### `platform_policy.sh` / Stage C probes
+
+`platform_policy.sh` reads `v3/platform_baseline.tsv` only (no builds or
+mutations). Besides the Stage A `list`/`describe`/`is-baseline`/`is-obsolete`/
+`capabilities` queries it provides:
+
+- `capability x64_v3|arm64_crypto|rv64_rva23` (also target/arch aliases) —
+  deterministic capability record output with `status=planned/unimplemented`,
+  `implemented=0`, `runtime_support=no`, `jit_support=no`, `backend_support=no`.
+- `probe x64|arm64-crypto|rv64` — read-only prerequisite report:
+  - `x64` checks host x86-64 `/proc/cpuinfo` flags (`avx`, `avx2`, `bmi1`,
+    `bmi2`, `f16c`, `fma`, `movbe`, `lzcnt`/`abm`) and compiler
+    `-march=x86-64-v3` preprocessing macros, listing missing items explicitly;
+    `prereq_status=present` still means capability `implemented=0`, not
+    x64-v3 runtime/JIT support (existing x64 remains legacy GC64 bootstrap).
+  - `arm64-crypto` checks aarch64 host/CPU Crypto features
+    (`aes`, `sha1`, `sha2`, `pmull`) and cross-compiler
+    `-march=armv8-a+crypto` macro availability, plus backend/DynASM file
+    presence; it always reports `crypto_feature_detection=absent`,
+    `crypto_codegen=absent`, `implemented=0`.
+  - `rv64` reports absent target ID/backend/DynASM/emitter/JIT detection,
+    optional compiler prerequisites and `selection_result=EXPECTED-UNIMPLEMENTED`.
+- `expect-unimplemented rv64` (or `rv64-rva23`/`rv64_rva23`) — explicit
+  negative check returning success only while `implemented=0`; it prints
+  `EXPECTED-UNIMPLEMENTED ... implemented=0`. Unknown targets fail nonzero.
+- All probes are read-only facts/non-claims: they never report `implemented=1`
+  or `runtime_support=yes`/`jit_support=yes`, and never change `jit.arch`,
+  `jit.version`, VM/JIT codegen or object-format selection. `src/Makefile`
+  rejects explicit `TARGET_LJARCH=rv64` selection with an unimplemented
+  diagnostic; there is no `LUAJIT_ARCH_RISCV64`/`vm_rv64.dasc`/`dasm_rv64.lua`.
+
 ### `matrix.sh`
 
 | Variable | Default | Meaning |
@@ -367,7 +406,8 @@ seed M0/M0B/M0C/proof docs and passes with 0 failures on the current tree
   `LUAJIT_ARENA=/nonexistent/luajit-arena`.
 2. `arena-bench` — optional benches/LJ3 when repository variable
   `LUAJIT_ARENA` points to an existing arena; otherwise clear SKIP.
-3. `platform-policy` — `v3/scripts/test_platform_policy.sh`.
+3. `platform-policy` — `v3/scripts/test_platform_policy.sh` (Stage A/C manifest,
+   capability probes, RV64 negative checks, build rejection, crossbuild accounting).
 4. `cross-arch` — matrix `x64 arm64` with matching apt cross/QEMU packages and
   `crossbuild.sh`.
 5. `build-matrix` — `v3/scripts/matrix.sh` (default/no-FFI/GC64).
@@ -384,6 +424,9 @@ no secrets/caches are used. CI relies on apt/network access for toolchains.
   fallback is validated macro-checked but still best-effort target
   preprocessing, not a target C compiler. PPC64 is unsupported by this source.
   Static VM generation does not replace architecture runtime semantics tests.
+  Stage C capability probes report compiler/CPU prerequisites only; all three
+  baseline capabilities remain `implemented=0` (no x64-v3/ARM64+Crypto/RV64
+  runtime, JIT or backend support claimed).
 - ASan/UBSan runtime tests run both `-joff` and default JIT; UBSan recover mode
   reports pre-existing core diagnostics unless `V3_ASAN_STRICT_UB=1`;
   `global_plus_cli.lua`/`global_plus_linter.lua` are excluded for that reason.
