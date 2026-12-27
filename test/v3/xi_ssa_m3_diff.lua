@@ -1,9 +1,12 @@
--- Independent deterministic differential harness for LuaJIT v3 XI-SSA M3.
--- Output is identical under default JIT and -joff (no trace/mode reporting).
--- Pure Lua 5.1/LuaJIT syntax; no timings.
+-- Independent deterministic differential/edge harness for LuaJIT v3 XI-SSA M3.
+-- Verifier-authored (not derived from test/v3/xi_ssa_m3.lua or the candidate
+-- diff harness). Pure Lua 5.1/LuaJIT syntax. Oracle functions are loaded from
+-- the same source and have JIT disabled, so they execute the unmodified
+-- bytecode interpreter. Output is identical under default JIT and -joff.
 
 local xi = require("jit.xi")
 local jitmod = require("jit")
+local ju = require("jit.util")
 local unpack_fn = unpack or table.unpack
 
 local maininfo = debug.getinfo(1, "f")
@@ -14,8 +17,14 @@ local function check(cond, label)
   checks = checks + 1
   if not cond then
     failures = failures + 1
-    print("FAIL " .. label)
+    print("FAIL " .. tostring(label))
   end
+  return cond
+end
+
+local function eq(got, want, label)
+  return check(got == want, label .. ": got " .. tostring(got) ..
+                            ", want " .. tostring(want))
 end
 
 local function fresh(src)
@@ -40,7 +49,7 @@ local function fmt(v)
     return string.format("%.17g", v)
   elseif tv == "string" then
     return string.format("%q", v)
-  elseif tv == "nil" or tv == "boolean" then
+  elseif tv == "boolean" or tv == "nil" then
     return tostring(v)
   elseif tv == "table" then
     return "<table>"
@@ -50,135 +59,420 @@ local function fmt(v)
   return "<" .. tv .. ">"
 end
 
-local function capture(f, args)
-  args = args or A()
-  local p = pack(pcall(f, unpack_fn(args, 1, args.n)))
+local function capture(fn, args)
+  local p = pack(pcall(fn, unpack_fn(args, 1, args.n)))
   local out = {}
   for i = 1, p.n do out[i] = fmt(p[i]) end
   return table.concat(out, "|")
 end
 
+local function same_result(label, got_fn, oracle_fn, args)
+  local got, want = capture(got_fn, args), capture(oracle_fn, args)
+  check(got == want, label .. ": got " .. got .. " want " .. want)
+  return got
+end
+
+local function bc_snapshot(fn)
+  local t = {}
+  for pc = 0, 511 do
+    local ins = ju.funcbc(fn, pc)
+    if ins == nil then break end
+    t[pc + 1] = ins
+  end
+  return t
+end
+
+local function bc_equal(a, b)
+  if #a ~= #b then return false end
+  for i = 1, #a do
+    if a[i] ~= b[i] then return false end
+  end
+  return true
+end
+
+local function m2_copy()
+  local s = xi.stats()
+  local out = {}
+  for _, k in ipairs({ "compiled", "rejected", "fallbacks", "executed",
+                       "xi_insns", "reused", "midfallbacks", "deopts" }) do
+    out[k] = s[k]
+  end
+  return out
+end
+
+local function m2_equal(a, b)
+  for k, v in pairs(a) do
+    if b[k] ~= v then return false, k end
+  end
+  return true
+end
+
+local function jit_stats()
+  local s = xi.jit.stats()
+  check(type(s) == "table", "jit.stats table")
+  for _, k in ipairs({ "compile_attempts", "compile_rejections",
+                       "trace_built", "trace_aborts" }) do
+    local v = s[k]
+    check(type(v) == "number" and v >= 0 and v == math.floor(v),
+          "jit.stats field " .. k)
+  end
+  return s
+end
+
+jitmod.off(check)
+jitmod.off(eq)
+jitmod.off(fresh)
+jitmod.off(fmt)
+jitmod.off(capture)
+jitmod.off(same_result)
+jitmod.off(bc_snapshot)
+jitmod.off(bc_equal)
+jitmod.off(m2_copy)
+jitmod.off(m2_equal)
+jitmod.off(jit_stats)
+
+-- ---------------------------------------------------------------------------
+-- API identity, stats separation/reset, basic compile/rejection contracts
+-- ---------------------------------------------------------------------------
+do
+  check(type(xi.jit) == "table", "xi.jit table")
+  check(type(xi.jit.compile) == "function", "xi.jit.compile function")
+  check(type(xi.jit.stats) == "function", "xi.jit.stats function")
+  check(type(xi.jit.statsreset) == "function", "xi.jit.statsreset function")
+  check(jitmod.xi == xi, "jit.xi identity")
+  check(jitmod.xi.jit == xi.jit, "jit.xi.jit identity")
+  check(xi._verify_selftest() == true, "verifier selftest")
+
+  xi.statsreset()
+  xi.jit.statsreset()
+  local z = jit_stats()
+  eq(z.compile_attempts, 0, "reset compile_attempts")
+  eq(z.compile_rejections, 0, "reset compile_rejections")
+  eq(z.trace_built, 0, "reset trace_built")
+  eq(z.trace_aborts, 0, "reset trace_aborts")
+
+  local m2before = m2_copy()
+  local w1, e1 = xi.jit.compile(17)
+  check(w1 == nil and e1 == "expected a Lua function", "reject non-function")
+  local w2, e2 = xi.jit.compile(print)
+  check(w2 == nil and e2 == "expected a Lua function", "reject C function")
+  local w3, e3 = xi.jit.compile()
+  check(w3 == nil and e3 == "expected a Lua function", "reject missing arg")
+  local s = jit_stats()
+  eq(s.compile_attempts, 3, "three API rejections counted")
+  eq(s.compile_rejections, 3, "three API rejections rejected")
+  eq(s.trace_built, 0, "API rejections build no trace")
+  eq(s.trace_aborts, 0, "API rejections abort no trace")
+  local same, why = m2_equal(m2_copy(), m2before)
+  check(same, "API rejections leave M2 stats unchanged" ..
+              (why and (" (" .. why .. ")") or ""))
+
+  -- M2 reset must not clear M3 stats and vice versa.
+  xi.jit.statsreset()
+  local f = fresh("return function(n) local i=0 local s=0 "
+                  .. "while i<n do s=s+i i=i+1 end return s end")
+  local w = assert(xi.jit.compile(f))
+  xi.statsreset()
+  local s2 = jit_stats()
+  eq(s2.compile_attempts, 1, "M2 statsreset preserves M3 attempts")
+  eq(s2.compile_rejections, 0, "M2 statsreset preserves M3 rejections")
+  xi.jit.statsreset()
+  local m2z = m2_copy()
+  eq(m2z.compiled, 0, "M3 statsreset preserves M2 compiled")
+  eq(m2z.rejected, 0, "M3 statsreset preserves M2 rejected")
+  eq(w(5), 10, "basic wrapper result")
+  same_result("basic wrapper vs oracle", w,
+              (function() local o = fresh(
+                "return function(n) local i=0 local s=0 "
+                .. "while i<n do s=s+i i=i+1 end return s end")
+                jitmod.off(o); return o end)(), A(5))
+end
+
+-- ---------------------------------------------------------------------------
+-- Differential semantics: comparisons, arithmetic, PHIs, header expressions,
+-- guard exits, special values, errors, multi-returns, wrapper semantics.
+-- ---------------------------------------------------------------------------
 local cases = {
   {
-    "ascending",
-    [[return function(n) local i=0 local s=0
-      while i<n do s=s+i i=i+1 end return s end]],
+    "asc_lt",
+    [[return function(n)
+      local i=0 local s=0
+      while i<n do s=s+i i=i+1 end
+      return s,i
+    end]],
+    A(6),
+    { A(0), A(1), A(6), A(50), A(-3), A(3.5), A(0/0),
+      A(-math.huge), A(), A(nil), A(true), A("6"), A({}), A(6, 99) }
+  },
+  {
+    "asc_le",
+    [[return function(n)
+      local i=0 local s=0
+      while i<=n do s=s+i i=i+1 end
+      return s,i
+    end]],
     A(5),
-    { A(0), A(5), A(100), A(-3), A(3.5), A(0 / 0), A(), A("5"),
-      A(true) }
+    { A(-1), A(0), A(5), A(3.5), A(0/0), A(-math.huge),
+      A("5"), A(false), A() }
   },
   {
-    "descending",
-    [[return function(i,n) local s=0
-      while i>n do s=s+i i=i-1 end return s end]],
-    A(5, 0),
-    { A(5, 0), A(0, 0), A(5, -5), A(3.5, 0.5), A("5", 0) }
-  },
-  {
-    "comparisons",
-    [[return function(n) local i=0 local s=0
-      while i<=n do s=s+i i=i+1 end return s end]],
-    A(5),
-    { A(0), A(5), A(-1), A(3.5), A(0 / 0), A(-math.huge), A("3") }
-  },
-  {
-    "ge_loop",
-    [[return function(i,n) local s=0
-      while i>=n do s=s+i i=i-1 end return s end]],
-    A(5, 0),
-    { A(0, 0), A(5, 0), A(-1, -3), A(3.5, 0.5), A(5, false) }
-  },
-  {
-    "ne_loop",
-    [[return function(n) local i=0 local s=0
-      while i~=n do s=s+i i=i+1 end return s end]],
-    A(3),
-    { A(0), A(3), A(5) }
-  },
-  {
-    "eq_loop",
-    [[return function(n) local i=0 local s=0
-      while i==n do s=s+i i=i+1 end return s end]],
+    "desc_gt",
+    [[return function(n)
+      local i=5 local s=0
+      while i>n do s=s+i i=i-1 end
+      return s,i
+    end]],
     A(0),
-    { A(0), A(5), A(-1), A(0.5), A(0 / 0), A("0") }
+    { A(5), A(0), A(-5), A(4.5), A(0/0), A(math.huge),
+      A("0"), A(true), A() }
+  },
+  {
+    "desc_ge",
+    [[return function(n)
+      local i=5 local s=0
+      while i>=n do s=s+i i=i-1 end
+      return s,i
+    end]],
+    A(0),
+    { A(0), A(5), A(-2), A(4.5), A(0/0), A(math.huge),
+      A("0"), A(false), A() }
+  },
+  {
+    "eq_while",
+    [[return function(n)
+      local i=0 local s=0
+      while i==n do s=s+i i=i+1 end
+      return s,i
+    end]],
+    A(0),
+    { A(0), A(1), A(-1), A(0.5), A(0/0), A("0"), A(false), A(nil), A() }
+  },
+  {
+    "ne_while",
+    [[return function(n)
+      local i=0 local s=0
+      while i~=n do s=s+i i=i+1 end
+      return s,i
+    end]],
+    A(3),
+    { A(0), A(3), A(1) }
   },
   {
     "div_mod_unm",
-    [[return function(n,a,b) local i=0 local s=0
-      while i<n do s=s+a/b+a%b-(-a) i=i+1 end return s end]],
+    [[return function(n,a,b)
+      local i=0 local s=0
+      while i<n do s=s+a/b+a%b-(-a) i=i+1 end
+      return s
+    end]],
     A(3, 5, 2),
-    { A(3, 5, 2), A(3, 3, -2), A(3, -3, 2), A(3, -3, -2),
-      A(3, 1, 0), A(3, -1, 0), A(3, 0, 0), A(3, 5, 0.5),
-      A(3, math.huge, 2), A(3, 0 / 0, 2), A(3, -0, 2),
-      A(0, 5, 2), A(3, true, 2) }
+    { A(0,5,2), A(3,5,2), A(3,3,-2), A(3,-3,2), A(3,-3,-2),
+      A(3,1,0), A(3,-1,0), A(3,0,0), A(3,5,0.5), A(3,5,-0.5),
+      A(3,math.huge,2), A(3,-math.huge,2), A(3,0/0,2),
+      A(3,0,0/0), A(3,0,-0), A(3,-0,2), A(3,2147483647,1),
+      A(3,-2147483648,-1), A(3,"5","2"), A(3,true,2), A(3,nil,2),
+      A(3,{},2) }
   },
   {
     "multi_phi",
     [[return function(n,a,b)
-      local i=0 local x=a local y=b local z=0
-      while i<n do x=x+y y=y+1 z=z+x*y i=i+1 end
-      return x,y,z end]],
-    A(4, 1, 2),
-    { A(0, 1, 2), A(1, 1, 2), A(5, 1, 2), A(2.5, 1, 2),
-      A(4, 0 / 0, 2), A(4, math.huge, -1), A(4, -0, 0),
-      A(4, "1", 2), A() }
+      local i=0 local x=a local y=b local z=0 local w=1
+      while i<n do
+        w=x-y
+        x=x+y
+        y=y+1
+        z=z+x*y-w
+        i=i+1
+      end
+      return x,y,z,w
+    end]],
+    A(4,1,2),
+    { A(0,1,2), A(1,1,2), A(5,1,2), A(2.5,1,2),
+      A(4,0/0,2), A(4,math.huge,-1), A(4,-0,0), A(4,"1",2),
+      A(4,1,true), A(), A(4,1,2,3) }
   },
   {
-    "fractional_step",
+    "step_frac_neg",
     [[return function(start,limit,step)
       local x=start local s=0 local k=0
       while x<limit do s=s+x x=x+step k=k+1 end
-      return s,k end]],
-    A(0, 2, 0.5),
-    { A(0, 2, 0.5), A(-1, 1, 0.25), A(0, 2, 2),
-      A(0, 1, 0 / 0), A(0, 1, math.huge), A(1, 0, 0.5),
-      A(0, 1, true) }
+      return s,k,x
+    end]],
+    A(0,2,0.5),
+    { A(0,2,0.5), A(-1,1,0.25), A(0,2,2), A(0,1,0/0),
+      A(0,1,math.huge), A(1,0,0.5), A(0,1,true), A(), A(2,0,-0.5) }
   },
   {
-    "negative_step",
+    "step_desc_neg",
     [[return function(start,limit,step)
       local x=start local s=0 local k=0
       while x>limit do s=s+x x=x+step k=k+1 end
-      return s,k end]],
-    A(2, 0, -0.5),
-    { A(2, 0, -0.5), A(1, -1, -0.25), A(2, 0, -2),
-      A(0, 1, -0.5), A(1, 0, -0.5), A(2, 0, "x") }
+      return s,k,x
+    end]],
+    A(2,0,-0.5),
+    { A(2,0,-0.5), A(1,-1,-0.25), A(2,0,-2), A(0,1,-0.5),
+      A(1,0,-0.5), A(2,0,"-0.5"), A(2,0,true), A(), A(2,0,0/0) }
   },
   {
-    "header_exprs",
-    [[return function(n) local i=0 local s=0
-      while i+1<=n do s=s+i i=i+1 end return s end]],
+    "header_add_le",
+    [[return function(n)
+      local i=0 local s=0
+      while i+1<=n do s=s+i i=i+1 end
+      return s,i
+    end]],
     A(5),
-    { A(5), A(0), A(-1), A(3.5), A(0 / 0), A("5") }
+    { A(5), A(0), A(-1), A(3.5), A(0/0), A("5"), A() }
   },
   {
-    "header_mul_expr",
-    [[return function(n) local i=1 local s=0
-      while i*2<n do s=s+i i=i+1 end return s end]],
+    "header_mul_lt",
+    [[return function(n)
+      local i=1 local s=0
+      while i*2<n do s=s+i i=i+1 end
+      return s,i
+    end]],
     A(8),
-    { A(8), A(0), A(7.5), A(-1), A(-math.huge) }
+    { A(8), A(0), A(7.5), A(-1), A(-math.huge), A(0/0) }
   },
   {
-    "header_unm_expr",
-    [[return function(n) local i=0 local s=0
-      while -i>=-n do s=s+i i=i+1 end return s end]],
+    "header_unm_ge",
+    [[return function(n)
+      local i=0 local s=0
+      while -i>=-n do s=s+i i=i+1 end
+      return s,i
+    end]],
     A(5),
-    { A(5), A(0), A(-2), A(0 / 0), A("5") }
+    { A(5), A(0), A(-2), A(0/0), A(-math.huge), A("5"), A() }
   },
   {
-    "header_const",
-    [[return function() local i=0 local s=0
-      while i<12 do s=s+i i=i+3 end return s end]],
-    A(),
-    { A(), A(99) }
+    "header_div_lt",
+    [[return function(n)
+      local i=0 local s=0
+      while i/2<n do s=s+i i=i+1 end
+      return s,i
+    end]],
+    A(3),
+    { A(3), A(0), A(1.5), A(-1), A(0/0), A(-math.huge) }
   },
   {
-    "guard_exit_operand",
-    [[return function(n,a) local i=0 local s=0
-      while i<n do s=s+a i=i+1 end return s end]],
-    A(3, 2),
-    { A(3, 2), A(3, "2"), A(3, true), A(3, nil), A(3, 0 / 0),
-      A(3, math.huge), A(3, -0), A(0, 2), A() }
+    "header_mod_ne",
+    [[return function(n)
+      local i=1 local s=0
+      while i%3~=0 do s=s+i i=i+1 end
+      return s,i
+    end]],
+    A(1),
+    { A(1), A(0), A(0/0), A("1"), A(true) }
+  },
+  {
+    "header_nested_expr",
+    [[return function(n)
+      local i=0 local s=0
+      while (i+1)*2<n do s=s+i i=i+1 end
+      return s,i
+    end]],
+    A(10),
+    { A(10), A(0), A(8.5), A(-1), A(0/0), A(-math.huge) }
+  },
+  {
+    "const_header",
+    [[return function(x)
+      local i=0 local s=0
+      while i<12 do s=s+i+x i=i+3 end
+      return s,i,x
+    end]],
+    A(2),
+    { A(2), A(-0), A(0/0), A(math.huge), A(-math.huge),
+      A("2"), A(true), A(nil), A() }
+  },
+  {
+    "guard_body_operand",
+    [[return function(n,a)
+      local i=0 local s=0
+      while i<n do s=s+a i=i+1 end
+      return s
+    end]],
+    A(3,2),
+    { A(3,2), A(3,"2"), A(3,"0x10"), A(3,true), A(3,nil),
+      A(3,{}), A(3,0/0), A(3,math.huge), A(3,-math.huge), A(3,-0),
+      A(0,"2"), A(-1,"2"), A(), A(3) }
+  },
+  {
+    "guard_body_arith",
+    [[return function(n,a)
+      local i=0 local s=1
+      while i<n do s=s*a+1 i=i+1 end
+      return s
+    end]],
+    A(3,2),
+    { A(3,2), A(3,"2"), A(3,false), A(3,nil), A(3,{}),
+      A(3,0/0), A(3,math.huge), A(3,-0), A(3,0), A(3,-1),
+      A(3,2147483647), A(0,"bad") }
+  },
+  {
+    "loop_local_temp",
+    [[return function(n)
+      local i=0 local s=0 local t=7
+      while i<n do
+        local q=i*2
+        t=q+s
+        s=t+i
+        i=i+1
+      end
+      return s,t
+    end]],
+    A(4),
+    { A(0), A(4), A(1), A(2.5), A(0/0), A("4"), A(true), A() }
+  },
+  {
+    "dead_phi_const_assign",
+    [[return function(n)
+      local i=0 local x=10 local s=0
+      while i<n do
+        x=5
+        s=s+i
+        i=i+1
+      end
+      return s,x
+    end]],
+    A(3),
+    { A(0), A(3), A(1), A(2.5), A(0/0), A("3"), A(true) }
+  },
+  {
+    "dead_phi_other_assign",
+    [[return function(n,a)
+      local i=0 local x=10 local s=0
+      while i<n do
+        x=a
+        s=s+i
+        i=i+1
+      end
+      return s,x
+    end]],
+    A(3,7),
+    { A(0,7), A(3,7), A(2,0/0), A(2,"7"), A(2,true), A(2,-0) }
+  },
+  {
+    "self_mov",
+    [[return function(n)
+      local i=0 local x=3 local s=0
+      while i<n do
+        x=x
+        s=s+x
+        i=i+1
+      end
+      return s,x
+    end]],
+    A(3),
+    { A(0), A(3), A(2.5), A(0/0), A("3"), A(true) }
+  },
+  {
+    "return_multiple",
+    [[return function(n)
+      local i=0 local s=0
+      while i<n do s=s+i i=i+1 end
+      return s,i,n
+    end]],
+    A(4),
+    { A(0), A(4), A(3.5), A(-1), A(0/0), A("4"), A(true), A(nil), A() }
   }
 }
 
@@ -186,19 +480,357 @@ for _, c in ipairs(cases) do
   local label, src, warmargs, tests = c[1], c[2], c[3], c[4]
   local f = fresh(src)
   local w, err = xi.jit.compile(f)
-  check(w ~= nil and err == nil, label .. " compile: " .. tostring(err))
+  check(w ~= nil and err == nil,
+        label .. " compile: " .. tostring(err))
+  local oracle = fresh(src)
+  jitmod.off(oracle)
   if w then
-    for k = 1, 120 do
+    local okwarm = true
+    for _ = 1, 150 do
       local p = pack(pcall(w, unpack_fn(warmargs, 1, warmargs.n)))
-      check(p[1], label .. " warmup error")
-      if not p[1] then break end
+      if not p[1] then okwarm = false break end
     end
+    check(okwarm, label .. " warmup succeeds")
     for ti, args in ipairs(tests) do
-      local got = capture(w, args)
-      local want = capture(fresh(src), args)
-      check(got == want, label .. "[" .. ti .. "] " .. got .. " vs " .. want)
-      print(label .. "\t" .. ti .. "\t" .. got)
+      same_result(label .. "[" .. ti .. "]", w, oracle, args)
     end
+    -- Repeated calls after guard-exit/error cases must remain stable.
+    for ti = #tests, math.max(1, #tests - 2), -1 do
+      same_result(label .. " repeat[" .. ti .. "]", w, oracle, tests[ti])
+    end
+    same_result(label .. " original", f, oracle, tests[1])
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Rejection shapes and side-effect preservation
+-- ---------------------------------------------------------------------------
+local rejects = {
+  { "table", [[return function(n)
+      local t={} local i=0 local s=0
+      while i<n do s=s+t[i] i=i+1 end return s
+    end]], nil },
+  { "string_concat", [[return function(n)
+      local i=0 local s=""
+      while i<n do s=s.."x" i=i+1 end return s
+    end]], nil },
+  { "upvalue", [[local u=1
+    return function(n) local i=0 local s=0
+      while i<n do s=s+u i=i+1 end return s end]], nil },
+  { "call", [[local function id(x) return x end
+    return function(n) local i=0 local s=0
+      while i<n do s=s+id(i) i=i+1 end return s end]], nil },
+  { "alloc", [[return function(n)
+      local i=0 while i<n do local t={} i=i+1 end return i
+    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+  { "not", [[return function(n)
+      local i=0 local b=false
+      while i<n do b=not b i=i+1 end return b
+    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+  { "boolean_phi", [[return function(n)
+      local i=0 local b=true
+      while i<n do b=(i==0) i=i+1 end return b
+    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+  { "branch_body", [[return function(n)
+      local i=0 local s=0
+      while i<n do if i==1 then s=s+1 end i=i+1 end return s
+    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+  { "nested_loop", [[return function(n)
+      local i=0 local s=0
+      while i<n do local j=0
+        while j<2 do s=s+j j=j+1 end
+        i=i+1
+      end return s
+    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+  { "return_in_loop", [[return function(n)
+      local i=0 local s=0
+      while i<n do if i==2 then return s end s=s+i i=i+1 end
+      return s
+    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+  { "for_loop", [[return function(n)
+      local s=0 for i=1,n do s=s+i end return s
+    end]], nil },
+  { "two_loops", [[return function(n)
+      local i=0 local s=0
+      while i<n do s=s+i i=i+1 end
+      local j=0 while j<n do s=s+j j=j+1 end
+      return s
+    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+  { "short_circuit", [[return function(n)
+      local i=0 local s=0
+      while i%4~=0 or i==0 do s=s+i i=i+1 end return s
+    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+  { "vararg", [[return function(n,...)
+      local i=0 local s=0
+      while i<n do s=s+i i=i+1 end return s
+    end]], "prototype has unsupported flags for M3 JIT" },
+  { "child_proto", [[return function(n)
+      local function inner() return n end
+      local i=0 local s=0
+      while i<n do s=s+i i=i+1 end return s
+    end]], "prototype has unsupported flags for M3 JIT" },
+  { "m2_nonloop", [[return function(a,b) return a+b end]],
+    "XI IR is not eligible for M3 numeric-loop JIT" },
+}
+
+do
+  xi.statsreset()
+  xi.jit.statsreset()
+  local m2 = m2_copy()
+  for _, r in ipairs(rejects) do
+    local label, src, want = r[1], r[2], r[3]
+    local f = fresh(src)
+    local bc0 = bc_snapshot(f)
+    local dump0 = string.dump(f)
+    local js0 = jit_stats()
+    local w, err = xi.jit.compile(f)
+    check(w == nil, "reject " .. label .. " returns nil")
+    check(type(err) == "string" and #err > 0,
+          "reject " .. label .. " returns error string")
+    if want then eq(err, want, "reject " .. label .. " message") end
+    local js1 = jit_stats()
+    eq(js1.compile_attempts, js0.compile_attempts + 1,
+       "reject " .. label .. " attempts")
+    eq(js1.compile_rejections, js0.compile_rejections + 1,
+       "reject " .. label .. " rejections")
+    check(bc_equal(bc_snapshot(f), bc0),
+          "reject " .. label .. " bytecode unchanged")
+    eq(string.dump(f), dump0, "reject " .. label .. " dump unchanged")
+    local same, why = m2_equal(m2_copy(), m2)
+    check(same, "reject " .. label .. " M2 stats unchanged" ..
+                (why and (" (" .. why .. ")") or ""))
+    eq(js1.trace_built, js0.trace_built,
+       "reject " .. label .. " trace_built unchanged")
+    eq(js1.trace_aborts, js0.trace_aborts,
+       "reject " .. label .. " trace_aborts unchanged")
+  end
+  -- M2 wrapper attached before M3 rejection must remain functional.
+  local f = fresh("return function(a,b) return a+b end")
+  local mw = assert(xi.compile(f))
+  local bc0, dump0 = bc_snapshot(f), string.dump(f)
+  local w, err = xi.jit.compile(f)
+  check(w == nil and err == "XI IR is not eligible for M3 numeric-loop JIT",
+        "M2-attached nonloop rejected by M3")
+  check(bc_equal(bc_snapshot(f), bc0), "M2-attached rejection bytecode stable")
+  eq(string.dump(f), dump0, "M2-attached rejection dump stable")
+  eq(mw(2, 3), 5, "M2 wrapper survives M3 rejection")
+end
+
+-- ---------------------------------------------------------------------------
+-- Accepted compile side effects, wrapper identity, reset behavior
+-- ---------------------------------------------------------------------------
+do
+  local src = [[return function(n)
+    local i=0 local s=0
+    while i<n do s=s+i i=i+1 end
+    return s
+  end]]
+  local f = fresh(src)
+  local bc0, dump0 = bc_snapshot(f), string.dump(f)
+  xi.statsreset()
+  xi.jit.statsreset()
+  local m2 = m2_copy()
+  local js0 = jit_stats()
+  local w, err = xi.jit.compile(f)
+  check(w ~= nil and err == nil, "eligible compile accepted")
+  local js1 = jit_stats()
+  eq(js1.compile_attempts, js0.compile_attempts + 1,
+     "eligible compile attempts")
+  eq(js1.compile_rejections, js0.compile_rejections,
+     "eligible compile no rejection")
+  eq(js1.trace_built, 0, "eligible compile no immediate trace")
+  eq(js1.trace_aborts, 0, "eligible compile no abort")
+  check(bc_equal(bc_snapshot(f), bc0),
+        "eligible compile bytecode untouched")
+  eq(string.dump(f), dump0, "eligible compile dump untouched")
+  local same, why = m2_equal(m2_copy(), m2)
+  check(same, "eligible compile M2 stats untouched" ..
+              (why and (" (" .. why .. ")") or ""))
+  if w then
+    for _ = 1, 150 do
+      check(w(5) == 10, "eligible wrapper warm result")
+    end
+    local same2, why2 = m2_equal(m2_copy(), m2)
+    check(same2, "warming XI wrapper leaves M2 stats untouched" ..
+                 (why2 and (" (" .. why2 .. ")") or ""))
+    check(debug.getinfo(w, "S").what == "C",
+          "M3 wrapper is C closure")
+    eq(w(0), 0, "eligible wrapper zero-trip")
+    local ok, e = pcall(w, true)
+    check(not ok and type(e) == "string", "eligible wrapper error propagates")
+    -- original function and wrapper still agree
+    same_result("accepted wrapper vs original", w, f, A(7))
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Preload format/version + provenance smoke (independent, no implementation
+-- test helpers): roundtrip, bad header, forged numeric constant with fixed
+-- CRC, metadata mutation, and JIT-patched bytecode normalization.
+-- ---------------------------------------------------------------------------
+do
+  local bit = require("bit")
+  local function u32(v)
+    local b = {}
+    for i = 0, 3 do b[i + 1] = string.char(bit.band(bit.rshift(v, i * 8), 0xff)) end
+    return table.concat(b)
+  end
+  local function get32(s, o)
+    local a, b, c, d = string.byte(s, o + 1, o + 4)
+    return a + b * 256 + c * 65536 + d * 16777216
+  end
+  local function put32(s, o, v)
+    return s:sub(1, o) .. u32(v) .. s:sub(o + 5)
+  end
+  local function crc32(s)
+    local c = 0xffffffff
+    for i = 1, #s do
+      c = bit.bxor(c, string.byte(s, i))
+      for _ = 1, 8 do
+        local lsb = bit.band(c, 1)
+        c = bit.rshift(c, 1)
+        if lsb ~= 0 then c = bit.bxor(c, 0xedb88320) end
+      end
+    end
+    return bit.bxor(c, 0xffffffff)
+  end
+  local function fixcrc(b)
+    return put32(b, 16, crc32(b:sub(49)))
+  end
+  local function pld_off(b)
+    local nb = get32(b, 48 + 4)
+    local ni = get32(b, 48 + 8)
+    local np = get32(b, 48 + 12)
+    local na = get32(b, 48 + 16)
+    local npr = get32(b, 48 + 20)
+    local nc = get32(b, 48 + 24)
+    local nop = get32(b, 48 + 28)
+    local nprm = get32(b, 48 + 36)
+    local nds = get32(b, 48 + 40)
+    local nloops = get32(b, 48 + 44)
+    return 48 + 44 + nb*44 + ni*28 + np*16 + na*4 + npr*4 + nc*16 +
+           nop*4 + nprm + nds*8 + nloops*20, nc, npr, nloops
+  end
+  local src = [[return function(a) return a + 1 end]]
+  local f = fresh(src)
+  local blob = assert(xi.dump(f))
+  check(blob:sub(1, 4) == "XIB1", "preload magic XIB1")
+  eq(get32(blob, 4), 2, "preload format 2")
+  eq(get32(blob, 8), 4, "preload LXIR version 4")
+  local g = fresh(src)
+  eq(xi.preload(g, blob), true, "preload roundtrip accepted")
+  eq(xi.preload(g, blob), true, "preload same blob idempotent")
+  local wg = assert(xi.compile(g))
+  eq(wg(5), 6, "preloaded function M2 wrapper result")
+  local g2 = fresh(src)
+  local ok, err = xi.preload(g2, fixcrc(put32(blob, 0, 0xdeadbeef)))
+  check(ok == nil and type(err) == "string" and #err > 0,
+        "preload bad magic rejected")
+  local g3 = fresh(src)
+  local trunc = blob:sub(1, #blob - 1)
+  ok, err = xi.preload(g3, trunc)
+  check(ok == nil and type(err) == "string", "preload truncated rejected")
+  local g3b = fresh(src)
+  local badcrc = blob:sub(1, 48) .. string.char(
+    bit.bxor(string.byte(blob, 49), 1)) .. blob:sub(50)
+  ok, err = xi.preload(g3b, badcrc)
+  check(ok == nil and type(err) == "string" and
+        err:find("checksum", 1, true) ~= nil,
+        "preload bad CRC rejected: " .. tostring(err))
+  local g3c = fresh(src)
+  local badver = put32(blob, 8, 3)
+  ok, err = xi.preload(g3c, badver)
+  check(ok == nil and type(err) == "string", "preload bad LXIR version rejected")
+  local g3d = fresh(src)
+  -- Same-shape different prototype blob must fail fingerprint/provenance.
+  local other = fresh([[return function(a) return a + 2 end]])
+  local otherblob = assert(xi.dump(other))
+  ok, err = xi.preload(g3d, otherblob)
+  check(ok == nil and type(err) == "string",
+        "preload wrong prototype rejected: " .. tostring(err))
+  -- A rejected preload must leave no sidecar: the valid blob still attaches.
+  ok, err = xi.preload(g3d, blob)
+  check(ok == true, "valid preload after rejection attaches: " .. tostring(err))
+
+  -- Forge numeric CONST value with a valid CRC; integrated provenance must
+  -- reject because lowering of the prototype has the original constant.
+  local f4 = fresh(src)
+  local b4 = assert(xi.dump(f4))
+  local coff = 48 + 44
+  local nc = get32(b4, 48 + 24)
+  local nb = get32(b4, 48 + 4)
+  local ni = get32(b4, 48 + 8)
+  local nph = get32(b4, 48 + 12)
+  local npa = get32(b4, 48 + 16)
+  local npr = get32(b4, 48 + 20)
+  coff = 48 + 44 + nb*44 + ni*28 + nph*16 + npa*4 + npr*4
+  local forged = nil
+  for i = 0, nc - 1 do
+    local o = coff + i * 16
+    if get32(b4, o) == 3 then
+      local two = string.char(0,0,0,0,0,0,0,0x40)
+      local mut = b4:sub(1, o + 8) .. two .. b4:sub(o + 17)
+      forged = fixcrc(mut)
+      break
+    end
+  end
+  assert(forged, "numeric constant for provenance mutation")
+  local g4 = fresh(src)
+  ok, err = xi.preload(g4, forged)
+  check(ok == nil and type(err) == "string" and
+        err:find("does not match prototype lowering", 1, true) ~= nil,
+        "forged CONST provenance rejected: " .. tostring(err))
+  -- v4 defslot metadata mutation (last defslot entry) must also be rejected.
+  local f5 = fresh(src)
+  local b5 = assert(xi.dump(f5))
+  local endoff, _, _, _ = pld_off(b5)
+  local nds = get32(b5, 48 + 40)
+  local nloops = get32(b5, 48 + 44)
+  local dsoff = endoff - nloops * 20 - nds * 8
+  local mut5 = put32(b5, dsoff, 7)
+  local g5 = fresh(src)
+  ok, err = xi.preload(g5, fixcrc(mut5))
+  check(ok == nil and type(err) == "string",
+        "forged defslot metadata rejected: " .. tostring(err))
+  -- Debug line metadata is excluded from provenance equality; mutating a
+  -- line field in the instruction array must remain accepted.
+  local insoff = 48 + 44 + nb * 44
+  local mutline = put32(b5, insoff + 24, 999)
+  local g6 = fresh(src)
+  ok, err = xi.preload(g6, fixcrc(mutline))
+  check(ok == true, "line metadata mutation accepted: " .. tostring(err))
+
+  -- JIT-patched bytecode normalization: warm the original loop, then dump
+  -- and preload the same function. Must not fail with missing BC_LOOP.
+  local loop_src = [[return function(n)
+    local i=0 local s=0
+    while i<n do s=s+i i=i+1 end
+    return s
+  end]]
+  local h = fresh(loop_src)
+  local before = assert(xi.dump(h))
+  local wh = assert(xi.jit.compile(h))
+  for _ = 1, 200 do assert(wh(5) == 10) end
+  local after, derr = xi.dump(h)
+  check(after ~= nil, "dump after JIT patch succeeds: " .. tostring(derr))
+  if after then eq(after, before, "dump stable after JIT patch") end
+  -- Warm a fresh unmarked function with the normal bytecode JIT so its
+  -- BC_LOOP is patched in place, then dump/preload/compile it.
+  local h3 = fresh(loop_src)
+  for _ = 1, 300 do assert(h3(5) == 10) end
+  local h3blob, h3err = xi.dump(h3)
+  check(h3blob ~= nil, "dump JIT-patched unmarked function: " .. tostring(h3err))
+  if h3blob then eq(h3blob, before, "patched dump matches canonical blob") end
+  local h4 = fresh(loop_src)
+  for _ = 1, 300 do assert(h4(5) == 10) end
+  local okp, ep = xi.preload(h4, before)
+  check(okp == true, "preload onto JIT-patched unmarked function: " .. tostring(ep))
+  local h5 = fresh(loop_src)
+  for _ = 1, 300 do assert(h5(5) == 10) end
+  local hw5, he5 = xi.jit.compile(h5)
+  check(hw5 ~= nil, "M3 compile JIT-patched unmarked function: " .. tostring(he5))
+  if hw5 then
+    for _ = 1, 200 do assert(hw5(5) == 10) end
   end
 end
 
