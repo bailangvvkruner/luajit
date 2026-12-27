@@ -280,3 +280,12 @@ LuaJIT `2.1.1798340170` built cleanly with `make clean && make -j8`):
   binary determinism is demonstrated for the checked generator/toolchain;
   compiler version changes may change ELF bytes but not the canonical program
   format.
+- **Relationship to the historical M0b verifier**: `v3/seed/verify_m0b/verify_m0b.sh`
+  is scoped to the frozen M0b candidate snapshot and checks the M0b proof's
+  binary hash `b45403e3…`; it is not an acceptance harness for the M0c tree.
+  M0c links the optional loader into the default `lj3_seed` (same generated C
+  `6c301830…`, new ELF `b52745c0…`) and is verified independently by
+  `v3/seed/verify_m0c/verify_m0c.sh` (244 checks).  Running the historical
+  M0b harness on the M0c tree is expected to report the M0b binary-hash
+  mismatch, and its snapshot-hygiene checks also require a clean sync without
+  prior `generated_guest.c`/`lj3_seed` build residue.

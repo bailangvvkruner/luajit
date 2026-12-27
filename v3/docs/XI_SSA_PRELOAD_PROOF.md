@@ -375,7 +375,7 @@ checks remain intact; the independent harness was adapted in place (not
 weakened) to parse/validate the format-2 layout and the stricter v4 verifier.
 Additional integration fixes found while running the combined tree:
 
-- `lj_xi_norm_bc()` normalizes JIT-patched bytecode (`BC_JLOOP`/`BC_JLOOP`-family
+- `lj_xi_norm_bc()` normalizes JIT-patched bytecode (`BC_JLOOP`/`BC_JFORL`/`BC_JITERL`/`BC_JFUNCF`/`BC_JFUNCV` family
   via trace `startins`, interpreter patch opcodes directly) for v4 lowering and
   verifier; `xi_ssa_preload.lua` JIT-patched dump/preload now passes.
 - `lj_xi_verify()` CFG edge checking bounds-checks the target block's

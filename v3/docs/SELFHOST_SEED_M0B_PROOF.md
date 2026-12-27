@@ -7,6 +7,15 @@ record filled only from building and running a frozen committed candidate
 snapshot in the allowed remote workspace. Proof results are never inferred from
 implementation docs, implementation tests, or local builds.
 
+**Historical-snapshot scope note (post-M0c integration):** this proof and
+`v3/seed/verify_m0b/verify_m0b.sh` verify the frozen M0b candidate snapshot
+(binary `b45403e3…`).  The later opt-in M0c external loader links additional
+loader code into the default `lj3_seed` binary (`b52745c0…`, generated C still
+`6c301830…`); M0c is verified independently in
+`SELFHOST_SEED_M0C_PROOF.md`.  Re-running the historical M0b harness on the
+M0c tree is expected to fail its M0b binary-hash check and requires a clean
+snapshot free of prior build artifacts; it is not a regression of M0b.
+
 Core essential claim under test (M0b, extends M0a): a **single generic
 standalone engine** executes **deterministic serialized guest IR/bytecode data**
 over **kernel-owned values/GC/roots**, supports **guest call frames, multiple
