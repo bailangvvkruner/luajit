@@ -267,6 +267,113 @@ do
   local bc2 = fresh("return function(a) local x = a return x end")
   local bcb = assert(xi.dump(bc1))
   expect_reject(bc2, bcb, "different bytecode size")
+
+  -- Canonical table-content binding: layout/capacity independent and
+  -- self-marker/cyclic template safe.
+  do
+    local code = "return function(a) local t = {1, 2, 3}; t[1] = a; return t[1] end"
+    local f = fresh(code)
+    local b = assert(xi.dump(f))
+    local gd = assert(loadstring(string.dump(f)))
+    local gdet = assert(loadstring(string.dump(f, "d")))
+    eq(xi.preload(gd, b), true, "array3 default string.dump preload")
+    eq(xi.preload(gdet, b), true, "array3 deterministic string.dump preload")
+    local w = assert(xi.compile(gdet))
+    eq(w(9), 9, "array3 deterministic preload execution")
+  end
+  do
+    local code = "return function(a) local t = {x = 1, y = 2}; t.x = a; return t.x + t.y end"
+    local f = fresh(code)
+    local b = assert(xi.dump(f))
+    local okutil, jutil = pcall(require, "jit.util")
+    local tmpl
+    if okutil and jutil and jutil.funck then
+      local info = jutil.funcinfo(f)
+      for i = 0, info.gcconsts - 1 do
+        local v = jutil.funck(f, -(i + 1))
+        if type(v) == "table" then tmpl = v break end
+      end
+    end
+    if tmpl then
+      tmpl.z = 3
+      tmpl.z = nil
+      local b2 = assert(xi.dump(f))
+      eq(b2, b, "content-preserving template capacity mutation stable")
+      local g = fresh(code)
+      eq(xi.preload(g, b2), true, "mutated-capacity template preload")
+    end
+  end
+  do
+    local code = [[return function(a)
+      local t = {a = nil, b = nil, c = nil, d = nil}
+      t.a = a
+      return t.a
+    end]]
+    local f = fresh(code)
+    local b = assert(xi.dump(f))
+    local g = fresh(code)
+    eq(xi.preload(g, b), true, "self-marker template preload")
+    local w = assert(xi.compile(g))
+    eq(w(7), 7, "self-marker template execution")
+    local b2 = assert(xi.dump(g))
+    eq(b2, b, "self-marker template dump stable")
+  end
+
+  -- Provenance: a structurally valid forged payload must be rejected unless
+  -- it equals the compiler lowering for this prototype (line metadata aside).
+  do
+    local code = "return function(a) if a then return 1 else return 2 end end"
+    local f = fresh(code)
+    local b = assert(xi.dump(f))
+    local nb = get_u32(b, 48 + 4)
+    local ni = get_u32(b, 48 + 8)
+    local ioff = 48 + 36 + nb * 44
+    local found = false
+    for i = 0, ni - 1 do
+      local io = ioff + i * 28
+      if get_u32(b, io) == 1 and get_u32(b, io + 16) == 0 then
+        local m = fix_crc(put_u32(b, io + 16, 1))
+        expect_reject_contains(fresh(code), m,
+          "does not match prototype lowering", "forged CONST imm")
+        found = true
+        break
+      end
+    end
+    eq(found, true, "found CONST instruction for provenance test")
+    local g = fresh(code)
+    local mline = fix_crc(put_u32(b, ioff + 24, 0x7fffffff))
+    eq(xi.preload(g, mline), true, "line metadata mutation accepted")
+    local w = assert(xi.compile(g))
+    eq(w(true), 1, "line metadata preload execution")
+  end
+
+  -- JIT-patched bytecode normalization: dumping an already-compiled sidecar
+  -- after a hot loop patched BC_LOOP/BC_JLOOP remains stable.
+  do
+    local code = [[return function(n)
+      local i = 0
+      local s = 0
+      while i < n do i = i + 1; s = s + i end
+      return s
+    end]]
+    local f = fresh(code)
+    local b = assert(xi.dump(f))
+    local w = assert(xi.compile(f))
+    eq(w(10), 55, "loop precompile result")
+    local okjit, jit = pcall(require, "jit")
+    if okjit and jit and jit.status then
+      local on = jit.status()
+      if on then
+        for i = 1, 500 do f(50) end
+      end
+    end
+    local b2 = assert(xi.dump(f))
+    eq(b2, b, "JIT-patched prototype dump stable")
+    local g = fresh(code)
+    eq(xi.preload(g, b2), true, "JIT-patched blob preload fresh")
+    local wg = assert(xi.compile(g))
+    eq(wg(10), 55, "JIT-patched blob execution")
+  end
 end
 
 -- 4. Corrupt/truncated/malformed blob rejection without attaching anything.

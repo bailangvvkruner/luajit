@@ -769,6 +769,23 @@ static int xi_preload_lua(lua_State *L)
     lua_pushstring(L, err[0] ? err : "XI deserialize failed");
     return 2;
   }
+  {
+    LXIR *tmp = NULL;
+    if (!lj_xi_compile_proto(L, pt, &tmp, err, sizeof(err))) {
+      lj_mem_free(G(L), xi, xi->size);
+      lua_pushnil(L);
+      lua_pushstring(L, err[0] ? err : "XI compile failed");
+      return 2;
+    }
+    if (!lj_xi_ir_equal(xi, tmp)) {
+      lj_mem_free(G(L), tmp, tmp->size);
+      lj_mem_free(G(L), xi, xi->size);
+      lua_pushnil(L);
+      lua_pushliteral(L, "XI blob does not match prototype lowering");
+      return 2;
+    }
+    lj_mem_free(G(L), tmp, tmp->size);
+  }
   setmref(pt->xi, xi);
   lua_pushboolean(L, 1);
   return 1;

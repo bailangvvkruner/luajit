@@ -210,6 +210,7 @@ LJ_FUNC int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
 LJ_FUNC int lj_xi_deserialize(lua_State *L, GCproto *pt,
 			      const char *data, size_t size,
 			      LXIR **out, char *err, size_t errsz);
+LJ_FUNC int lj_xi_ir_equal(const LXIR *a, const LXIR *b);
 LJ_FUNC void lj_xi_reg(lua_State *L);
 LUALIB_API int luaopen_jit_xi(lua_State *L);
 
