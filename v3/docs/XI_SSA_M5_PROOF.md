@@ -4,8 +4,10 @@ Verifier branch: `v3/x64-m5-verify` (local only; no remote publication and no
 CNB/upstream trigger), worktree `/workspace/luajit3/wt_x64_m5_verify`,
 exclusive remote workspace `luajit3_x64_m5_verify`.
 Base commit: `c93a90b0` (`v3-integ` before W2 M5 implementation).
-Frozen W2 candidate: `07f20bc98344a67367d04d7d1a2421879c71e9b8` on branch
-`v3/x64-m5` (worktree `/workspace/luajit3/wt_x64_m5_impl`, clean at freeze).
+Latest frozen W2 candidate: `0768bdbff64ea998c8b2867a04bd6d94f59ed1d3` on
+branch `v3/x64-m5` (worktree `/workspace/luajit3/wt_x64_m5_impl`, clean at
+freeze), superseding initial frozen candidate
+`07f20bc98344a67367d04d7d1a2421879c71e9b8` (historical FAIL record below).
 Ownership: W3 independent verifier only. No `src/` or implementation-owned
 test/doc file was modified on this branch. The three candidate `src/` blobs
 (`lj_xi.h`, `lj_xi_lower.c`, `lj_xi_jit.c`) are carried at their exact frozen
@@ -14,35 +16,60 @@ hashes; `lj_xi.c`, `lj_xi_ser.c`, `lj_record.c`, `lj_trace.c`, `lj_jit.h`, and
 files and implementation-owned `test/v3/xi_ssa_m3.lua`,
 `test/v3/xi_ssa_m4.lua`, `test/v3/xi_ssa_m5.lua` were left untouched.
 
-## Post-PASS audit addendum and final verdict (supersedes prior PASS)
-
-**Final verdict: FAIL for the frozen-candidate end-to-end remote x64 gate,
-because candidate-owned `test/v3/xi_ssa_m5.lua` is nondeterministic under
-repeated fresh processes. No production semantic miscompile or wrong-result
-defect was observed in the closed M5 slice. Verifier-owned harness fixes are
-complete and passed independent core checks plus 1,700 fresh-process stress
-runs, but W3 cannot edit the frozen candidate-owned test and full
-`test/v3/run.sh` failed at 113/120 invocations. The prior PASS record below is
-preserved historically; it overstated deterministic behavior of the lifted
-verifier-owned harnesses and missed candidate-owned test flakiness. See the
-post-PASS audit addendum at the end for exact root causes, fixes, stress
-counts, and logs.**
-
-The original PASS-limited scope still applies: remote x64 Linux only for the
-closed M5 slice; no performance, zero-warmup, zero-bytecode, unified-VM/
-unified-engine, or full LuaJIT 3.0 claim; arm64/rv64 runtime remains unverified.
-
-## Prior PASS verdict (historical; superseded by the post-PASS audit)
+## Final verdict (new frozen candidate 0768bdbf)
 
 **PASS on remote x64 Linux for the closed M5 branch/PHI scalar-loop JIT slice
-of frozen candidate `07f20bc98344a67367d04d7d1a2421879c71e9b8`; confirmed
+of frozen candidate `0768bdbff64ea998c8b2867a04bd6d94f59ed1d3`; confirmed
 production defects: none observed within the closed M5 scope.**
 
-This prior verdict is superseded by the post-PASS audit addendum below.
+The new candidate supersedes old `07f20bc9`; its diff
+`07f20bc9..0768bdbf` changes only candidate-owned `test/v3/xi_ssa_m5.lua`
+and `v3/docs/XI_SSA_M5.md`, while all nine production source blobs remain at
+the exact hashes in `v3/verify_m5/frozen_candidate.sha256`. The old-candidate
+FAIL addendum and earlier PASS record below are preserved as honest history;
+the new candidate fixes the candidate-test hotcount isolation/contract
+flakiness and passes independent core, 6 fresh full-suite passes, determinism
+stress, verifier-harness stress, and ASan/UBSan (see new addendum below).
+
+The verdict remains limited to the frozen contract stated below: remote x64
+Linux only for the closed M5 slice; no performance, zero-warmup, zero-bytecode,
+unified-VM/unified-engine, or full LuaJIT 3.0 claim; arm64/rv64 runtime remains
+unverified.
+
+## Historical post-PASS audit on old candidate 07f20bc9 (FAIL; superseded by 0768 PASS)
+
+**Historical status: FAIL of old candidate `07f20bc9` end-to-end remote x64
+gate, because candidate-owned `test/v3/xi_ssa_m5.lua` was nondeterministic
+under repeated fresh processes. No production semantic miscompile or
+wrong-result defect was observed in the closed M5 slice. Verifier-owned harness
+fixes were complete and passed independent core checks plus 1,700
+fresh-process stress runs, but W3 cannot edit the frozen candidate-owned test
+and full `test/v3/run.sh` failed at 113/120 invocations. The earlier PASS
+record below is preserved historically; it overstated deterministic behavior
+of the lifted verifier-owned harnesses and missed candidate-owned test
+flakiness.**
+
+## Earlier PASS verdict on old candidate 07f20bc9 (historical; superseded)
+
+**Historical PASS on remote x64 Linux for the closed M5 branch/PHI scalar-loop
+JIT slice of old frozen candidate `07f20bc98344a67367d04d7d1a2421879c71e9b8`;
+this was later superseded by the FAIL audit for that old candidate and then by
+the final PASS for new candidate `0768bdbf` above.**
 
 ## Candidate identity and combined tree
 
-- Candidate diff `c93a90b0..07f20bc9` contains only the allowed files:
+- **Latest frozen candidate `0768bdbff64ea998c8b2867a04bd6d94f59ed1d3`**:
+  diff `07f20bc9..0768bdbf` changes only candidate-owned
+  `test/v3/xi_ssa_m5.lua` and `v3/docs/XI_SSA_M5.md`; production source
+  manifest `v3/verify_m5/frozen_candidate.sha256` remains exact (nine source
+  blobs unchanged). New candidate blob hashes recorded in
+  `v3/verify_m5/frozen_candidate_0768.sha256`:
+  - `test/v3/xi_ssa_m5.lua`: `0ee72f0ac8e9a0b806da6b0354279ed08301c7278da250dcb1453aef0068729d`
+  - `v3/docs/XI_SSA_M5.md`: `0a06ba57c317923385f36996be0fd073ecc019c674ba1c7c5d36e643ffc94e4c`
+  Combined into verifier branch by merge `5643ff55a48a444166ed329e9b9b446d99b71a25`
+  (clean automatic merge of the two candidate files) and blob-manifest/determinism
+  commit `d07ba970b95be6d8b190b693bd153ab0d07ebdcd`.
+- Historical initial candidate diff `c93a90b0..07f20bc9` contains only the allowed files:
   `README.md`, `src/lj_xi.h`, `src/lj_xi_jit.c`, `src/lj_xi_lower.c`,
   `test/v3/xi_ssa_m3.lua`, `test/v3/xi_ssa_m4.lua`,
   `test/v3/xi_ssa_m5.lua`, `v3/README.md`, `v3/docs/CI_GATE.md`,
@@ -390,3 +417,91 @@ verification can pass the deterministic full-suite gate.
   implementation-owned tests/docs, or historical M3/M4 proof files; no push,
   merge, or CNB trigger was performed. Temp diagnostic scripts were removed
   before commit; cleanup verification log confirms no matching containers.
+
+
+## New frozen candidate 0768bdbf verification addendum (final PASS)
+
+### Candidate delta and identity
+
+- Old candidate `07f20bc9` was superseded by new frozen candidate
+  `0768bdbff64ea998c8b2867a04bd6d94f59ed1d3` on `v3/x64-m5`
+  (`test(xi): make M5 test hotcount-isolated and contract-accurate`), worktree
+  `/workspace/luajit3/wt_x64_m5_impl` clean at freeze.
+- Candidate delta `07f20bc9..0768bdbf` touched only
+  `test/v3/xi_ssa_m5.lua` (+136 lines) and `v3/docs/XI_SSA_M5.md`; all nine
+  production source hashes were unchanged and matched
+  `v3/verify_m5/frozen_candidate.sha256` plus new combined blob manifest
+  `v3/verify_m5/frozen_candidate_0768.sha256` (11 files: 9 source + candidate
+  test/doc).
+- Combined verifier branch: merge `5643ff55a48a444166ed329e9b9b446d99b71a25`,
+  blob/determinism artifacts `d07ba970b95be6d8b190b693bd153ab0d07ebdcd`; final
+  proof commit SHA recorded in `/workspace/luajit3/coord/x64/m5_verify_track.md`.
+- Local and remote manifest checks passed all 11 blobs (`43_identity_new_0768.log`);
+  local diff versus candidate for `src/`, implementation tests/docs, and
+  `doc_check.sh` was empty. Remote clean build (`42_build_new_0768.log`) had
+  `BUILD_RC=0`, 0 warning/error/rolling lines, `LuaJIT 2.1.1798370001`
+  (`RELVER=1798370001`), binary SHA-256
+  `190e809e790a9c04bcc4999c04970239e6759145eafb65ee8cb50a170933524d` — same
+  binary identity as the old production sources.
+
+### Independent verification results on exact new combined tree
+
+- Core (`44_core_new_0768.log`): selftest true; M5 diff default
+  `checks=1924 failures=0` SHA
+  `6ae2787ede0b8bac2606092f8100e330ce6cd44325ad50d1ac15377ffaa88eae`;
+  M5 diff `-joff` `checks=1894 failures=0` SHA
+  `941c54c4ad962cad1e8d2cabe10920ac9affa582193489b0e7138cf2dc285f21`;
+  trace audit `904/0`; IR metadata `163/0`; source/docs audit `75/0`; M3 diff
+  `918/0` both modes SHA
+  `d2d0fe56987a10b4991e59e8bdb5e89a0e178e702b0caaf98a669f0043203deb`;
+  M4 diff `2042/0` both modes SHA
+  `1f152574f18ae737f97e3bce261edf3acac617569da9c1e2561d7fb0f4e1874d`.
+- Auxiliary/regression (`45_aux_new_0768.log`): `doc_check failures=0`
+  (`DOC CHECK PASSED`), platform policy `pass=72 fail=0`, seed RC=0, and full
+  `test/v3/run.sh` **PASS 120/120 invocations** (120 headers, 0 FAIL lines,
+  `RUNSH_RC=0`), including all M0–M2/preload tests and diffs (M0 13410/0,
+  M1 8442/0, M2 5262/0, preload 1131/0) and M3/M4/M5 tests/diffs both modes.
+- Determinism gate (`46_determinism_new_0768.log`):
+  - candidate-owned `test/v3/xi_ssa_m5.lua`: **default 400/400 PASS**,
+    **`-joff` 100/100 PASS**, 0 failures, identical stdout SHA
+    `a653ce8dcf079fe56f85b4879dc846f88b07d0f2d270dbb73dd691e67a9afbb8` both
+    modes, last line `PASS xi_ssa_m5`. This exceeds the >=300 default + >=50
+    joff determinism requirement and confirms the old 49/300 flake is gone.
+  - repeated fresh full `test/v3/run.sh`: **5/5 passes**, each `RC=0`,
+    `headers=120`, `fail_lines=0` (plus the independent aux run in log 45 =
+    **6/6 fresh full-suite passes at 120/120 each**). Per-pass full-suite
+    output SHA varies only because existing suite output contains variable
+    benchmark/test diagnostics; every pass exits 0 with 120/120 headers and no
+    FAIL lines.
+- Verifier differential/audit fresh-process stress on new tree
+  (`47_stress_new_0768.log`): **1,400 runs / 0 failures**, identical per-mode
+  stdout SHAs: M3 diff default 300/0 + joff 50/0; M4 diff default 400/0 + joff
+  50/0; M5 diff default 300/0 + joff 50/0; trace audit 200/0; IR metadata
+  50/0.
+- ASan/UBSan selector on new candidate tree (`48_asan_ubsan_new_0768.log`):
+  `PASS ASan/UBSan build (86s; version=1798370001)`, selected **61 test files
+  x 2 modes = 122**, all PASS, `ASAN/UBSAN CHECKS PASSED`, **0 ASan/LSan
+  failures**, **2220 recoverable UBSan diagnostic lines** tolerated
+  (`V3_ASAN_SKIP_SELFHOST=1` per documented contract; strict zero-UB not
+  claimed). This rerun covers the changed implementation test; prior-scope gap
+  is closed.
+- Final tree sync/audit and cleanup (`49_final_sync_new_0768.log`,
+  `50_final_tree_audit_new_0768.log`, `51_cleanup_new_0768.log`) reconfirm
+  exact 11-blob manifest, source/docs audit `75/0`, `doc_check failures=0`,
+  binary identity `190e809e...33524d`, and `NO_MATCHING_CONTAINERS`.
+- Consolidated new identity/digests are in
+  `52_identity_and_digests_new_0768.txt`.
+
+### Final limits
+
+- PASS applies only to remote x64 Linux for the closed M5 slice of frozen
+  candidate `0768bdbf`; no performance, zero-warmup, zero-bytecode,
+  unified-engine/VM-replacement, or full LuaJIT 3.0 claim; arm64/rv64 runtime
+  remains unverified.
+- Recoverable UBSan diagnostics (2220 lines) remain tolerated by existing
+  policy; strict zero-UB not claimed. Selfhost was skipped by documented ASan
+  contract.
+- No `src/`, `/workspace/luajit3/integ`, W2 worktree, or implementation-owned
+  test/doc was edited by W3; no push, merge to integration, or CNB trigger was
+  performed. Old `07f20bc9` FAIL history and earlier PASS records are preserved
+  above.
