@@ -425,6 +425,13 @@
   preload PASS）见 `/workspace/luajit3/coord/xi_m3_impl.md`。诚实限制：header
   短条件（`or`/`and` 多块）拒绝；side trace 禁用；`LUAJIT_ENABLE_CHECKHOOK`
   未接入；仅 x64 远程验证。
+- **远程验证记录（候选 `ab2999e`，`LuaJIT 2.1.1798345914`，binary SHA-256
+  `5426d74c66050b5fbb98404c41f682aa941d06dccfa9ba7c17555619b69a83f0`）**：clean
+  build 0 warning；`xi_ssa_m0/m1/m2/preload/m3` 双模式 PASS；四套差分
+  13410/8442/5262/1912 checks 双模式 PASS 且 stdout SHA 相同；`test/v3/run.sh`
+  55×2=110 RC=0，quick 53×2=106 RC=0；matrix pass=60 skip=3 fail=0；selected
+  ASan/UBSan PASSED（1986 existing recoverable UBSan，0 失败）；doc_check
+  failures=0。日志 `/tmp/xi_m3_*.log`，实现报告 `coord/xi_m3_impl.md`。
 
 ### 2.15 核心进展：Selfhost standalone seed M0b 通用 VM 引擎（`v3/core-seed-m0b`）
 

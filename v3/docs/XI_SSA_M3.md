@@ -150,11 +150,20 @@ Compile abort/rejection never commits mcode or patches bytecode.
 - `test/v3/xi_ssa_m3_diff.lua` is a deterministic differential harness whose
   stdout is identical under default JIT and `-joff` (1912 checks on the
   current tree).
-- Core remote validation on the development runner: clean build 0 warnings;
-  `xi_ssa_m3` default/`-joff` PASS; `xi_ssa_m3_diff` both modes PASS with
-  identical SHA-256; M0/M1/M2/Preload tests still pass. Full-suite, matrix,
-  ASan/UBSan and doc_check results are recorded in
-  `/workspace/luajit3/coord/xi_m3_impl.md` (candidate branch notes).
+- Remote validation on the x64 Docker builder (candidate `ab2999e`,
+  `LuaJIT 2.1.1798345914`, `src/luajit` SHA-256
+  `5426d74c66050b5fbb98404c41f682aa941d06dccfa9ba7c17555619b69a83f0`):
+  clean build 0 warnings/errors; `xi_ssa_m0/m1/m2/preload/m3` default and
+  `-joff` PASS; `xi_ssa_diff` 13410, `xi_ssa_m1_diff` 8442, `xi_ssa_m2_diff`
+  5262, `xi_ssa_m3_diff` 1912 checks PASS in both modes with identical stdout
+  SHA-256; full `test/v3/run.sh` 55 scripts x2 = 110 invocations RC=0 and quick
+  (`V3_CHECK_INTERNAL_BENCH=0`) 53 x2 = 106 RC=0; matrix `pass=60 skip=3 fail=0`;
+  selected ASan/UBSan `ASAN/UBSAN CHECKS PASSED` (1986 recoverable pre-existing
+  UBSan diagnostics tolerated; 0 sanitizer failures/`lj_xi` findings);
+  `doc_check.sh` failures=0. Local captured logs: `/tmp/xi_m3_full1.log`,
+  `/tmp/xi_m3_matrix_run.log`, `/tmp/xi_m3_asan_run.log`,
+  `/tmp/xi_m3_test2.log`, `/tmp/xi_m3_diff*.log`, `/tmp/xi_m3_binhash.log`.
+  Implementation report: `/workspace/luajit3/coord/xi_m3_impl.md`.
 - Known limits: LUAJIT_ENABLE_CHECKHOOK is not integrated into the XI builder
   (default builds do not enable it); line hooks resume on guard exits but
   in-trace iterations skip line events like ordinary LuaJIT traces. Only x64
