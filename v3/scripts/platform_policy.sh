@@ -190,7 +190,9 @@ probe_x64_v3() { # row
 
   missing=""
   if [ "$host_ok" != yes ]; then missing="$missing x86_64_host"; fi
-  if [ "$cpu_status" != present ]; then missing="$missing ${cpu_missing:-x64_cpu_prereq}"; fi
+  if [ "$cpu_status" != present ] && [ "$cpu_status" != unavailable_non_x86_64_host ]; then
+    missing="$missing ${cpu_missing:-x64_cpu_prereq}"
+  fi
   if [ "$compiler_status" != present ]; then missing="$missing ${cc_missing:-compiler}"; fi
   missing="$(trim "$missing")"
   [ -n "$missing" ] || missing=none
@@ -294,7 +296,9 @@ probe_arm64_crypto() { # row
 
   missing=""
   if [ "$host_ok" != yes ]; then missing="$missing aarch64_host"; fi
-  if [ "$cpu_status" != present ]; then missing="$missing ${cpu_missing:-arm64_crypto_cpu_prereq}"; fi
+  if [ "$cpu_status" != present ] && [ "$cpu_status" != unavailable_non_aarch64_host ]; then
+    missing="$missing ${cpu_missing:-arm64_crypto_cpu_prereq}"
+  fi
   if [ "$compiler_status" != present ]; then missing="$missing ${cc_missing:-arm64_compiler}"; fi
   missing="$missing arm64_crypto_feature_detection arm64_crypto_codegen"
   missing="$(trim "$missing")"
@@ -512,7 +516,7 @@ case "$cmd" in
     esac
     ;;
   -h|--help)
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *)
     echo "usage: platform_policy.sh {list|describe ARCH|is-baseline ARCH|is-obsolete ARCH|capabilities|capability CAPABILITY_OR_TARGET|expect-unimplemented TARGET|probe TARGET}" >&2
