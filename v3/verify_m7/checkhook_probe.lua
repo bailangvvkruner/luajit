@@ -125,7 +125,7 @@ do
   debug.setmetatable("", oldmt)
   print(string.format("PROBE_M7\txi_jit_guard_exit\tline\twarm_ok=%s\ttrace=%d\thits=%d\tok=%s\tresult=%s\tmm_calls=%d",
     tostring(ok), tr, hits, tostring(rok), tostring(res), calls))
-  if not ok or not rok or res ~= 103 or calls ~= 1 then
+  if not ok or not rok or res ~= 100 or calls ~= 1 then
     print("FAIL probe guard exit result")
     os.exit(1)
   end

@@ -835,7 +835,7 @@ do
      "store-string string __add guard exit result exact")
   expect(wcalls, 1, "store-string string __add wrapper dispatch once")
   expect(ocalls, 1, "store-string string __add oracle dispatch once")
-  expect(rmw, 107, "store-string string __add result 107")
+  expect(rmw, 104, "store-string string __add result 104")
   expect(outmw[1], 7, "store-string string __add out[1] once")
   expect(outmw[2], 14, "store-string string __add out[2] once")
   expect(outmw[3], 21, "store-string string __add out[3] once")

@@ -5,7 +5,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT" || exit 1
-RELVER="${M7_RELVER:-<PENDING_FREEZE>}"
+RELVER="${M7_RELVER:-1798372001}"
 case "$RELVER" in ''|'<PENDING_FREEZE>'|*[!0-9]*)
   echo "FAIL M7_RELVER not pinned to frozen numeric candidate relver: $RELVER"
   exit 2;;
