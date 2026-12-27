@@ -18,9 +18,10 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
 - Timing rows collected on a busy/shared builder are not performance results.
   Use `QUICK=1` for functional validation; run the repeat/timing mode only on a
   quiet host.
-- No performance numbers are claimed from the remote build host in this
-  baseline document. Functional smoke evidence lives outside the repository in
-  `/workspace/luajit3/coord/x64/bench_smoke.log` (raw log).
+- No dedicated-hardware performance claim is made. Functional smoke evidence
+  lives outside the repository in `/workspace/luajit3/coord/x64/bench_smoke.log`;
+  the first low-load shared-builder timing run is recorded under
+  `v3/bench/results/` and summarized below with explicit host/load caveats.
 
 ## Files
 
@@ -157,8 +158,74 @@ Official LuaJIT 2.1 has no `jit.xi`, so reference XI rows are expected to be
   `collectgarbage`). Reference LuaJIT 2.1 lacks the v3 stats/vmstats
   extensions, so those columns are `-1` for reference rows.
 - Timing mode is for a quiet host only; compare medians/minima across repeats
-  and record host conditions. No quiet-host comparison has been claimed here.
-- Recommended next measurement: after a semantic slice lands, run
+  and record host conditions. An initial low-load shared-builder run is
+  recorded below; it is indicative and is not a dedicated quiet-host benchmark.
+- Recommended next measurement: after a semantic slice lands, repeat
   `BUILD=0 LUAJIT_CUR=... LUAJIT_REF=... QUICK=0 REPEAT=5` on an idle x64 host
   under the shared lock, archive the raw TSV, and compare fallbacks/deopts/
   trace aborts alongside wall time.
+
+## Initial recorded low-load baseline (lead follow-up, 2026-12-27)
+
+This is the first recorded timing/fallback baseline on the x64-first track. It
+validates both the current tree and the official LuaJIT 2.1 reference branch
+of the harness; it is **not** a complete C1 exit and makes no dedicated-hardware
+performance claim.
+
+- **Tree/binaries**: current tree `v3-integ` `39fec331` (W0+W1 merged) built
+  from the synced tree for this run: `LuaJIT 2.1.1798370775`, binary SHA-256
+  `346bd65565f6852a9d4c905af138f3844f131b1e79c0065d966d8f24c9423728`;
+  reference official LuaJIT 2.1 base tree (`v3-base` `b82d612`) built in a
+  separate workspace: `LuaJIT 2.1.1798371000`, binary SHA-256
+  `b617ccf8757926a4824c34803bff9f1be690da7509d32c1de29d4a355d407560`.
+- **Host conditions**: remote `owbuild-builder:bookworm` Docker host (16 CPUs),
+  no concurrent container observed; load average recorded as `1.26 2.31 4.68`
+  before and `1.40 2.32 4.67` after (residual shared-host load; not a dedicated
+  benchmark host). All commands were serialized with the shared `flock` and
+  had internal `timeout`; no local compilation.
+- **Command**:
+  ```sh
+  BUILD=0 LUAJIT_CUR=./src/luajit LUAJIT_REF=/ref/src/luajit     QUICK=0 REPEAT=3 V3_JOBS=2 WORKLOAD_TIMEOUT=120     bash v3/scripts/x64_perf.sh > x64_quiet_baseline.tsv
+  ```
+- **Raw artifacts** (committed):
+  `v3/bench/results/x64_quiet_baseline.tsv`,
+  `v3/bench/results/x64_quiet_meta.txt`,
+  `v3/bench/results/x64_quiet_summary.txt`.
+- **Run result**: `runs=144 ok=84 skip=60 fail=0 scale=timing repeat=3`,
+  `RESULT=PASS`; checksum verification succeeded for every OK row. All current
+  default/`-joff` rows (24) and all reference `ref.jit`/`ref.joff` rows (24)
+  were OK; reference `ref.xi_*` rows (48) were honest `SKIP
+  jit_xi_unavailable`; current XI modes ran the three eligible workloads
+  (36 OK) and reported `SKIP xi_rejected_unsupported_bytecode_opcode` /
+  `xi_jit_rejected_unsupported_bytecode_opcode` for `mixed_workload` (12 SKIP).
+- **Indicative min `exec_wall_sec` across 3 repeats** (shared host, not a
+  performance claim; see raw TSV for all rows):
+
+  | workload | ref.jit | cur.jit | cur/ref | ref.joff | cur.joff | xi_interp | xi_jit (JIT) |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | `numeric_loop` | 0.01629 | 0.01629 | 1.00x | 0.03979 | 0.03979 | 0.17968 (~11.0x cur.jit) | 0.02263 (~1.39x cur.jit) |
+  | `table_read_loop` | 0.00113 | 0.00113 | 1.00x | 0.00635 | 0.00646 | 0.02665 (~23.6x cur.jit) | 0.00116 (~1.02x cur.jit) |
+  | `fallback_coercion` | 0.00492 | 0.00495 | 1.01x | 0.00858 | 0.00897 | 0.00868 (~1.75x cur.jit) | 0.00870 (~1.76x cur.jit) |
+  | `mixed_workload` | 0.00935 | 0.00976 | 1.04x | 0.01362 | 0.01253 | SKIP (rejected) | SKIP (rejected) |
+
+- **Telemetry observations**:
+  - `numeric_loop`: `xi_interp` executed `75000015` XI insns with
+    `fallbacks=0`; `xi_jit.jit` built 1 trace (`trace_built=1`) and executed at
+    ~1.39x current JIT wall time; `xi_jit.joff` matched `-joff` timing (~0.0398s).
+  - `table_read_loop`: `xi_jit.jit` built 1 trace and was near-parity
+    (~1.02x current JIT).
+  - `fallback_coercion`: `xi_interp` recorded `compiled=1, fallbacks=1,
+    midfallbacks=1, deopts=1, executed=0` and exact checksum; `xi_jit.jit`
+    recorded `compile_attempts=1, trace_built=0` with trace-abort/penalty
+    counters and exact checksum under original bytecode; with `-joff` trace
+    aborts/penalties are 0.
+  - `mixed_workload`: XI rejected (`unsupported_bytecode_opcode`), confirming
+    table writes/allocations/Lua call/string concat are outside the current
+    M2/M4 sidecar subset; default JIT and `-joff` stayed within ~4% of the
+    official baseline in this small run.
+- **Interpretation limits**: small self-contained workloads, 3 repeats, shared
+  host residual load, and closed M2/M4 shapes only. The ratio between XI
+  interpreter slowdown (~11x/24x) and XI JIT current overhead/latency is the
+  first quantitative evidence for the C1 fallback/performance workstream, not
+  proof of net benefit; larger real workloads and quieter/isolated host runs
+  are still required before any C2-C5 promotion.

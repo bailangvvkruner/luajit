@@ -1,0 +1,8 @@
+date_utc=2026-12-27T11:27:56Z
+host=OWRT
+load_before=1.26 2.31 4.68 2/334 11
+binary_cur_version=LuaJIT 2.1.1798370775 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/
+binary_cur_sha256=346bd65565f6852a9d4c905af138f3844f131b1e79c0065d966d8f24c9423728
+binary_ref_version=LuaJIT 2.1.1798371000 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/
+binary_ref_sha256=b617ccf8757926a4824c34803bff9f1be690da7509d32c1de29d4a355d407560
+note=shared remote Docker host, no concurrent container observed in this run; residual load average reported; timing indicative not dedicated-hardware benchmark

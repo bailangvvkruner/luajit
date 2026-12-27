@@ -1,0 +1,24 @@
+quiet_rc=0
+load_after=1.40 2.32 4.67 2/335 1661
+mixed_workload	ref.xi_jit.joff	3	0	0.002299	SKIP	jit_xi_unavailable	100000	-1	5252381	skip	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	0	-1	-1	-1	-1	-1	-1	-1	-1	-1.000000	-1.000000	-1.000000	monotonic_ffi	-1	-1	-1	94.9	no	no	no	x64	LuaJIT_2.1.1798371000
+# SUMMARY runs=144 ok=84 skip=60 fail=0 scale=timing repeat=3
+# RESULT=PASS
+=== ROW_STATUS_SUMMARY ===
+1 mode status reason
+12 cur.jit OK none
+12 cur.joff OK none
+12 ref.jit OK none
+12 ref.joff OK none
+12 ref.xi_interp.jit SKIP jit_xi_unavailable
+12 ref.xi_interp.joff SKIP jit_xi_unavailable
+12 ref.xi_jit.jit SKIP jit_xi_unavailable
+12 ref.xi_jit.joff SKIP jit_xi_unavailable
+3 cur.xi_interp.jit SKIP xi_rejected_unsupported_bytecode_opcode
+3 cur.xi_interp.joff SKIP xi_rejected_unsupported_bytecode_opcode
+3 cur.xi_jit.jit SKIP xi_jit_rejected_unsupported_bytecode_opcode
+3 cur.xi_jit.joff SKIP xi_jit_rejected_unsupported_bytecode_opcode
+9 cur.xi_interp.jit OK none
+9 cur.xi_interp.joff OK none
+9 cur.xi_jit.jit OK none
+9 cur.xi_jit.joff OK none
+=== FAIL_ROWS ===
