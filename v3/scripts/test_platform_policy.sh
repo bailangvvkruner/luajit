@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the experimental v3 platform baseline policy (Stage A).
+# Tests for the experimental v3 platform baseline policy (Stage A/C).
 # Read-only wrt the source tree; negative make checks use an isolated copy.
 set -u
 
@@ -147,6 +147,123 @@ if grep -q 'Default targets: V3_CROSS_TARGETS or "x64 arm64"' "$CROSSBUILD"; the
   pass "crossbuild default target list is x64 arm64"
 else
   fail "crossbuild default target list not updated"
+fi
+
+# 5. Stage C capability records and read-only probes (implemented=0 non-claims).
+for pair in "x64_v3 x64-v3" "arm64_crypto arm64-crypto" "rv64_rva23 rv64-rva23"; do
+  set -- $pair
+  cid="$1"; tid="$2"
+  if awk -F '\t' -v c="$cid" -v t="$tid"       '$0 !~ /^#/ && $0 != "" && $8 == c && $1 == t && $4 == "0" && $9 == "planned_unimplemented" && $10 == "0" { found=1 } END { exit(found?0:1) }'       "$MANIFEST"; then
+    pass "manifest capability record $cid implemented=0"
+  else
+    fail "missing/malformed manifest capability record: $cid"
+  fi
+  CAPOUT="$("$POLICY" capability "$cid" 2>&1)"; CAPRC=$?
+  if [ "$CAPRC" -eq 0 ] &&
+     printf '%s\n' "$CAPOUT" | grep -q '^capability_id='"$cid"'$' &&
+     printf '%s\n' "$CAPOUT" | grep -q '^status=planned/unimplemented$' &&
+     printf '%s\n' "$CAPOUT" | grep -q '^implemented=0$' &&
+     printf '%s\n' "$CAPOUT" | grep -q '^runtime_support=no$' &&
+     printf '%s\n' "$CAPOUT" | grep -q '^jit_support=no$' &&
+     ! printf '%s\n' "$CAPOUT" | grep -qE 'implemented=[^0]|runtime_support=yes|jit_support=yes'; then
+    pass "capability $cid reports planned/unimplemented with no support claim"
+  else
+    fail "capability $cid misreported (rc=$CAPRC)"
+    printf '%s\n' "$CAPOUT" | tail -5 | sed 's/^/  /'
+  fi
+done
+
+CAPALL="$("$POLICY" capabilities)"
+if [ "$(printf '%s\n' "$CAPALL" | grep -c '^capability: ')" -eq 3 ] &&
+   printf '%s\n' "$CAPALL" | grep -q '^capability: x64_v3 ' &&
+   printf '%s\n' "$CAPALL" | grep -q '^capability: arm64_crypto ' &&
+   printf '%s\n' "$CAPALL" | grep -q '^capability: rv64_rva23 ' &&
+   ! printf '%s\n' "$CAPALL" | grep -qE '^capability: .*implemented=[^0]|^capability: .*runtime_support=yes|^capability: .*jit_support=yes'; then
+  pass "capabilities lists all three capability placeholders implemented=0"
+else
+  fail "capabilities summary missing/misreported capability placeholders"
+fi
+
+for key in x64 arm64-crypto rv64; do
+  PROBEOUT="$("$POLICY" probe "$key" 2>&1)"; PRC=$?
+  if [ "$PRC" -eq 0 ] &&
+     printf '%s\n' "$PROBEOUT" | grep -q '^status=planned/unimplemented$' &&
+     printf '%s\n' "$PROBEOUT" | grep -q '^implemented=0$' &&
+     printf '%s\n' "$PROBEOUT" | grep -q '^runtime_support=no$' &&
+     printf '%s\n' "$PROBEOUT" | grep -q '^jit_support=no$' &&
+     printf '%s\n' "$PROBEOUT" | grep -q '^compiler_prereq=' &&
+     printf '%s\n' "$PROBEOUT" | grep -q '^cpu_prereq=' &&
+     printf '%s\n' "$PROBEOUT" | grep -q '^prereq_status=' &&
+     printf '%s\n' "$PROBEOUT" | grep -q '^missing=' &&
+     ! printf '%s\n' "$PROBEOUT" | grep -qE 'implemented=[^0]|runtime_support=yes|jit_support=yes|backend_support=yes'; then
+    pass "probe $key reports prerequisites without support claim"
+  else
+    fail "probe $key misreported/failed (rc=$PRC)"
+    printf '%s\n' "$PROBEOUT" | tail -8 | sed 's/^/  /'
+  fi
+done
+if "$POLICY" probe unknown >/dev/null 2>&1; then
+  fail "probe unknown should fail"
+else
+  pass "probe unknown rejected"
+fi
+
+for key in rv64 rv64-rva23 rv64_rva23; do
+  EUOUT="$("$POLICY" expect-unimplemented "$key" 2>&1)"; EURC=$?
+  if [ "$EURC" -eq 0 ] &&
+     printf '%s\n' "$EUOUT" | grep -q '^EXPECTED-UNIMPLEMENTED ' &&
+     printf '%s\n' "$EUOUT" | grep -q 'implemented=0' &&
+     printf '%s\n' "$EUOUT" | grep -q 'status=planned/unimplemented' &&
+     ! printf '%s\n' "$EUOUT" | grep -q 'PASS'; then
+    pass "expect-unimplemented $key"
+  else
+    fail "expect-unimplemented $key failed (rc=$EURC)"
+    printf '%s\n' "$EUOUT" | tail -5 | sed 's/^/  /'
+  fi
+done
+if "$POLICY" expect-unimplemented unknown >/dev/null 2>&1; then
+  fail "expect-unimplemented unknown should fail"
+else
+  pass "expect-unimplemented unknown rejected"
+fi
+
+RVLOG="$TMP/neg-rv64-selection.log"
+make -C "$COPY/src" -n TARGET_LJARCH=rv64 TARGET_CC=gcc clean >"$RVLOG" 2>&1
+RVRC=$?
+if [ "$RVRC" -ne 0 ] &&
+   grep -q 'rv64-rva23 capability' "$RVLOG" &&
+   grep -q 'not implemented' "$RVLOG" &&
+   ! grep -q 'vm_rv64.dasc' "$RVLOG"; then
+  pass "explicit TARGET_LJARCH=rv64 make selection fails honestly as unimplemented"
+else
+  fail "explicit TARGET_LJARCH=rv64 make selection did not fail honestly (rc=$RVRC)"
+  tail -5 "$RVLOG" | sed 's/^/  /'
+fi
+
+RVCCLOG="$TMP/neg-rv64-cc.log"
+make -C "$COPY/src" -n "TARGET_CC=gcc -DLUAJIT_TARGET=LUAJIT_ARCH_RISCV64" clean >"$RVCCLOG" 2>&1
+RVCCRC=$?
+if [ "$RVCCRC" -ne 0 ] &&
+   grep -qE 'No target architecture defined|Unsupported target architecture' "$RVCCLOG" &&
+   ! grep -q 'vm_rv64.dasc' "$RVCCLOG"; then
+  pass "LUAJIT_TARGET=LUAJIT_ARCH_RISCV64 preprocessing fails honestly"
+else
+  fail "LUAJIT_TARGET=LUAJIT_ARCH_RISCV64 did not fail honestly (rc=$RVCCRC)"
+  tail -5 "$RVCCLOG" | sed 's/^/  /'
+fi
+
+if ! grep -RInE 'LUAJIT_ARCH_(RISCV64|RV64)|vm_rv64\.dasc' "$ROOT/src" "$ROOT/dynasm" >/dev/null 2>&1 &&
+   [ ! -e "$ROOT/src/vm_rv64.dasc" ] &&
+   [ ! -e "$ROOT/dynasm/dasm_rv64.lua" ]; then
+  pass "no fake RV64 target ID/backend/DynASM files"
+else
+  fail "unexpected RV64 target ID/backend/DynASM placeholder found"
+fi
+
+if ! grep -RInE --include='*.c' --include='*.h' --include='*.dasc' --include='*.lua'       'x64-v3|arm64-crypto|rv64-rva23|x64_v3|arm64_crypto|rv64_rva23'       "$ROOT/src" "$ROOT/dynasm" >/dev/null 2>&1; then
+  pass "no new baseline jit.arch/backend identifiers in VM/JIT/DynASM sources"
+else
+  fail "baseline capability identifiers leaked into VM/JIT/DynASM sources"
 fi
 
 echo

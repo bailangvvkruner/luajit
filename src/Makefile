@@ -300,6 +300,14 @@ ifneq (,$(TARGET_LEGACY_X64_NONGC64))
   endif
 endif
 
+# Stage C: rv64-rva23 is a planned capability placeholder only (implemented=0;
+# no target ID, VM backend, DynASM module, emitter/assembler or JIT feature
+# detection). Reject explicit rv64 selection honestly instead of falling
+# through to a fake/partial backend. This is not #1092 consensus.
+ifneq (,$(filter rv64 rv64-rva23,$(TARGET_LJARCH)))
+  $(error Target '$(TARGET_LJARCH)' (rv64-rva23 capability) is not implemented in this tree: no target ID, VM backend, DynASM module, emitter/assembler or JIT feature detection (implemented=0; experimental v3 platform baseline policy Stage C; not #1092 consensus))
+endif
+
 ifneq (,$(findstring LJ_TARGET_PS3 1,$(TARGET_TESTARCH)))
   TARGET_SYS= PS3
   TARGET_ARCH+= -D__CELLOS_LV2__

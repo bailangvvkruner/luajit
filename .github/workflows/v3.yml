@@ -102,7 +102,7 @@ jobs:
           V3_BUILD=0 ./v3/scripts/ci.sh
 
   platform-policy:
-    name: Experimental platform baseline policy (Stage A)
+    name: Experimental platform baseline policy (Stage A/C)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -116,7 +116,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential
 
-      - name: Policy manifest/helper/build-rejection/crossbuild-accounting tests
+      - name: Policy manifest/helper/capability-probe/build-rejection/crossbuild-accounting tests
         run: bash v3/scripts/test_platform_policy.sh
 
   cross-arch:
