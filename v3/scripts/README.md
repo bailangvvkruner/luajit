@@ -33,6 +33,11 @@ Files:
   plus selfhost.
 - `doc_check.sh` — checks required V3 docs (including XI M0/M1/M2/preload and seed M0/M0B/M0C/proofs) and known stale documentation
   claims; wired into `gate.sh` via `V3_CHECK_DOCS=1` and passing (0 failures).
+- `x64_perf.sh` — reproducible x64 benchmark/fallback/deopt harness for the
+  current tree default JIT/`-joff`/XI paths (`xi.compile`, `xi.jit.compile`)
+  and optional `LUAJIT_REF` official 2.1 baseline; `QUICK=1` smoke versus a
+  quiet-host repeat/timing mode with a fixed TSV metrics schema. Workloads are
+  self-contained under `../bench/`; see `../docs/X64_BENCH_BASELINE.md`.
 - `seed_build.sh` / `seed_check.sh` — standalone selfhost seed M0b/M0c build
   (generic VM engine + build-time host LuaJIT `ssa2c.lua` data/program
   generator + system C compiler; standalone binary links libc only) and
@@ -438,6 +443,32 @@ It is wired into the `gate` with `V3_CHECK_DOCS=1`; failures list exact
 `file:line:content`. It requires XI M0/M1/M2/preload (including proofs) and
 seed M0/M0B/M0C/proof docs and passes with 0 failures on the current tree
 (checks are not weakened).
+
+### `x64_perf.sh`
+
+Reproducible x64 benchmark/fallback/deopt harness (see
+[`../docs/X64_BENCH_BASELINE.md`](../docs/X64_BENCH_BASELINE.md)). Runs the
+self-contained `v3/bench/` workloads through current default JIT, `-joff`,
+`xi.compile` and `xi.jit.compile` wrappers plus an optional `LUAJIT_REF`
+official LuaJIT 2.1 baseline, emitting fixed-schema TSV metrics (wall/exec
+time, checksum verification, XI stats, XI-JIT compile/trace counters,
+`jit.util.stats` trace/fallback counters, optional mcode/IR/memory) with
+honest `SKIP` rows for unset reference binaries or rejected XI shapes.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `QUICK` | `0` | `1` = smoke mode (small `n`, `REPEAT=1`, functional validation only); `0` = repeat/timing mode with quiet-host warning |
+| `REPEAT` | `1` quick / `3` timing | fresh driver repeats per workload/mode at `QUICK=0` |
+| `BUILD` | `auto` | `auto` reuses `LUAJIT_CUR` or incrementally builds missing default binary; `0` reuse only; `1` make; `clean` make clean + make |
+| `LUAJIT_CUR` | `$ROOT/src/luajit` | current-tree binary |
+| `LUAJIT_REF` | unset | official LuaJIT 2.1 baseline binary; unset/unusable makes `ref.*` rows `SKIP` |
+| `V3_JOBS` / `BUILD_TIMEOUT` / `WORKLOAD_TIMEOUT` | `2` / `600` / `120` | make jobs and per-command timeout seconds |
+| `WORKLOADS` | four repo workloads | optional space-separated workload basename override |
+
+Timing output is only meaningful on a quiet host; `QUICK=1` is for functional
+validation and never a performance claim. The script does not acquire a lock;
+remote validation uses the shared `flock /workspace/luajit3/run.lock` with
+`timeout` inside the remote command.
 
 ## GitHub Actions
 
