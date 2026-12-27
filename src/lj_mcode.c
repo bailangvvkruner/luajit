@@ -50,8 +50,6 @@ void lj_mcode_sync(void *start, void *end)
   FlushInstructionCache(GetCurrentProcess(), start, (char *)end-(char *)start);
 #elif LJ_TARGET_IOS
   sys_icache_invalidate(start, (char *)end-(char *)start);
-#elif LJ_TARGET_PPC
-  lj_vm_cachesync(start, end);
 #elif defined(__GNUC__) || defined(__clang__)
   __clear_cache(start, end);
 #else
@@ -268,17 +266,11 @@ static void mcode_protect(jit_State *J, int prot)
 /* Set a memory range for mcode allocation with addr in the middle. */
 static void mcode_setrange(jit_State *J, uintptr_t addr)
 {
-#if LJ_TARGET_MIPS
-  /* Use the whole 256MB-aligned region. */
-  J->mcmin = addr & ~(uintptr_t)((1u << LJ_TARGET_JUMPRANGE) - 1);
-  J->mcmax = J->mcmin + (1u << LJ_TARGET_JUMPRANGE);
-#else
   /* Every address in the 64KB-aligned range should be able to reach
   ** any other, so MCODE_RANGE64 is only half the (signed) branch range.
   */
   J->mcmin = (addr - (MCODE_RANGE64 >> 1) + 0xffffu) & ~(uintptr_t)0xffffu;
   J->mcmax = J->mcmin + MCODE_RANGE64;
-#endif
   /* Avoid wrap-around and the 64KB corners. */
   if (addr < J->mcmin || !J->mcmin) J->mcmin = 0x10000u;
   if (addr > J->mcmax) J->mcmax = ~(uintptr_t)0xffffu;

@@ -33,21 +33,13 @@
 
 #include <pthread.h>
 #include <time.h>
-#if LJ_TARGET_PS3
-#include <sys/timer.h>
-#endif
 #define profile_lock(ps)	pthread_mutex_lock(&ps->lock)
 #define profile_unlock(ps)	pthread_mutex_unlock(&ps->lock)
 
 #elif LJ_PROFILE_WTHREAD
 
 #define WIN32_LEAN_AND_MEAN
-#if LJ_TARGET_XBOX360
-#include <xtl.h>
-#include <xbox.h>
-#else
 #include <windows.h>
-#endif
 typedef unsigned int (WINAPI *WMM_TPFUNC)(unsigned int);
 #define profile_lock(ps)	EnterCriticalSection(&ps->lock)
 #define profile_unlock(ps)	LeaveCriticalSection(&ps->lock)
@@ -228,17 +220,11 @@ static void profile_timer_stop(ProfileState *ps)
 static void *profile_thread(ProfileState *ps)
 {
   int interval = ps->interval;
-#if !LJ_TARGET_PS3
   struct timespec ts;
   ts.tv_sec = interval / 1000;
   ts.tv_nsec = (interval % 1000) * 1000000;
-#endif
   while (1) {
-#if LJ_TARGET_PS3
-    sys_timer_usleep(interval * 1000);
-#else
     nanosleep(&ts, NULL);
-#endif
     if (ps->abort) break;
     profile_trigger(ps);
   }

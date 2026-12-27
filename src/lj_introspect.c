@@ -144,9 +144,7 @@ static uint32_t build_flags(void)
 #if LJ_DUALNUM
   f |= LUAJIT_VMSTATS_BUILD_DUALNUM;
 #endif
-#if LJ_ARCH_HASFPU
   f |= LUAJIT_VMSTATS_BUILD_FPU;
-#endif
 #if LJ_HASBUFFER
   f |= LUAJIT_VMSTATS_BUILD_BUFFER;
 #endif
@@ -413,7 +411,7 @@ void lj_introspect_pushstats(lua_State *L, lua_State *L1, int with_current,
     setfield_bool(L, bidx, "profile", LJ_HASPROFILE);
     setfield_bool(L, bidx, "gc64", LJ_GC64);
     setfield_bool(L, bidx, "dualnum", LJ_DUALNUM);
-    setfield_bool(L, bidx, "fpu", LJ_ARCH_HASFPU);
+    setfield_bool(L, bidx, "fpu", 1);
     setfield_bool(L, bidx, "buffer", LJ_HASBUFFER);
     setfield_num(L, bidx, "flags", (lua_Number)s.build_flags);
     lua_setfield(L, idx, "build");

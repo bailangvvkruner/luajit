@@ -2,29 +2,29 @@
 # Cross-architecture build / static VM generation validation for LuaJIT v3.
 #
 # Usage: v3/scripts/crossbuild.sh [target ...]
-# Targets: x64 arm64 rv64 arm x86 ppc mips mips64
+# Targets: x64 arm64 (plus policy-only rv64 and obsolete x86/arm/ppc/mips/mips64
+#          for EXPECTED-UNIMPLEMENTED/EXPECTED-REMOVED regression accounting)
 # Default targets: V3_CROSS_TARGETS or "x64 arm64"
 #
-# Experimental v3 platform baseline policy (Stage A; not #1092 consensus):
-#   * x64 and arm64 remain the provisional buildable bootstrap targets.
+# Experimental v3 platform baseline policy (Stage B; not #1092 consensus):
+#   * x64 and arm64 remain the only buildable bootstrap targets.
 #   * rv64 is policy-only (EXPECTED-UNIMPLEMENTED, no build, never PASS).
-#   * obsolete x86/arm/ppc/mips/mips64 are rejected by default and reported as
-#     EXPECTED-REMOVED (no make/dasc/buildvm invocation, never PASS/SKIP).
-#     Setting LUAJIT_ALLOW_OBSOLETE_TARGET=1 restores the old compatibility
-#     path with a warning; that path is outside the baseline gate.
+#   * obsolete x86/arm/ppc/mips/mips64 backend files were removed in Stage B
+#     and are reported as EXPECTED-REMOVED (no make/dasc/buildvm invocation,
+#     never PASS/SKIP). There is no compatibility override path; setting
+#     LUAJIT_ALLOW_OBSOLETE_TARGET has no effect in this tree.
 #
 # Behavior (V3_CROSS_MODE=auto, default):
 #   * target == host architecture: full native `make` build + smoke run.
 #   * other target with a detected cross toolchain (V3_CROSS_PREFIX_<ARCH>,
-#     CROSS for a single target, *-linux-gnu-gcc prefix, native gcc -m32
-#     multilib for x86, or zig cc): full cross build via the upstream Makefile,
-#     then `-v` + tiny Lua smoke under qemu-<arch>[-static] if available.
+#     CROSS for a single target, or *-linux-gnu-gcc prefix): full cross build
+#     via the upstream Makefile, then `-v` + tiny Lua smoke under
+#     qemu-<arch>[-static] if available.
 #   * toolchain unavailable: explicit SKIP of the full build, then static VM
 #     generation validation using clang `-target <triplet>` (or a best-effort
 #     host gcc forced `-DLUAJIT_TARGET=LUAJIT_ARCH_<arch>` fallback):
 #       - vm_<arch>.dasc -> host/buildvm_arch.h (DynASM)
-#       - buildvm + lj_vm.S + generated headers (when a pointer-size-compatible
-#         host compiler is available, e.g. gcc -m32 for 32-bit targets)
+#       - buildvm + lj_vm.S + generated headers
 #     A real dasc/buildvm failure is reported as FAIL (nonzero exit); a
 #     missing toolchain/preprocessor/host compiler alone is SKIP.
 # V3_CROSS_MODE=static forces static VM generation for every target (no full
@@ -36,7 +36,6 @@
 #   V3_CROSS_PREFIX_<ARCH>=...   explicit cross prefix, e.g. V3_CROSS_PREFIX_ARM64=aarch64-linux-gnu-
 #   CROSS=...                    explicit prefix when exactly one target is selected
 #   V3_CROSS_HOST_CC=...         host C compiler for host tools/native build
-#   V3_CROSS_HOST_CC_32=...      32-bit host compiler command (e.g. "gcc -m32")
 #   V3_JOBS=2                    make jobs
 #   V3_CROSS_BUILD_TIME=600      seconds timeout for one full build/static make
 #   V3_CROSS_SMOKE_TIME=30       seconds timeout for -v / smoke run
@@ -45,8 +44,7 @@
 #
 # Upstream Makefile facts: TARGET_LJARCH is derived from `TARGET_TESTARCH`
 # (preprocessing lj_arch.h with TARGET_CC), not set directly; CROSS prefixes
-# target tools; host buildvm must match target pointer size (use HOST_CC
-# "gcc -m32" or a matching 32-bit cross compiler for 32-bit targets).
+# target tools; host buildvm must match the 64-bit target pointer size.
 set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -58,7 +56,7 @@ KEEP_BUILD="${V3_CROSS_KEEP_BUILD:-0}"
 LOG_DIR="${V3_CROSS_LOG_DIR:-}"
 
 usage() {
-  sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -u$/p' "$0" | sed '/^set -u$/d; s/^# \{0,1\}//'
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -121,10 +119,6 @@ mark_expected_unimplemented() { echo "EXPECTED-UNIMPLEMENTED $*"; EXPECTED_UNIMP
 obsolete_target() {
   case "$1" in x86|arm|ppc|mips|mips64) return 0 ;; *) return 1 ;; esac
 }
-allow_obsolete="${LUAJIT_ALLOW_OBSOLETE_TARGET:-0}"
-if [ "$allow_obsolete" = 1 ]; then
-  export LUAJIT_ALLOW_OBSOLETE_TARGET=1
-fi
 section() { echo; echo "=== $* ==="; }
 
 save_log() { # source destination-basename
@@ -162,22 +156,10 @@ case "$MACHINE" in
 esac
 case "$HOST_BITS" in ''|*[!0-9]*) HOST_BITS=64 ;; esac
 
-target_bits() {
-  case "$1" in
-    x64|arm64|mips64) echo 64 ;;
-    x86|arm|ppc|mips) echo 32 ;;
-    *) echo 0 ;;
-  esac
-}
 target_triplet() {
   case "$1" in
     x64) echo x86_64-linux-gnu ;;
     arm64) echo aarch64-linux-gnu ;;
-    arm) echo arm-linux-gnueabihf ;;
-    x86) echo i686-linux-gnu ;;
-    ppc) echo powerpc-linux-gnu ;;
-    mips) echo mips-linux-gnu ;;
-    mips64) echo mips64-linux-gnuabi64 ;;
     *) echo "" ;;
   esac
 }
@@ -185,11 +167,6 @@ zig_triplet() {
   case "$1" in
     x64) echo x86_64-linux-musl ;;
     arm64) echo aarch64-linux-musl ;;
-    arm) echo arm-linux-musleabihf ;;
-    x86) echo x86-linux-musl ;;
-    ppc) echo powerpc-linux-musl ;;
-    mips) echo mips-linux-musl ;;
-    mips64) echo mips64-linux-musl ;;
     *) echo "" ;;
   esac
 }
@@ -197,11 +174,6 @@ cross_prefix_candidates() {
   case "$1" in
     x64) echo "x86_64-linux-gnu-" ;;
     arm64) echo "aarch64-linux-gnu- aarch64-linux-musl-" ;;
-    arm) echo "arm-linux-gnueabihf- arm-linux-gnueabi- arm-linux-musleabihf-" ;;
-    x86) echo "i686-linux-gnu- i686-linux-musl-" ;;
-    ppc) echo "powerpc-linux-gnu- powerpc-linux-musl-" ;;
-    mips) echo "mips-linux-gnu- mips-linux-musl-" ;;
-    mips64) echo "mips64-linux-gnuabi64- mips64-linux-gnu- mips64-linux-musl-" ;;
     *) echo "" ;;
   esac
 }
@@ -209,11 +181,6 @@ qemu_candidates() {
   case "$1" in
     x64) echo "qemu-x86_64-static qemu-x86_64" ;;
     arm64) echo "qemu-aarch64-static qemu-aarch64" ;;
-    arm) echo "qemu-arm-static qemu-arm" ;;
-    x86) echo "qemu-i386-static qemu-i386" ;;
-    ppc) echo "qemu-ppc-static qemu-ppc" ;;
-    mips) echo "qemu-mips-static qemu-mips" ;;
-    mips64) echo "qemu-mips64-static qemu-mips64" ;;
     *) echo "" ;;
   esac
 }
@@ -228,7 +195,7 @@ TARGET_LIST=()
 for t in $RAW_TARGETS; do
   case "$t" in
     x64|arm64|rv64|arm|x86|ppc|mips|mips64) TARGET_LIST+=("$t") ;;
-    *) echo "FAIL unsupported target '$t' (supported: x64 arm64 rv64 arm x86 ppc mips mips64; obsolete targets are EXPECTED-REMOVED)" >&2; exit 2 ;;
+    *) echo "FAIL unsupported target '$t' (supported: x64 arm64 rv64; obsolete x86/arm/ppc/mips/mips64 are EXPECTED-REMOVED)" >&2; exit 2 ;;
   esac
 done
 if [ "${#TARGET_LIST[@]}" -eq 0 ]; then
@@ -251,40 +218,6 @@ default_host_cc() {
   fi
 }
 HOST_CC_BASE="$(default_host_cc)"
-
-# Detect a 32-bit host compiler for 32-bit targets on a 64-bit host.  It must
-# both compile and run a host executable (LuaJIT needs pointer-size parity
-# between host buildvm and target).
-HOST_CC_32=""
-HOST_CC_32_CHECKED=0
-detect_host_cc_32() {
-  if [ "$HOST_CC_32_CHECKED" != 1 ]; then
-    HOST_CC_32_CHECKED=1
-    local pc="$TMP/host32.c"
-    local pb="$TMP/host32.bin"
-    printf 'int main(void){return 0;}\n' > "$pc"
-    local -a cmd=()
-    local cand=""
-    if [ -n "${V3_CROSS_HOST_CC_32:-}" ]; then
-      cand="$V3_CROSS_HOST_CC_32"
-      read -r -a cmd <<< "$cand"
-      if "${cmd[@]}" "$pc" -o "$pb" >/dev/null 2>&1 && "$pb" >/dev/null 2>&1; then
-        HOST_CC_32="$cand"
-      fi
-    fi
-    if [ -z "$HOST_CC_32" ] && command -v gcc >/dev/null 2>&1; then
-      if gcc -m32 "$pc" -o "$pb" >/dev/null 2>&1 && "$pb" >/dev/null 2>&1; then
-        HOST_CC_32="gcc -m32"
-      fi
-    fi
-    if [ -z "$HOST_CC_32" ] && command -v clang >/dev/null 2>&1; then
-      if clang -m32 "$pc" -o "$pb" >/dev/null 2>&1 && "$pb" >/dev/null 2>&1; then
-        HOST_CC_32="clang -m32"
-      fi
-    fi
-  fi
-  [ -n "$HOST_CC_32" ]
-}
 
 PROBE_C="$TMP/toolchain_probe.c"
 PROBE_BIN="$TMP/toolchain_probe.bin"
@@ -315,25 +248,15 @@ TC_SKIP_REASON=""
 
 detect_full_toolchain() { # arch
   local arch="$1"
-  local bits host_bits prefix_override prefix p zig_trip
-  bits="$(target_bits "$arch")"
-  host_bits="$HOST_BITS"
+  local prefix_override prefix p zig_trip
   TC_KIND=""; TC_PREFIX=""; TC_CC=""; TC_HOST_CC=""; TC_TRIPLET=""; TC_DESC=""
   TC_SKIP_REASON=""
 
-  if [ "$bits" = 64 ] && [ "$host_bits" != 64 ]; then
-    TC_SKIP_REASON="64-bit target requires 64-bit host (host is ${host_bits}-bit)"
+  if [ "$HOST_BITS" != 64 ]; then
+    TC_SKIP_REASON="64-bit target requires 64-bit host (host is ${HOST_BITS}-bit)"
     return 1
   fi
-  if [ "$bits" = 32 ] && [ "$host_bits" = 64 ]; then
-    if ! detect_host_cc_32; then
-      TC_SKIP_REASON="32-bit target requires a runnable 32-bit host compiler (e.g. gcc -m32 / gcc-multilib)"
-      return 1
-    fi
-    TC_HOST_CC="$HOST_CC_32"
-  else
-    TC_HOST_CC="$HOST_CC_BASE"
-  fi
+  TC_HOST_CC="$HOST_CC_BASE"
 
   local var_name
   var_name="V3_CROSS_PREFIX_$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')"
@@ -358,17 +281,6 @@ detect_full_toolchain() { # arch
       return 0
     fi
   done
-
-  # Native multilib x86 cross build on an x64 host: make CC="gcc -m32" builds
-  # both host tools and target in 32-bit mode (supported upstream example).
-  if [ "$arch" = x86 ] && [ "$host_bits" = 64 ] && [ -n "$HOST_CC_32" ]; then
-    TC_KIND=multilib
-    TC_CC="$HOST_CC_32"
-    TC_HOST_CC="$HOST_CC_32"
-    TC_TRIPLET="i686-linux-gnu"
-    TC_DESC="native multilib ($HOST_CC_32)"
-    return 0
-  fi
 
   if command -v zig >/dev/null 2>&1; then
     zig_trip="$(zig_triplet "$arch")"
@@ -447,7 +359,6 @@ run_target_smoke() { # arch bin copy kind triplet prefix
   local log="$copy/smoke.log"
   local direct=0
   if [ "$arch" = "$HOST_ARCH" ]; then direct=1; fi
-  if [ "$arch" = x86 ] && { [ "$HOST_ARCH" = x64 ] || [ "$HOST_ARCH" = x86 ]; }; then direct=1; fi
 
   if [ "$direct" = 1 ]; then
     if timeout "$SMOKE_TIMEOUT" "$bin" -v >"$log" 2>&1 &&
@@ -539,9 +450,6 @@ build_cross_full() { # arch copy
     prefix)
       args+=("CROSS=$TC_PREFIX")
       ;;
-    multilib)
-      args+=("CC=$TC_CC")
-      ;;
     zig)
       args+=("CC=$TC_CC" "TARGET_LDFLAGS=-static")
       ;;
@@ -580,11 +488,6 @@ validate_static_macros() { # cc-command arch copy
   case "$arch" in
     x64)    expected_name=x64;    expected_bits=64; expected_endian=LUAJIT_LE; expected_gc64=1; expected_ffi=1 ;;
     arm64)  expected_name=arm64;  expected_bits=64; expected_endian=LUAJIT_LE; expected_gc64=1; expected_ffi=1 ;;
-    arm)    expected_name=arm;    expected_bits=32; expected_endian=LUAJIT_LE; expected_gc64=0; expected_ffi=1 ;;
-    x86)    expected_name=x86;    expected_bits=32; expected_endian=LUAJIT_LE; expected_gc64=0; expected_ffi=1 ;;
-    ppc)    expected_name=ppc;    expected_bits=32; expected_endian=LUAJIT_BE; expected_gc64=0; expected_ffi=1 ;;
-    mips)   expected_name=mips;   expected_bits=32; expected_endian=LUAJIT_BE; expected_gc64=0; expected_ffi=1 ;;
-    mips64) expected_name=mips64; expected_bits=64; expected_endian=LUAJIT_BE; expected_gc64=1; expected_ffi=1 ;;
     *) return 1 ;;
   esac
   local -a cmd=()
@@ -604,12 +507,7 @@ validate_static_macros() { # cc-command arch copy
 static_gcc_candidate() { # arch -> echoes best-effort host gcc target command
   case "$1" in
     x64)    echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_x64" ;;
-    x86)    echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_x86" ;;
     arm64)  echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_arm64" ;;
-    arm)    echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_arm -D__ARM_PCS_VFP=1 -D__ARM_ARCH=7 -D__ARM_EABI__=1" ;;
-    ppc)    echo "gcc -U_LP64 -DLUAJIT_TARGET=LUAJIT_ARCH_ppc -DLJ_ARCH_ENDIAN=LUAJIT_BE" ;;
-    mips)   echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_mips -D_MIPS_SIM=1 -D_MIPS_SIM_ABI32=1" ;;
-    mips64) echo "gcc -DLUAJIT_TARGET=LUAJIT_ARCH_mips64 -D_MIPS_SIM=3 -D_MIPS_SIM_ABI64=3" ;;
     *)      return 1 ;;
   esac
 }
@@ -637,7 +535,7 @@ find_static_preprocessor() { # arch copy -> echoes TARGET_CC command or empty
 
 static_validate() { # arch copy
   local arch="$1" copy="$2"
-  local static_cc bits shost
+  local static_cc shost
   static_cc="$(find_static_preprocessor "$arch" "$copy" || true)"
   if [ -z "$static_cc" ]; then
     mark_skip "static VM generation $arch: no target preprocessor (clang -target or gcc fallback) available"
@@ -672,16 +570,9 @@ static_validate() { # arch copy
     return 0
   fi
 
-  bits="$(target_bits "$arch")"
-  shost=""
-  if [ "$bits" = "$HOST_BITS" ]; then
-    shost="$HOST_CC_BASE"
-  elif [ "$bits" = 32 ] && [ "$HOST_BITS" = 64 ]; then
-    detect_host_cc_32 || true
-    if [ -n "$HOST_CC_32" ]; then shost="$HOST_CC_32"; fi
-  fi
-  if [ -z "$shost" ]; then
-    mark_skip "static buildvm/lj_vm generation $arch: need ${bits}-bit host compiler (e.g. gcc -m32); dasc generation already checked"
+  shost="$HOST_CC_BASE"
+  if [ "$HOST_BITS" != 64 ]; then
+    mark_skip "static buildvm/lj_vm generation $arch: need a 64-bit host compiler; dasc generation already checked"
     return 0
   fi
 
@@ -717,11 +608,6 @@ echo "crossbuild: root=$ROOT"
 echo "crossbuild: host=$HOST_ARCH (${HOST_BITS}-bit, $MACHINE) mode=$MODE jobs=$JOBS"
 echo "crossbuild: targets=${TARGET_LIST[*]}"
 echo "crossbuild: tools: clang=$(command -v clang 2>/dev/null || echo none) zig=$(command -v zig 2>/dev/null || echo none) gcc=$(command -v gcc 2>/dev/null || echo none)"
-if detect_host_cc_32; then
-  echo "crossbuild: 32-bit host compiler=$HOST_CC_32"
-else
-  echo "crossbuild: 32-bit host compiler=<unavailable>"
-fi
 
 idx=0
 for arch in "${TARGET_LIST[@]}"; do
@@ -731,12 +617,9 @@ for arch in "${TARGET_LIST[@]}"; do
     mark_expected_unimplemented "policy-only target rv64 (rv64-rva23 is not implemented; no backend/build attempted)"
     continue
   fi
-  if obsolete_target "$arch" && [ "$allow_obsolete" != 1 ]; then
-    mark_expected_removed "obsolete target $arch rejected by experimental v3 platform baseline policy (Stage A; backend files still present; set LUAJIT_ALLOW_OBSOLETE_TARGET=1 only for explicit compatibility checks)"
-    continue
-  fi
   if obsolete_target "$arch"; then
-    echo "WARNING: obsolete target $arch enabled via LUAJIT_ALLOW_OBSOLETE_TARGET=1 compatibility override (outside baseline gate)"
+    mark_expected_removed "obsolete target $arch removed by experimental v3 platform baseline policy (Stage B; backend files deleted; no compatibility override)"
+    continue
   fi
   work="$TMP/$arch-$idx"
   mkdir -p "$work" || {

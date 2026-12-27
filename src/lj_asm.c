@@ -94,7 +94,7 @@ typedef struct ASMState {
   MCode *flagmcp;	/* Pending opportunity to merge flag setting ins. */
   MCode *realign;	/* Realign loop if not NULL. */
   MCode *mctail;	/* Tail of trace before stack adjust + jmp. */
-#if LJ_TARGET_PPC || LJ_TARGET_ARM64
+#if LJ_TARGET_ARM64
   MCode *mcexit;	/* Pointer to exit stubs. */
 #endif
 
@@ -223,16 +223,10 @@ static Reg rset_pickrandom(ASMState *as, RegSet rs)
 
 #if LJ_TARGET_X86ORX64
 #include "lj_emit_x86.h"
-#elif LJ_TARGET_ARM
-#include "lj_emit_arm.h"
 #elif LJ_TARGET_ARM64
 #include "lj_emit_arm64.h"
-#elif LJ_TARGET_PPC
-#include "lj_emit_ppc.h"
-#elif LJ_TARGET_MIPS
-#include "lj_emit_mips.h"
 #else
-#error "Missing instruction emitter for target CPU"
+#error "Missing instruction emitter for target CPU (only x64 and arm64 are available; obsolete backends removed in Stage B)"
 #endif
 
 /* Generic load/store of register from/to stack slot. */
@@ -394,12 +388,9 @@ static Reg ra_rematk(ASMState *as, IRRef ref)
   ra_modified(as, r);
   ir->r = RID_INIT;  /* Do not keep any hint. */
   RA_DBGX((as, "remat     $i $r", ir, r));
-#if !LJ_SOFTFP32
   if (ir->o == IR_KNUM) {
     emit_loadk64(as, r, ir);
-  } else
-#endif
-  if (emit_canremat(REF_BASE) && ir->o == IR_BASE) {
+  } else if (emit_canremat(REF_BASE) && ir->o == IR_BASE) {
     ra_sethint(ir->r, RID_BASE);  /* Restore BASE register hint. */
     emit_getgl(as, r, jit_base);
   } else if (emit_canremat(ASMREF_L) && ir->o == IR_KPRI) {
@@ -544,7 +535,6 @@ static void ra_evictset(ASMState *as, RegSet drop)
 {
   RegSet work;
   as->modset |= drop;
-#if !LJ_SOFTFP
   work = (drop & ~as->freeset) & RSET_FPR;
   while (work) {
     Reg r = rset_pickbot(work);
@@ -552,7 +542,6 @@ static void ra_evictset(ASMState *as, RegSet drop)
     rset_clear(work, r);
     checkmclim(as);
   }
-#endif
   work = (drop & ~as->freeset);
   while (work) {
     Reg r = rset_pickbot(work);
@@ -566,7 +555,6 @@ static void ra_evictset(ASMState *as, RegSet drop)
 static void ra_evictk(ASMState *as)
 {
   RegSet work;
-#if !LJ_SOFTFP
   work = ~as->freeset & RSET_FPR;
   while (work) {
     Reg r = rset_pickbot(work);
@@ -577,7 +565,6 @@ static void ra_evictk(ASMState *as)
     }
     rset_clear(work, r);
   }
-#endif
   work = ~as->freeset & RSET_GPR;
   while (work) {
     Reg r = rset_pickbot(work);
@@ -853,7 +840,7 @@ static void ra_leftov(ASMState *as, Reg dest, IRRef lref)
   if (ra_noreg(left)) {
     ra_sethint(ir->r, dest);  /* Propagate register hint. */
     left = ra_allocref(as, lref,
-		       (LJ_SOFTFP || dest < RID_MAX_GPR) ? RSET_GPR : RSET_FPR);
+		       dest < RID_MAX_GPR ? RSET_GPR : RSET_FPR);
   }
   ra_noweak(as, left);
   if (dest != left) {
@@ -994,7 +981,7 @@ static void asm_snap_alloc1(ASMState *as, IRRef ref)
 	return;
       }
     nosink:
-      allow = (!LJ_SOFTFP && irt_isfp(ir->t)) ? RSET_FPR : RSET_GPR;
+      allow = irt_isfp(ir->t) ? RSET_FPR : RSET_GPR;
       if ((as->freeset & allow) ||
 	       (allow == RSET_FPR && asm_snap_canremat(as))) {
 	/* Get a weak register if we have a free one or can rematerialize. */
@@ -1023,12 +1010,6 @@ static void asm_snap_alloc(ASMState *as, int snapno)
     IRRef ref = snap_ref(sn);
     if (!irref_isk(ref)) {
       asm_snap_alloc1(as, ref);
-      if (LJ_SOFTFP && (sn & SNAP_SOFTFPNUM)) {
-	lj_assertA(irt_type(IR(ref+1)->t) == IRT_SOFTFP,
-		   "snap %d[%d] points to bad SOFTFP IR %04d",
-		   snapno, n, ref - REF_BIAS);
-	asm_snap_alloc1(as, ref+1);
-      }
     }
   }
 }
@@ -1324,41 +1305,6 @@ static void asm_tostr(ASMState *as, IRIns *ir)
     asm_tvptr(as, ra_releasetmp(as, ASMREF_TMP1), ir->op1, IRTMPREF_IN1);
 }
 
-#if LJ_32 && LJ_HASFFI && !LJ_SOFTFP && !LJ_TARGET_X86
-static void asm_conv64(ASMState *as, IRIns *ir)
-{
-  IRType st = (IRType)((ir-1)->op2 & IRCONV_SRCMASK);
-  IRType dt = (((ir-1)->op2 & IRCONV_DSTMASK) >> IRCONV_DSH);
-  IRCallID id;
-  const CCallInfo *ci;
-#if LJ_TARGET_ARM && !LJ_ABI_SOFTFP
-  CCallInfo cim;
-#endif
-  IRRef args[2];
-  lj_assertA((ir-1)->o == IR_CONV && ir->o == IR_HIOP,
-	     "not a CONV/HIOP pair at IR %04d", (int)(ir - as->ir) - REF_BIAS);
-  args[LJ_BE] = (ir-1)->op1;
-  args[LJ_LE] = ir->op1;
-  lj_assertA(st != IRT_FLOAT, "bad CONV *64.float emitted");
-  if (st == IRT_NUM) {
-    id = IRCALL_lj_vm_num2u64;
-    ir--;
-    ci = &lj_ir_callinfo[id];
-  } else {
-    id = IRCALL_fp64_l2d + ((dt == IRT_FLOAT) ? 2 : 0) + (st - IRT_I64);
-#if LJ_TARGET_ARM && !LJ_ABI_SOFTFP
-    cim = lj_ir_callinfo[id];
-    cim.flags |= CCI_VARARG;  /* These calls don't use the hard-float ABI! */
-    ci = &cim;
-#else
-    ci = &lj_ir_callinfo[id];
-#endif
-  }
-  asm_setupresult(as, ir, ci);
-  asm_gencall(as, ci, args);
-}
-#endif
-
 /* -- Memory references --------------------------------------------------- */
 
 static void asm_newref(ASMState *as, IRIns *ir)
@@ -1425,9 +1371,6 @@ static uint32_t asm_callx_flags(ASMState *as, IRIns *ir)
     CTypeID id = (CTypeID)IR(IR(ir->op2)->op2)->i;
     CType *ct = ctype_get(ctype_ctsG(J2G(as->J)), id);
     nargs |= ((ct->info & CTF_VARARG) ? CCI_VARARG : 0);
-#if LJ_TARGET_X86
-    nargs |= (ctype_cconv(ct->info) << CCI_CC_SHIFT);
-#endif
   }
 #endif
   return (nargs | (ir->t.irt << CCI_OTSHIFT));
@@ -1526,13 +1469,12 @@ static void asm_phi_shuffle(ASMState *as)
     if (!blocked) break;  /* Finished. */
     if (!(as->freeset & blocked)) {  /* Break cycles if none are free. */
       asm_phi_break(as, blocked, blockedby, RSET_GPR);
-      if (!LJ_SOFTFP) asm_phi_break(as, blocked, blockedby, RSET_FPR);
+      asm_phi_break(as, blocked, blockedby, RSET_FPR);
       checkmclim(as);
     }  /* Else retry some more renames. */
   }
 
   /* Restore/remat invariants whose registers are modified inside the loop. */
-#if !LJ_SOFTFP
   work = as->modset & ~(as->freeset | as->phiset) & RSET_FPR;
   while (work) {
     Reg r = rset_pickbot(work);
@@ -1540,7 +1482,6 @@ static void asm_phi_shuffle(ASMState *as)
     rset_clear(work, r);
     checkmclim(as);
   }
-#endif
   work = as->modset & ~(as->freeset | as->phiset);
   while (work) {
     Reg r = rset_pickbot(work);
@@ -1598,13 +1539,8 @@ static void asm_phi_copyspill(ASMState *as)
       emit_spstore(as, IR(regcost_ref(as->cost[r])), r, SPOFS_TMP);
 #endif
   }
-#if !LJ_SOFTFP
   if ((need & 2)) {  /* Copy FP spill slots. */
-#if LJ_TARGET_X86
-    Reg r = RID_XMM0;
-#else
     Reg r = RID_FPRET;
-#endif
     if ((as->freeset & RSET_FPR))
       r = rset_pickbot((as->freeset & RSET_FPR));
     if (!rset_test(as->freeset, r))
@@ -1622,7 +1558,6 @@ static void asm_phi_copyspill(ASMState *as)
     if (!rset_test(as->freeset, r))
       emit_spstore(as, IR(regcost_ref(as->cost[r])), r, SPOFS_TMP);
   }
-#endif
 }
 
 /* Emit renames for left PHIs which are only spilled outside the loop. */
@@ -1647,7 +1582,7 @@ static void asm_phi_fixup(ASMState *as)
 /* Setup right PHI reference. */
 static void asm_phi(ASMState *as, IRIns *ir)
 {
-  RegSet allow = ((!LJ_SOFTFP && irt_isfp(ir->t)) ? RSET_FPR : RSET_GPR) &
+  RegSet allow = (irt_isfp(ir->t) ? RSET_FPR : RSET_GPR) &
 		 ~as->phiset;
   RegSet afree = (as->freeset & allow);
   IRIns *irl = IR(ir->op1);
@@ -1710,21 +1645,14 @@ static void asm_loop(ASMState *as)
 
 #if LJ_TARGET_X86ORX64
 #include "lj_asm_x86.h"
-#elif LJ_TARGET_ARM
-#include "lj_asm_arm.h"
 #elif LJ_TARGET_ARM64
 #include "lj_asm_arm64.h"
-#elif LJ_TARGET_PPC
-#include "lj_asm_ppc.h"
-#elif LJ_TARGET_MIPS
-#include "lj_asm_mips.h"
 #else
-#error "Missing assembler for target CPU"
+#error "Missing assembler for target CPU (only x64 and arm64 are available; obsolete backends removed in Stage B)"
 #endif
 
 /* -- Common instruction helpers ------------------------------------------ */
 
-#if !LJ_SOFTFP32
 #if !LJ_TARGET_X86ORX64
 #define asm_ldexp(as, ir)	asm_callid(as, ir, IRCALL_ldexp)
 #endif
@@ -1750,7 +1678,6 @@ static void asm_div(ASMState *as, IRIns *ir)
 #endif
     asm_fpdiv(as, ir);
 }
-#endif
 
 static void asm_mod(ASMState *as, IRIns *ir)
 {
@@ -1827,21 +1754,12 @@ static void asm_ir(ASMState *as, IRIns *ir)
   case IR_MUL: asm_mul(as, ir); break;
   case IR_MOD: asm_mod(as, ir); break;
   case IR_NEG: asm_neg(as, ir); break;
-#if LJ_SOFTFP32
-  case IR_DIV: case IR_POW: case IR_ABS:
-  case IR_LDEXP: case IR_FPMATH: case IR_TOBIT:
-    /* Unused for LJ_SOFTFP32. */
-    lj_assertA(0, "IR %04d with unused op %d",
-		  (int)(ir - as->ir) - REF_BIAS, ir->o);
-    break;
-#else
   case IR_DIV: asm_div(as, ir); break;
   case IR_POW: asm_pow(as, ir); break;
   case IR_ABS: asm_abs(as, ir); break;
   case IR_LDEXP: asm_ldexp(as, ir); break;
   case IR_FPMATH: asm_fpmath(as, ir); break;
   case IR_TOBIT: asm_tobit(as, ir); break;
-#endif
   case IR_MIN: asm_min(as, ir); break;
   case IR_MAX: asm_max(as, ir); break;
 
@@ -1967,7 +1885,7 @@ static void asm_head_side(ASMState *as)
     IRIns *ir = IR(i);
     RegSP rs;
     lj_assertA((ir->o == IR_SLOAD && (ir->op2 & IRSLOAD_PARENT)) ||
-	       (LJ_SOFTFP && ir->o == IR_HIOP) || ir->o == IR_PVAL,
+	       ir->o == IR_PVAL,
 	       "IR %04d has bad parent op %d",
 	       (int)(ir - as->ir) - REF_BIAS, ir->o);
     rs = as->parentmap[i - REF_FIRST];
@@ -2016,7 +1934,7 @@ static void asm_head_side(ASMState *as)
 	  ra_sethint(ir->r, rs);  /* Hint may be gone, set it again. */
 	else if (sps_scale(regsp_spill(rs))+spdelta == sps_scale(ir->s))
 	  continue;  /* Same spill slot, do nothing. */
-	mask = ((!LJ_SOFTFP && irt_isfp(ir->t)) ? RSET_FPR : RSET_GPR) & allow;
+	mask = (irt_isfp(ir->t) ? RSET_FPR : RSET_GPR) & allow;
 	if (mask == RSET_EMPTY)
 	  lj_trace_err(as->J, LJ_TRERR_NYICOAL);
 	r = ra_allocref(as, i, mask);
@@ -2086,7 +2004,7 @@ static void asm_head_side(ASMState *as)
 	lj_trace_err(as->J, LJ_TRERR_NYICOAL);
       ra_rename(as, rset_pickbot(live & RSET_GPR), rset_pickbot(tmpset));
     }
-    if (!LJ_SOFTFP && (live & RSET_FPR)) {
+    if (live & RSET_FPR) {
       RegSet tmpset = as->freeset & ~live & allow & RSET_FPR;
       if (tmpset == RSET_EMPTY)
 	lj_trace_err(as->J, LJ_TRERR_NYICOAL);
@@ -2193,9 +2111,6 @@ static void asm_setup_regsp(ASMState *as)
   IRRef nins = T->nins;
   IRIns *ir, *lastir;
   int inloop;
-#if LJ_TARGET_ARM
-  uint32_t rload = 0xa6402a64;
-#endif
 
   ra_setup(as);
 #if LJ_TARGET_ARM64
@@ -2262,21 +2177,6 @@ static void asm_setup_regsp(ASMState *as)
     case IR_LOOP:
       inloop = 1;
       break;
-#if LJ_TARGET_ARM
-    case IR_SLOAD:
-      if (!((ir->op2 & IRSLOAD_TYPECHECK) || (ir+1)->o == IR_HIOP))
-	break;
-      /* fallthrough */
-    case IR_ALOAD: case IR_HLOAD: case IR_ULOAD: case IR_VLOAD:
-      if (!LJ_SOFTFP && irt_isnum(ir->t)) break;
-      ir->prev = (uint16_t)REGSP_HINT((rload & 15));
-      rload = lj_ror(rload, 4);
-      continue;
-    case IR_TMPREF:
-      if ((ir->op2 & IRTMPREF_OUT2) && as->evenspill < 4)
-	as->evenspill = 4;  /* TMPREF OUT2 needs two TValues on the stack. */
-      break;
-#endif
     case IR_CALLXS: {
       CCallInfo ci;
       ci.flags = asm_callx_flags(as, ir);
@@ -2305,26 +2205,8 @@ static void asm_setup_regsp(ASMState *as)
       }
     case IR_HIOP:
       switch ((ir-1)->o) {
-#if LJ_SOFTFP && LJ_TARGET_ARM
-      case IR_SLOAD: case IR_ALOAD: case IR_HLOAD: case IR_ULOAD: case IR_VLOAD:
-	if (ra_hashint((ir-1)->r)) {
-	  ir->prev = (ir-1)->prev + 1;
-	  continue;
-	}
-	break;
-#endif
-#if !LJ_SOFTFP && LJ_NEED_FP64 && LJ_32 && LJ_HASFFI
-      case IR_CONV:
-	if (irt_isfp((ir-1)->t)) {
-	  ir->prev = REGSP_HINT(RID_FPRET);
-	  continue;
-	}
-#endif
       /* fallthrough */
       case IR_CALLN: case IR_CALLL: case IR_CALLS: case IR_CALLXS:
-#if LJ_SOFTFP
-      case IR_MIN: case IR_MAX:
-#endif
 	(ir-1)->prev = REGSP_HINT(RID_RETLO);
 	ir->prev = REGSP_HINT(RID_RETHI);
 	continue;
@@ -2332,26 +2214,13 @@ static void asm_setup_regsp(ASMState *as)
 	break;
       }
       break;
-#if LJ_SOFTFP
-    case IR_MIN: case IR_MAX:
-      if ((ir+1)->o != IR_HIOP) break;
-#endif
     /* fallthrough */
     /* C calls evict all scratch regs and return results in RID_RET. */
     case IR_SNEW: case IR_XSNEW: case IR_NEWREF: case IR_BUFPUT:
       if (REGARG_NUMGPR < 3 && as->evenspill < 3)
 	as->evenspill = 3;  /* lj_str_new and lj_tab_newkey need 3 args. */
-#if LJ_TARGET_X86 && LJ_HASFFI
-      if (0) {
-    case IR_CNEW:
-	if (ir->op2 != REF_NIL && as->evenspill < 4)
-	  as->evenspill = 4;  /* lj_cdata_newv needs 4 args. */
-      }
-      /* fallthrough */
-#else
       /* fallthrough */
     case IR_CNEW:
-#endif
       /* fallthrough */
     case IR_TNEW: case IR_TDUP: case IR_CNEWI: case IR_TOSTR:
     case IR_BUFSTR:
@@ -2363,46 +2232,26 @@ static void asm_setup_regsp(ASMState *as)
       if (inloop)
 	as->modset = RSET_SCRATCH;
       break;
-#if !LJ_SOFTFP
 #if !LJ_TARGET_X86ORX64
     case IR_LDEXP:
 #endif
-#endif
       /* fallthrough */
     case IR_POW:
-      if (!LJ_SOFTFP && irt_isnum(ir->t)) {
+      if (irt_isnum(ir->t)) {
 	if (inloop)
 	  as->modset |= RSET_SCRATCH;
-#if LJ_TARGET_X86
-	if (irt_isnum(IR(ir->op2)->t)) {
-	  if (as->evenspill < 4)  /* Leave room to call pow(). */
-	    as->evenspill = 4;
-	}
-	break;
-#else
 	ir->prev = REGSP_HINT(RID_FPRET);
 	continue;
-#endif
       }
       /* fallthrough */ /* for integer POW */
     case IR_DIV: case IR_MOD:
-      if ((LJ_64 && LJ_SOFTFP) || !irt_isnum(ir->t)) {
+      if (!irt_isnum(ir->t)) {
 	ir->prev = REGSP_HINT(RID_RET);
 	if (inloop)
 	  as->modset |= (RSET_SCRATCH & RSET_GPR);
 	continue;
       }
       break;
-#if LJ_64 && LJ_SOFTFP
-    case IR_ADD: case IR_SUB: case IR_MUL:
-      if (irt_isnum(ir->t)) {
-	ir->prev = REGSP_HINT(RID_RET);
-	if (inloop)
-	  as->modset |= (RSET_SCRATCH & RSET_GPR);
-	continue;
-      }
-      break;
-#endif
     case IR_FPMATH:
 #if LJ_TARGET_X86ORX64
       if (ir->op2 <= IRFPM_TRUNC) {
@@ -2417,12 +2266,8 @@ static void asm_setup_regsp(ASMState *as)
 #endif
       if (inloop)
 	as->modset |= RSET_SCRATCH;
-#if LJ_TARGET_X86
-      break;
-#else
       ir->prev = REGSP_HINT(RID_FPRET);
       continue;
-#endif
 #if LJ_TARGET_X86ORX64
     /* Non-constant shift counts need to be in RID_ECX on x86/x64. */
     case IR_BSHL: case IR_BSHR: case IR_BSAR:
@@ -2440,9 +2285,7 @@ static void asm_setup_regsp(ASMState *as)
     /* Do not propagate hints across type conversions or loads. */
     case IR_TOBIT:
     case IR_XLOAD:
-#if !LJ_TARGET_ARM
     case IR_ALOAD: case IR_HLOAD: case IR_ULOAD: case IR_VLOAD:
-#endif
       break;
     case IR_CONV:
       if (irt_isfp(ir->t) || (ir->op2 & IRCONV_SRCMASK) == IRT_NUM ||

@@ -115,28 +115,7 @@ enum { LJ_CONT_TAILCALL, LJ_CONT_FFI_CALLBACK };  /* Special continuations. */
 /* Macros to access and modify the C stack frame chain. */
 
 /* These definitions must match with the arch-specific *.dasc files. */
-#if LJ_TARGET_X86
-#if LJ_ABI_WIN
-#define CFRAME_OFS_ERRF		(19*4)
-#define CFRAME_OFS_NRES		(18*4)
-#define CFRAME_OFS_PREV		(17*4)
-#define CFRAME_OFS_L		(16*4)
-#define CFRAME_OFS_SEH		(9*4)
-#define CFRAME_OFS_PC		(6*4)
-#define CFRAME_OFS_MULTRES	(5*4)
-#define CFRAME_SIZE		(16*4)
-#define CFRAME_SHIFT_MULTRES	0
-#else
-#define CFRAME_OFS_ERRF		(15*4)
-#define CFRAME_OFS_NRES		(14*4)
-#define CFRAME_OFS_PREV		(13*4)
-#define CFRAME_OFS_L		(12*4)
-#define CFRAME_OFS_PC		(6*4)
-#define CFRAME_OFS_MULTRES	(5*4)
-#define CFRAME_SIZE		(12*4)
-#define CFRAME_SHIFT_MULTRES	0
-#endif
-#elif LJ_TARGET_X64
+#if LJ_TARGET_X64
 #if LJ_ABI_WIN
 #define CFRAME_OFS_PREV		(13*8)
 #if LJ_GC64
@@ -178,19 +157,6 @@ enum { LJ_CONT_TAILCALL, LJ_CONT_FFI_CALLBACK };  /* Special continuations. */
 #define CFRAME_SIZE_JIT		(CFRAME_SIZE + 16)
 #define CFRAME_SHIFT_MULTRES	0
 #endif
-#elif LJ_TARGET_ARM
-#define CFRAME_OFS_ERRF		24
-#define CFRAME_OFS_NRES		20
-#define CFRAME_OFS_PREV		16
-#define CFRAME_OFS_L		12
-#define CFRAME_OFS_PC		8
-#define CFRAME_OFS_MULTRES	4
-#if LJ_ARCH_HASFPU
-#define CFRAME_SIZE		128
-#else
-#define CFRAME_SIZE		64
-#endif
-#define CFRAME_SHIFT_MULTRES	3
 #elif LJ_TARGET_ARM64
 #define CFRAME_OFS_ERRF		36
 #define CFRAME_OFS_NRES		40
@@ -200,72 +166,8 @@ enum { LJ_CONT_TAILCALL, LJ_CONT_FFI_CALLBACK };  /* Special continuations. */
 #define CFRAME_OFS_MULTRES	32
 #define CFRAME_SIZE		208
 #define CFRAME_SHIFT_MULTRES	3
-#elif LJ_TARGET_PPC
-#if LJ_TARGET_XBOX360
-#define CFRAME_OFS_ERRF		424
-#define CFRAME_OFS_NRES		420
-#define CFRAME_OFS_PREV		400
-#define CFRAME_OFS_L		416
-#define CFRAME_OFS_PC		412
-#define CFRAME_OFS_MULTRES	408
-#define CFRAME_SIZE		384
-#define CFRAME_SHIFT_MULTRES	3
-#elif LJ_ARCH_PPC32ON64
-#define CFRAME_OFS_ERRF		472
-#define CFRAME_OFS_NRES		468
-#define CFRAME_OFS_PREV		448
-#define CFRAME_OFS_L		464
-#define CFRAME_OFS_PC		460
-#define CFRAME_OFS_MULTRES	456
-#define CFRAME_SIZE		400
-#define CFRAME_SHIFT_MULTRES	3
 #else
-#define CFRAME_OFS_ERRF		48
-#define CFRAME_OFS_NRES		44
-#define CFRAME_OFS_PREV		40
-#define CFRAME_OFS_L		36
-#define CFRAME_OFS_PC		32
-#define CFRAME_OFS_MULTRES	28
-#define CFRAME_SIZE		(LJ_ARCH_HASFPU ? 272 : 128)
-#define CFRAME_SHIFT_MULTRES	3
-#endif
-#elif LJ_TARGET_MIPS32
-#if LJ_ARCH_HASFPU
-#define CFRAME_OFS_ERRF		124
-#define CFRAME_OFS_NRES		120
-#define CFRAME_OFS_PREV		116
-#define CFRAME_OFS_L		112
-#define CFRAME_SIZE		112
-#else
-#define CFRAME_OFS_ERRF		76
-#define CFRAME_OFS_NRES		72
-#define CFRAME_OFS_PREV		68
-#define CFRAME_OFS_L		64
-#define CFRAME_SIZE		64
-#endif
-#define CFRAME_OFS_PC		20
-#define CFRAME_OFS_MULTRES	16
-#define CFRAME_SHIFT_MULTRES	3
-#elif LJ_TARGET_MIPS64
-#if LJ_ARCH_HASFPU
-#define CFRAME_OFS_ERRF		188
-#define CFRAME_OFS_NRES		184
-#define CFRAME_OFS_PREV		176
-#define CFRAME_OFS_L		168
-#define CFRAME_OFS_PC		160
-#define CFRAME_SIZE		192
-#else
-#define CFRAME_OFS_ERRF		124
-#define CFRAME_OFS_NRES		120
-#define CFRAME_OFS_PREV		112
-#define CFRAME_OFS_L		104
-#define CFRAME_OFS_PC		96
-#define CFRAME_SIZE		128
-#endif
-#define CFRAME_OFS_MULTRES	0
-#define CFRAME_SHIFT_MULTRES	3
-#else
-#error "Missing CFRAME_* definitions for this architecture"
+#error "Missing CFRAME_* definitions for this architecture (only x64 and arm64 are available; obsolete backends removed in Stage B)"
 #endif
 
 #ifndef CFRAME_SIZE_JIT

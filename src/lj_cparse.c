@@ -789,13 +789,7 @@ static CPDeclIdx cp_push(CPDecl *decl, CTInfo info, CTSize size)
 static void cp_push_attributes(CPDecl *decl)
 {
   CType *ct = &decl->stack[decl->pos];
-  if (ctype_isfunc(ct->info)) {  /* Ok to modify in-place. */
-#if LJ_TARGET_X86
-    if ((decl->fattr & CTFP_CCONV))
-      ct->info = (ct->info & (CTMASK_NUM|CTF_VARARG|CTMASK_CID)) +
-		 (decl->fattr & ~CTMASK_CID);
-#endif
-  } else {
+  if (!ctype_isfunc(ct->info)) {
     if ((decl->attr & CTFP_ALIGNED) && !(decl->mode & CPARSE_MODE_FIELD))
       cp_push(decl, CTINFO(CT_ATTRIB, CTATTRIB(CTA_ALIGN)),
 	      ctype_align(decl->attr));
@@ -1098,14 +1092,6 @@ static void cp_decl_gccattribute(CPState *cp, CPDecl *decl)
 		"\006packed" "\012__packed__"
 		"\004mode" "\010__mode__"
 		"\013vector_size" "\017__vector_size__"
-#if LJ_TARGET_X86
-		"\007regparm" "\013__regparm__"
-		"\005cdecl"  "\011__cdecl__"
-		"\010thiscall" "\014__thiscall__"
-		"\010fastcall" "\014__fastcall__"
-		"\007stdcall" "\013__stdcall__"
-		"\012sseregparm" "\016__sseregparm__"
-#endif
 	      )) {
       case 0: case 1: /* aligned */
 	cp_decl_align(cp, decl);
@@ -1122,32 +1108,6 @@ static void cp_decl_gccattribute(CPState *cp, CPDecl *decl)
 	  if (vsize) CTF_INSERT(decl->attr, VSIZEP, lj_fls(vsize));
 	}
 	break;
-#if LJ_TARGET_X86
-      case 8: case 9: /* regparm */
-	CTF_INSERT(decl->fattr, REGPARM, cp_decl_sizeattr(cp));
-	decl->fattr |= CTFP_CCONV;
-	break;
-      case 10: case 11: /* cdecl */
-	CTF_INSERT(decl->fattr, CCONV, CTCC_CDECL);
-	decl->fattr |= CTFP_CCONV;
-	break;
-      case 12: case 13: /* thiscall */
-	CTF_INSERT(decl->fattr, CCONV, CTCC_THISCALL);
-	decl->fattr |= CTFP_CCONV;
-	break;
-      case 14: case 15: /* fastcall */
-	CTF_INSERT(decl->fattr, CCONV, CTCC_FASTCALL);
-	decl->fattr |= CTFP_CCONV;
-	break;
-      case 16: case 17: /* stdcall */
-	CTF_INSERT(decl->fattr, CCONV, CTCC_STDCALL);
-	decl->fattr |= CTFP_CCONV;
-	break;
-      case 18: case 19: /* sseregparm */
-	decl->fattr |= CTF_SSEREGPARM;
-	decl->fattr |= CTFP_CCONV;
-	break;
-#endif
       default:  /* Skip all other attributes. */
 	goto skip_attr;
       }
@@ -1200,10 +1160,6 @@ static void cp_decl_attributes(CPState *cp, CPDecl *decl)
     case CTOK_ASM: cp_decl_asm(cp, decl); continue;
     case CTOK_DECLSPEC: cp_decl_msvcattribute(cp, decl); continue;
     case CTOK_CCDECL:
-#if LJ_TARGET_X86
-      CTF_INSERT(decl->fattr, CCONV, cp->ct->size);
-      decl->fattr |= CTFP_CCONV;
-#endif
       break;
     case CTOK_PTRSZ:
 #if LJ_64
@@ -1260,19 +1216,6 @@ static CTSize cp_field_align(CPState *cp, CType *ct, CTInfo info)
 {
   CTSize align = ctype_align(info);
   UNUSED(cp); UNUSED(ct);
-#if (LJ_TARGET_X86 && !LJ_ABI_WIN) || (LJ_TARGET_ARM && __APPLE__)
-  /* The SYSV i386 and iOS ABIs limit alignment of non-vector fields to 2^2. */
-  if (align > 2 && !(info & CTFP_ALIGNED)) {
-    if (ctype_isarray(info) && !(info & CTF_VECTOR)) {
-      do {
-	ct = ctype_rawchild(cp->cts, ct);
-	info = ct->info;
-      } while (ctype_isarray(info) && !(info & CTF_VECTOR));
-    }
-    if (ctype_isnum(info) || ctype_isenum(info))
-      align = 2;
-  }
-#endif
   return align;
 }
 

@@ -55,7 +55,7 @@ typedef uint32_t RegSP;
 /* Bitset for registers. 32 registers suffice for most architectures.
 ** Note that one set holds bits for both GPRs and FPRs.
 */
-#if LJ_TARGET_PPC || LJ_TARGET_MIPS || LJ_TARGET_ARM64
+#if LJ_TARGET_ARM64
 typedef uint64_t RegSet;
 #define RSET_BITS		6
 #define rset_picktop_(rs)	((Reg)lj_fls64(rs))
@@ -133,18 +133,12 @@ typedef uint32_t RegCost;
 
 /* -- Target-specific definitions ----------------------------------------- */
 
-#if LJ_TARGET_X86ORX64
+#if LJ_TARGET_X64
 #include "lj_target_x86.h"
-#elif LJ_TARGET_ARM
-#include "lj_target_arm.h"
 #elif LJ_TARGET_ARM64
 #include "lj_target_arm64.h"
-#elif LJ_TARGET_PPC
-#include "lj_target_ppc.h"
-#elif LJ_TARGET_MIPS
-#include "lj_target_mips.h"
 #else
-#error "Missing include for target CPU"
+#error "Missing include for target CPU (only x64 and arm64 are available; obsolete backends removed in Stage B)"
 #endif
 
 #ifdef EXITSTUBS_PER_GROUP

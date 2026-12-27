@@ -268,14 +268,6 @@ typedef struct CTState {
 
 /* -- Predefined types ---------------------------------------------------- */
 
-/* Target-dependent types. */
-#if LJ_TARGET_PPC
-#define CTTYDEFP(_) \
-  _(LINT32,		4,	CT_NUM, CTF_LONG|CTALIGN(2))
-#else
-#define CTTYDEFP(_)
-#endif
-
 #define CTF_LONG_IF8		(CTF_LONG * (sizeof(long) == 8))
 
 /* Common types. */
@@ -305,7 +297,6 @@ typedef struct CTState {
   _(P_UINT8,	CTSIZE_PTR,	CT_PTR, CTALIGN_PTR|CTID_UINT8) \
   _(A_CCHAR,		-1,	CT_ARRAY, CTF_CONST|CTALIGN(0)|CTID_CCHAR) \
   _(CTYPEID,		4,	CT_ENUM, CTALIGN(2)|CTID_INT32) \
-  CTTYDEFP(_) \
   /* End of type list. */
 
 /* Public predefined type IDs. */
@@ -328,8 +319,6 @@ CTTYDEF(CTTYIDDEF)
 
 #if LJ_ABI_WIN
 #define CTID_WCHAR	CTID_UINT16
-#elif LJ_TARGET_PPC
-#define CTID_WCHAR	CTID_LINT32
 #else
 #define CTID_WCHAR	CTID_INT32
 #endif

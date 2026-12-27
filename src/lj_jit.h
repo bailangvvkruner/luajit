@@ -28,45 +28,10 @@
 
 #define JIT_F_CPUSTRING		"\4SSE3\6SSE4.1\4BMI2"
 
-#elif LJ_TARGET_ARM
+#elif LJ_TARGET_ARM64
 
-#define JIT_F_ARMV6_		(JIT_F_CPU << 0)
-#define JIT_F_ARMV6T2_		(JIT_F_CPU << 1)
-#define JIT_F_ARMV7		(JIT_F_CPU << 2)
-#define JIT_F_ARMV8		(JIT_F_CPU << 3)
-#define JIT_F_VFPV2		(JIT_F_CPU << 4)
-#define JIT_F_VFPV3		(JIT_F_CPU << 5)
-
-#define JIT_F_ARMV6		(JIT_F_ARMV6_|JIT_F_ARMV6T2_|JIT_F_ARMV7|JIT_F_ARMV8)
-#define JIT_F_ARMV6T2		(JIT_F_ARMV6T2_|JIT_F_ARMV7|JIT_F_ARMV8)
-#define JIT_F_VFP		(JIT_F_VFPV2|JIT_F_VFPV3)
-
-#define JIT_F_CPUSTRING		"\5ARMv6\7ARMv6T2\5ARMv7\5ARMv8\5VFPv2\5VFPv3"
-
-#elif LJ_TARGET_PPC
-
-#define JIT_F_SQRT		(JIT_F_CPU << 0)
-#define JIT_F_ROUND		(JIT_F_CPU << 1)
-
-#define JIT_F_CPUSTRING		"\4SQRT\5ROUND"
-
-#elif LJ_TARGET_MIPS
-
-#define JIT_F_MIPSXXR2		(JIT_F_CPU << 0)
-
-#if LJ_TARGET_MIPS32
-#if LJ_TARGET_MIPSR6
-#define JIT_F_CPUSTRING		"\010MIPS32R6"
-#else
-#define JIT_F_CPUSTRING		"\010MIPS32R2"
-#endif
-#else
-#if LJ_TARGET_MIPSR6
-#define JIT_F_CPUSTRING		"\010MIPS64R6"
-#else
-#define JIT_F_CPUSTRING		"\010MIPS64R2"
-#endif
-#endif
+/* No optional CPU features to detect (for now). */
+#define JIT_F_CPUSTRING		""
 
 #else
 
@@ -196,7 +161,6 @@ typedef uint32_t SnapEntry;
 #define SNAP_FRAME		0x010000	/* Frame slot. */
 #define SNAP_CONT		0x020000	/* Continuation slot. */
 #define SNAP_NORESTORE		0x040000	/* No need to restore slot. */
-#define SNAP_SOFTFPNUM		0x080000	/* Soft-float number. */
 #define SNAP_KEYINDEX		0x100000	/* Traversal key index. */
 LJ_STATIC_ASSERT(SNAP_FRAME == TREF_FRAME);
 LJ_STATIC_ASSERT(SNAP_CONT == TREF_CONT);
@@ -376,61 +340,37 @@ enum {
 };
 
 enum {
-#if LJ_TARGET_X64 || LJ_TARGET_MIPS64
+#if LJ_TARGET_X64
   LJ_K64_M2P64,		/* -2^64 */
 #endif
 #if LJ_TARGET_X86ORX64
   LJ_K64_TOBIT,		/* 2^52 + 2^51 */
   LJ_K64_2P64,		/* 2^64 */
 #endif
-#if LJ_TARGET_MIPS64
-  LJ_K64_2P63,		/* 2^63 */
-#endif
-#if LJ_TARGET_MIPS
-  LJ_K64_2P31,		/* 2^31 */
-#endif
-#if LJ_TARGET_ARM64 || LJ_TARGET_MIPS64
+#if LJ_TARGET_ARM64
   LJ_K64_VM_EXIT_HANDLER,
   LJ_K64_VM_EXIT_INTERP,
 #endif
   LJ_K64__MAX,
 };
-#define LJ_K64__USED	(LJ_TARGET_X86ORX64 || LJ_TARGET_ARM64 || LJ_TARGET_MIPS)
+#define LJ_K64__USED	(LJ_TARGET_X86ORX64 || LJ_TARGET_ARM64)
 
 enum {
-#if LJ_TARGET_X86ORX64 || LJ_TARGET_MIPS64
+#if LJ_TARGET_X86ORX64
   LJ_K32_M2P64,		/* -2^64 */
-#endif
-#if LJ_TARGET_MIPS64
-  LJ_K32_2P63,		/* 2^63 */
-#endif
-#if LJ_TARGET_PPC
-  LJ_K32_2P52_2P31,	/* 2^52 + 2^31 */
-  LJ_K32_2P52,		/* 2^52 */
-#endif
-#if LJ_TARGET_PPC
-  LJ_K32_2P31,		/* 2^31 */
-#endif
-#if LJ_TARGET_PPC || LJ_TARGET_MIPS32
-  LJ_K32_VM_EXIT_HANDLER,
-  LJ_K32_VM_EXIT_INTERP,
 #endif
   LJ_K32__MAX
 };
-#define LJ_K32__USED	(LJ_TARGET_X86ORX64 || LJ_TARGET_PPC || LJ_TARGET_MIPS)
+#define LJ_K32__USED	(LJ_TARGET_X86ORX64)
 
 /* Get 16 byte aligned pointer to SIMD constant. */
 #define LJ_KSIMD(J, n) \
   ((TValue *)(((intptr_t)&J->ksimd[2*(n)] + 15) & ~(intptr_t)15))
 
-/* Set/reset flag to activate the SPLIT pass for the current trace. */
-#if LJ_SOFTFP32 || (LJ_32 && LJ_HASFFI)
-#define lj_needsplit(J)		(J->needsplit = 1)
-#define lj_resetsplit(J)	(J->needsplit = 0)
-#else
+/* The 32-bit/soft-float SPLIT pass was removed in Stage B; x64/arm64 don't
+** need it (all supported integer/floating-point operations are native).
+*/
 #define lj_needsplit(J)		UNUSED(J)
-#define lj_resetsplit(J)	UNUSED(J)
-#endif
 
 /* Fold state is used to fold instructions on-the-fly. */
 typedef struct FoldState {
@@ -491,9 +431,6 @@ typedef struct jit_State {
   MSize sizesnapmap;	/* Size of temp. snapshot map buffer. */
 
   PostProc postproc;	/* Required post-processing after execution. */
-#if LJ_SOFTFP32 || (LJ_32 && LJ_HASFFI)
-  uint8_t needsplit;	/* Need SPLIT pass. */
-#endif
   uint8_t retryrec;	/* Retry recording. */
   uint8_t xi_trace;	/* Current trace is an XI-built trace. */
   void *xi_tmp;		/* Scratch allocation for XI trace builder. */

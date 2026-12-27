@@ -779,17 +779,8 @@ LJLIB_CF(ffi_abi)	LJLIB_REC(.)
 #else
     "\00532bit"
 #endif
-#if LJ_ARCH_HASFPU
     "\003fpu"
-#endif
-#if LJ_ABI_SOFTFP
-    "\006softfp"
-#else
     "\006hardfp"
-#endif
-#if LJ_ABI_EABI
-    "\004eabi"
-#endif
 #if LJ_ABI_WIN
     "\003win"
 #endif

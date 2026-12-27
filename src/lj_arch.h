@@ -14,23 +14,16 @@
 #define LUAJIT_LE	0
 #define LUAJIT_BE	1
 
-/* Target architectures. */
-#define LUAJIT_ARCH_X86		1
-#define LUAJIT_ARCH_x86		1
+/* Target architectures.
+** Experimental v3 platform baseline Stage B: the obsolete x86, arm (32-bit),
+** ppc and mips/mips64 target IDs and backends were removed. Only x64 and
+** arm64 remain in this tree. This is not #1092 consensus and does not claim
+** upstream removal.
+*/
 #define LUAJIT_ARCH_X64		2
 #define LUAJIT_ARCH_x64		2
-#define LUAJIT_ARCH_ARM		3
-#define LUAJIT_ARCH_arm		3
 #define LUAJIT_ARCH_ARM64	4
 #define LUAJIT_ARCH_arm64	4
-#define LUAJIT_ARCH_PPC		5
-#define LUAJIT_ARCH_ppc		5
-#define LUAJIT_ARCH_MIPS	6
-#define LUAJIT_ARCH_mips	6
-#define LUAJIT_ARCH_MIPS32	6
-#define LUAJIT_ARCH_mips32	6
-#define LUAJIT_ARCH_MIPS64	7
-#define LUAJIT_ARCH_mips64	7
 
 /* Target OS. */
 #define LUAJIT_OS_OTHER		0
@@ -51,30 +44,35 @@
 /* Select native target if no target defined. */
 #ifndef LUAJIT_TARGET
 
-#if defined(__i386) || defined(__i386__) || defined(_M_IX86)
-#define LUAJIT_TARGET	LUAJIT_ARCH_X86
-#elif defined(__x86_64__) || defined(__x86_64) || defined(_M_X64) || defined(_M_AMD64)
+#if defined(__x86_64__) || defined(__x86_64) || defined(_M_X64) || defined(_M_AMD64)
 #define LUAJIT_TARGET	LUAJIT_ARCH_X64
-#elif defined(__arm__) || defined(__arm) || defined(__ARM__) || defined(__ARM)
-#define LUAJIT_TARGET	LUAJIT_ARCH_ARM
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #define LUAJIT_TARGET	LUAJIT_ARCH_ARM64
-#elif defined(__ppc__) || defined(__ppc) || defined(__PPC__) || defined(__PPC) || defined(__powerpc__) || defined(__powerpc) || defined(__POWERPC__) || defined(__POWERPC) || defined(_M_PPC)
-#define LUAJIT_TARGET	LUAJIT_ARCH_PPC
+#elif defined(__i386) || defined(__i386__) || defined(_M_IX86)
+#error "Obsolete target 'x86' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus); backend files are gone, only x64 and arm64 are available"
+#elif defined(__arm__) || defined(__arm) || defined(__ARM__) || defined(__ARM)
+#error "Obsolete target 'arm' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus); backend files are gone, only x64 and arm64 are available"
+#elif defined(__ppc__) || defined(__ppc) || defined(__PPC__) || defined(__PPC) || \
+      defined(__powerpc__) || defined(__powerpc) || defined(__POWERPC__) || defined(__POWERPC) || defined(_M_PPC)
+#error "Obsolete target 'ppc' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus); backend files are gone, only x64 and arm64 are available"
 #elif defined(__mips64__) || defined(__mips64) || defined(__MIPS64__) || defined(__MIPS64)
-#define LUAJIT_TARGET	LUAJIT_ARCH_MIPS64
+#error "Obsolete target 'mips64' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus); backend files are gone, only x64 and arm64 are available"
 #elif defined(__mips__) || defined(__mips) || defined(__MIPS__) || defined(__MIPS)
-#define LUAJIT_TARGET	LUAJIT_ARCH_MIPS32
+#error "Obsolete target 'mips' was removed by the experimental v3 platform baseline policy (Stage B; not #1092 consensus); backend files are gone, only x64 and arm64 are available"
 #else
 #error "Architecture not supported (in this version), see: https://luajit.org/status.html#architectures"
 #endif
 
 #endif
 
+#if LUAJIT_TARGET != LUAJIT_ARCH_X64 && LUAJIT_TARGET != LUAJIT_ARCH_ARM64
+#error "Unsupported target architecture (obsolete x86/arm/ppc/mips/mips64 backends were removed in Stage B; only x64 and arm64 are available)"
+#endif
+
 /* Select native OS if no target OS defined. */
 #ifndef LUAJIT_OS
 
-#if defined(_WIN32) && !defined(_XBOX_VER)
+#if defined(_WIN32)
 #define LUAJIT_OS	LUAJIT_OS_WINDOWS
 #elif defined(__linux__)
 #define LUAJIT_OS	LUAJIT_OS_LINUX
@@ -133,11 +131,6 @@
 #define LJ_TARGET_IOS		0
 #endif
 
-#ifdef __CELLOS_LV2__
-#define LJ_TARGET_PS3		1
-#define LJ_TARGET_CONSOLE	1
-#endif
-
 #ifdef __ORBIS__
 #define LJ_TARGET_PS4		1
 #define LJ_TARGET_CONSOLE	1
@@ -150,16 +143,6 @@
 #define LJ_TARGET_CONSOLE	1
 #undef NULL
 #define NULL ((void*)0)
-#endif
-
-#ifdef __psp2__
-#define LJ_TARGET_PSVITA	1
-#define LJ_TARGET_CONSOLE	1
-#endif
-
-#if _XBOX_VER >= 200
-#define LJ_TARGET_XBOX360	1
-#define LJ_TARGET_CONSOLE	1
 #endif
 
 #ifdef _DURANGO
@@ -185,21 +168,7 @@
 /* -- Arch-specific settings ---------------------------------------------- */
 
 /* Set target architecture properties. */
-#if LUAJIT_TARGET == LUAJIT_ARCH_X86
-
-#define LJ_ARCH_NAME		"x86"
-#define LJ_ARCH_BITS		32
-#define LJ_ARCH_ENDIAN		LUAJIT_LE
-#define LJ_TARGET_X86		1
-#define LJ_TARGET_X86ORX64	1
-#define LJ_TARGET_EHRETREG	0
-#define LJ_TARGET_EHRAREG	8
-#define LJ_TARGET_MASKSHIFT	1
-#define LJ_TARGET_MASKROT	1
-#define LJ_TARGET_UNALIGNED	1
-#define LJ_ARCH_NUMMODE		LJ_NUMMODE_SINGLE_DUAL
-
-#elif LUAJIT_TARGET == LUAJIT_ARCH_X64
+#if LUAJIT_TARGET == LUAJIT_ARCH_X64
 
 #define LJ_ARCH_NAME		"x64"
 #define LJ_ARCH_BITS		64
@@ -215,8 +184,8 @@
 #define LJ_ARCH_NUMMODE		LJ_NUMMODE_SINGLE_DUAL
 #ifndef LUAJIT_DISABLE_GC64
 #define LJ_TARGET_GC64		1
-#elif LJ_TARGET_OSX
-#error "macOS requires GC64 -- don't disable it"
+#else
+#error "Legacy non-GC64 x64 target was removed in experimental v3 platform baseline Stage B (vm_x86.dasc deleted); use the default GC64 x64 build"
 #endif
 
 #if !defined(LJ_ABI_BRANCH_TRACK) && (__CET__ & 1) && \
@@ -240,39 +209,6 @@
 ** CPUs use a (non-enforcing) shadow stack for return branch prediction).
 */
 #define LJ_ABI_SHADOW_STACK	1
-#endif
-
-#elif LUAJIT_TARGET == LUAJIT_ARCH_ARM
-
-#define LJ_ARCH_NAME		"arm"
-#define LJ_ARCH_BITS		32
-#define LJ_ARCH_ENDIAN		LUAJIT_LE
-#if !defined(LJ_ARCH_HASFPU) && __SOFTFP__
-#define LJ_ARCH_HASFPU		0
-#endif
-#if !defined(LJ_ABI_SOFTFP) && !__ARM_PCS_VFP
-#define LJ_ABI_SOFTFP		1
-#endif
-#define LJ_ABI_EABI		1
-#define LJ_TARGET_ARM		1
-#define LJ_TARGET_EHRETREG	0
-#define LJ_TARGET_EHRAREG	14
-#define LJ_TARGET_JUMPRANGE	25	/* +-2^25 = +-32MB */
-#define LJ_TARGET_MASKSHIFT	0
-#define LJ_TARGET_MASKROT	1
-#define LJ_TARGET_UNIFYROT	2	/* Want only IR_BROR. */
-#define LJ_ARCH_NUMMODE		LJ_NUMMODE_DUAL
-
-#if __ARM_ARCH >= 8 || __ARM_ARCH_8__ || __ARM_ARCH_8A__
-#define LJ_ARCH_VERSION		80
-#elif __ARM_ARCH == 7 || __ARM_ARCH_7__ || __ARM_ARCH_7A__ || __ARM_ARCH_7R__ || __ARM_ARCH_7S__ || __ARM_ARCH_7VE__
-#define LJ_ARCH_VERSION		70
-#elif __ARM_ARCH_6T2__
-#define LJ_ARCH_VERSION		61
-#elif __ARM_ARCH == 6 || __ARM_ARCH_6__ || __ARM_ARCH_6J__ || __ARM_ARCH_6K__ || __ARM_ARCH_6Z__ || __ARM_ARCH_6ZK__
-#define LJ_ARCH_VERSION		60
-#else
-#define LJ_ARCH_VERSION		50
 #endif
 
 #elif LUAJIT_TARGET == LUAJIT_ARCH_ARM64
@@ -310,190 +246,17 @@
 
 #define LJ_ARCH_VERSION		80
 
-#elif LUAJIT_TARGET == LUAJIT_ARCH_PPC
-
-#ifndef LJ_ARCH_ENDIAN
-#if __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
-#define LJ_ARCH_ENDIAN		LUAJIT_LE
 #else
-#define LJ_ARCH_ENDIAN		LUAJIT_BE
-#endif
-#endif
-
-#if _LP64
-#define LJ_ARCH_BITS		64
-#if LJ_ARCH_ENDIAN == LUAJIT_LE
-#define LJ_ARCH_NAME		"ppc64le"
-#else
-#define LJ_ARCH_NAME		"ppc64"
-#endif
-#else
-#define LJ_ARCH_BITS		32
-#define LJ_ARCH_NAME		"ppc"
-
-#if !defined(LJ_ARCH_HASFPU)
-#if defined(_SOFT_FLOAT) || defined(_SOFT_DOUBLE)
-#define LJ_ARCH_HASFPU		0
-#else
-#define LJ_ARCH_HASFPU		1
-#endif
-#endif
-
-#if !defined(LJ_ABI_SOFTFP)
-#if defined(_SOFT_FLOAT) || defined(_SOFT_DOUBLE)
-#define LJ_ABI_SOFTFP		1
-#else
-#define LJ_ABI_SOFTFP		0
-#endif
-#endif
-#endif
-
-#if LJ_ABI_SOFTFP
-#define LJ_ARCH_NUMMODE		LJ_NUMMODE_DUAL
-#else
-#define LJ_ARCH_NUMMODE		LJ_NUMMODE_DUAL_SINGLE
-#endif
-
-#define LJ_TARGET_PPC		1
-#define LJ_TARGET_EHRETREG	3
-#define LJ_TARGET_EHRAREG	65
-#define LJ_TARGET_JUMPRANGE	25	/* +-2^25 = +-32MB */
-#define LJ_TARGET_MASKSHIFT	0
-#define LJ_TARGET_MASKROT	1
-#define LJ_TARGET_UNIFYROT	1	/* Want only IR_BROL. */
-
-#if LJ_TARGET_CONSOLE
-#define LJ_ARCH_PPC32ON64	1
-#define LJ_ARCH_NOFFI		1
-#elif LJ_ARCH_BITS == 64
-#error "No support for PPC64"
-#undef LJ_TARGET_PPC
-#endif
-
-#if _ARCH_PWR7
-#define LJ_ARCH_VERSION		70
-#elif _ARCH_PWR6
-#define LJ_ARCH_VERSION		60
-#elif _ARCH_PWR5X
-#define LJ_ARCH_VERSION		51
-#elif _ARCH_PWR5
-#define LJ_ARCH_VERSION		50
-#elif _ARCH_PWR4
-#define LJ_ARCH_VERSION		40
-#else
-#define LJ_ARCH_VERSION		0
-#endif
-#if _ARCH_PPCSQ
-#define LJ_ARCH_SQRT		1
-#endif
-#if _ARCH_PWR5X
-#define LJ_ARCH_ROUND		1
-#endif
-#if __PPU__
-#define LJ_ARCH_CELL		1
-#endif
-#if LJ_TARGET_XBOX360
-#define LJ_ARCH_XENON		1
-#endif
-
-#elif LUAJIT_TARGET == LUAJIT_ARCH_MIPS32 || LUAJIT_TARGET == LUAJIT_ARCH_MIPS64
-
-#if defined(__MIPSEL__) || defined(__MIPSEL) || defined(_MIPSEL)
-#if __mips_isa_rev >= 6
-#define LJ_TARGET_MIPSR6	1
-#define LJ_TARGET_UNALIGNED	1
-#endif
-#if LUAJIT_TARGET == LUAJIT_ARCH_MIPS32
-#if LJ_TARGET_MIPSR6
-#define LJ_ARCH_NAME		"mips32r6el"
-#else
-#define LJ_ARCH_NAME		"mipsel"
-#endif
-#else
-#if LJ_TARGET_MIPSR6
-#define LJ_ARCH_NAME		"mips64r6el"
-#else
-#define LJ_ARCH_NAME		"mips64el"
-#endif
-#endif
-#define LJ_ARCH_ENDIAN		LUAJIT_LE
-#else
-#if LUAJIT_TARGET == LUAJIT_ARCH_MIPS32
-#if LJ_TARGET_MIPSR6
-#define LJ_ARCH_NAME		"mips32r6"
-#else
-#define LJ_ARCH_NAME		"mips"
-#endif
-#else
-#if LJ_TARGET_MIPSR6
-#define LJ_ARCH_NAME		"mips64r6"
-#else
-#define LJ_ARCH_NAME		"mips64"
-#endif
-#endif
-#define LJ_ARCH_ENDIAN		LUAJIT_BE
-#endif
-
-#if !defined(LJ_ARCH_HASFPU)
-#ifdef __mips_soft_float
-#define LJ_ARCH_HASFPU		0
-#else
-#define LJ_ARCH_HASFPU		1
-#endif
-#endif
-
-#if !defined(LJ_ABI_SOFTFP)
-#ifdef __mips_soft_float
-#define LJ_ABI_SOFTFP		1
-#else
-#define LJ_ABI_SOFTFP		0
-#endif
-#endif
-
-#if LUAJIT_TARGET == LUAJIT_ARCH_MIPS32
-#define LJ_ARCH_BITS		32
-#define LJ_TARGET_MIPS32	1
-#else
-#define LJ_ARCH_BITS		64
-#define LJ_TARGET_MIPS64	1
-#define LJ_TARGET_GC64		1
-#endif
-#define LJ_TARGET_MIPS		1
-#define LJ_TARGET_EHRETREG	4
-#define LJ_TARGET_EHRAREG	31
-#define LJ_TARGET_JUMPRANGE	28	/* 2^28 = 256MB-aligned region */
-#define LJ_TARGET_MASKSHIFT	1
-#define LJ_TARGET_MASKROT	1
-#define LJ_TARGET_UNIFYROT	2	/* Want only IR_BROR. */
-#define LJ_ARCH_NUMMODE		LJ_NUMMODE_DUAL
-
-#if LJ_TARGET_MIPSR6
-#define LJ_ARCH_VERSION		60
-#elif _MIPS_ARCH_MIPS32R2 || _MIPS_ARCH_MIPS64R2
-#define LJ_ARCH_VERSION		20
-#else
-#define LJ_ARCH_VERSION		10
-#endif
-
-#else
-#error "No target architecture defined"
+#error "Unsupported target architecture (only x64 and arm64 are available; obsolete backends were removed in Stage B)"
 #endif
 
 /* -- Checks for requirements --------------------------------------------- */
 
 /* Check for minimum required compiler versions. */
 #if defined(__GNUC__)
-#if LJ_TARGET_X86
-#if (__GNUC__ < 3) || ((__GNUC__ == 3) && __GNUC_MINOR__ < 4)
-#error "Need at least GCC 3.4 or newer"
-#endif
-#elif LJ_TARGET_X64
+#if LJ_TARGET_X64
 #if __GNUC__ < 4
 #error "Need at least GCC 4.0 or newer"
-#endif
-#elif LJ_TARGET_ARM
-#if (__GNUC__ < 4) || ((__GNUC__ == 4) && __GNUC_MINOR__ < 2)
-#error "Need at least GCC 4.2 or newer"
 #endif
 #elif LJ_TARGET_ARM64
 #if __clang__
@@ -505,16 +268,6 @@
 #error "Need at least GCC 4.8 or newer"
 #endif
 #endif
-#elif !LJ_TARGET_PS3
-#if __clang__
-#if ((__clang_major__ < 3) || ((__clang_major__ == 3) && __clang_minor__ < 5))
-#error "Need at least Clang 3.5 or newer"
-#endif
-#else
-#if (__GNUC__ < 4) || ((__GNUC__ == 4) && __GNUC_MINOR__ < 3)
-#error "Need at least GCC 4.3 or newer"
-#endif
-#endif
 #endif
 #endif
 
@@ -524,48 +277,10 @@
 #if __USING_SJLJ_EXCEPTIONS__
 #error "Need a C compiler with native exception handling on x64"
 #endif
-#elif LJ_TARGET_ARM
-#if defined(__ARMEB__)
-#error "No support for big-endian ARM"
-#undef LJ_TARGET_ARM
-#endif
-#if __ARM_ARCH_6M__ || __ARM_ARCH_7M__ || __ARM_ARCH_7EM__
-#error "No support for Cortex-M CPUs"
-#undef LJ_TARGET_ARM
-#endif
-#if !(__ARM_EABI__ || LJ_TARGET_IOS)
-#error "Only ARM EABI or iOS 3.0+ ABI is supported"
-#undef LJ_TARGET_ARM
-#endif
 #elif LJ_TARGET_ARM64
 #if defined(_ILP32)
 #error "No support for ILP32 model on ARM64"
 #undef LJ_TARGET_ARM64
-#endif
-#elif LJ_TARGET_PPC
-#if defined(_LITTLE_ENDIAN) && (!defined(_BYTE_ORDER) || (_BYTE_ORDER == _LITTLE_ENDIAN))
-#error "No support for little-endian PPC32"
-#undef LJ_TARGET_PPC
-#endif
-#if defined(__NO_FPRS__) && !defined(_SOFT_FLOAT)
-#error "No support for PPC/e500, use LuaJIT 2.0"
-#undef LJ_TARGET_PPC
-#endif
-#elif LJ_TARGET_MIPS32
-#if !((defined(_MIPS_SIM_ABI32) && _MIPS_SIM == _MIPS_SIM_ABI32) || (defined(_ABIO32) && _MIPS_SIM == _ABIO32))
-#error "Only o32 ABI supported for MIPS32"
-#undef LJ_TARGET_MIPS
-#endif
-#if LJ_TARGET_MIPSR6
-/* Not that useful, since most available r6 CPUs are 64 bit. */
-#error "No support for MIPS32R6"
-#undef LJ_TARGET_MIPS
-#endif
-#elif LJ_TARGET_MIPS64
-#if !((defined(_MIPS_SIM_ABI64) && _MIPS_SIM == _MIPS_SIM_ABI64) || (defined(_ABI64) && _MIPS_SIM == _ABI64))
-/* MIPS32ON64 aka n32 ABI support might be desirable, but difficult. */
-#error "Only n64 ABI supported for MIPS64"
-#undef LJ_TARGET_MIPS
 #endif
 #endif
 #endif
@@ -633,24 +348,15 @@
 #elif LJ_TARGET_POSIX
 #define LJ_HASPROFILE		1
 #define LJ_PROFILE_SIGPROF	1
-#elif LJ_TARGET_PS3
-#define LJ_HASPROFILE		1
-#define LJ_PROFILE_PTHREAD	1
-#elif LJ_TARGET_WINDOWS || LJ_TARGET_XBOX360
+#elif LJ_TARGET_WINDOWS
 #define LJ_HASPROFILE		1
 #define LJ_PROFILE_WTHREAD	1
 #else
 #define LJ_HASPROFILE		0
 #endif
 
-#ifndef LJ_ARCH_HASFPU
+/* x64 and arm64 always use hardware floating point / hard-float ABI. */
 #define LJ_ARCH_HASFPU		1
-#endif
-#ifndef LJ_ABI_SOFTFP
-#define LJ_ABI_SOFTFP		0
-#endif
-#define LJ_SOFTFP		(!LJ_ARCH_HASFPU)
-#define LJ_SOFTFP32		(LJ_SOFTFP && LJ_32)
 
 #ifndef LJ_ABI_PAUTH
 #define LJ_ABI_PAUTH		0
@@ -685,7 +391,7 @@
 #endif
 
 /* Various workarounds for embedded operating systems or weak C runtimes. */
-#if defined(__ANDROID__) || defined(__symbian__) || LJ_TARGET_XBOX360 || LJ_TARGET_WINDOWS
+#if defined(__ANDROID__) || LJ_TARGET_WINDOWS
 #define LUAJIT_NO_LOG2
 #endif
 #if LJ_TARGET_CONSOLE || (LJ_TARGET_IOS && __IPHONE_OS_VERSION_MIN_REQUIRED >= __IPHONE_8_0)
@@ -710,7 +416,7 @@ extern void *LJ_WIN_LOADLIBA(const char *path);
 #endif
 #endif
 
-#if defined(LUAJIT_NO_UNWIND) || __GNU_COMPACT_EH__ || defined(__symbian__) || LJ_TARGET_IOS || LJ_TARGET_PS3 || LJ_TARGET_PS4 || LJ_TARGET_PS5
+#if defined(LUAJIT_NO_UNWIND) || __GNU_COMPACT_EH__ || LJ_TARGET_IOS || LJ_TARGET_PS4 || LJ_TARGET_PS5
 #define LJ_NO_UNWIND		1
 #endif
 
@@ -720,7 +426,7 @@ extern void *LJ_WIN_LOADLIBA(const char *path);
 #define LJ_UNWIND_EXT		0
 #endif
 
-#if LJ_UNWIND_EXT && LJ_HASJIT && !LJ_TARGET_ARM && !(LJ_ABI_WIN && LJ_TARGET_X86)
+#if LJ_UNWIND_EXT && LJ_HASJIT
 #define LJ_UNWIND_JIT		1
 #else
 #define LJ_UNWIND_JIT		0
