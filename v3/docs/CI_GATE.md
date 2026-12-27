@@ -13,12 +13,13 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current code base for this document is `v3-integ` at `a21c347` (XI-SSA M2 +
-preload tooling + selfhost standalone seed M0a/M0b + platform policy Stage A
-merged; docs/cleanup afterward). Counts below
-were measured directly from that tree; runtime pass results are marked as
-reported by implementation/independent verification runs or the lead remote
-validation.
+Current code base for this document is `v3-integ` after the XI preload fix and
+independent preload harness merge (`eebe86b`; XI-SSA M2 + preload tooling/fixes,
+selfhost standalone seed M0a/M0b, and platform policy Stage A merged;
+docs/cleanup afterward). Counts below were measured directly from the current
+tree; runtime pass results are marked as reported by
+implementation/independent verification runs or the lead remote validation
+(historical snapshots are labeled with their commits).
 
 Concurrency/lock/timeout expectations: the scripts are strictly serial
 internally and do not acquire a lock themselves. On a shared builder or CI
@@ -105,19 +106,19 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The current tree has **53 scripts**:
+`pattern_redos.lua`). The current tree has **54 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 + `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
 `global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
-`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 7
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 8
 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`,
-`xi_ssa_m1_diff`, `xi_ssa_m2_diff`).
+`xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`).
 The two internal benchmarks are `pattern_bench.lua` and
-`global_plus_microbench.lua`; default gate runs all 53 in both modes
-(106 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 51 in both
-modes (102 invocations) and prints `SKIP` lines for the two benchmarks.
+`global_plus_microbench.lua`; default gate runs all 54 in both modes
+(108 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 52 in both
+modes (104 invocations) and prints `SKIP` lines for the two benchmarks.
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
 default and `-joff` modes; mismatches fail the gate. `v3/tests/jit_*.lua` has
 **9 tests** at base (see section 2 order 5): they run in default and `-joff`
@@ -169,7 +170,7 @@ Modes:
 - Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
   `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
   `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
-  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 48 non-benchmark
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 52 non-benchmark
   `test/v3/*.lua` scripts in default + `-joff` (internal benchmarks print
   `SKIP`).
 
@@ -202,16 +203,17 @@ Notes:
   `global_plus_linter.lua` whose exact captured child stdio would be
   contaminated by recover-mode UBSan stderr), `instr_*.lua` /
   `fix_instr_*.lua`,
-  `serializer_*.lua`, explicit syntax list (`test_audit_subset.lua`,
+  `serializer_*.lua`, `xi_ssa_*.lua`, explicit syntax list (`test_audit_subset.lua`,
   `test_compound3.lua`, `test_idiv_bitmm.lua`, `test_namedvararg.lua`,
   `test_syntax_edges.lua`), `ctfe_core.lua`, `run_gc_tests.lua`, and
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 54 files x 2 modes (including
-  the seven `xi_ssa_*.lua` files); `ctfe_memory.lua`,
-  `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and `dump_compat.lua`
-  are covered by the normal gate and the ASan selector.
+  the slow ~469s suite). This resolves to 55 files x 2 modes (110 invocations/
+  PASS expected on the current tree; including the eight `xi_ssa_*.lua` files).
+  `ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and
+  `dump_compat.lua` are covered by the normal gate only and are not selected by
+  `asan.sh`.
 - Any nonzero test rc or `AddressSanitizer`/`LeakSanitizer` diagnostic fails
   the script. Runtime `ASAN_OPTIONS` defaults to `detect_leaks=0`;
   `ASAN_DETECT_LEAKS=1` enables LeakSanitizer (default `0` because existing
@@ -232,8 +234,10 @@ x64 configurations:
 | `gc64` | `-DLUAJIT_ENABLE_GC64` | build.gc64=1 |
 
 For this source tree x64 defaults to GC64 enabled; `LUAJIT_DISABLE_GC64`
-disables it, while `LUAJIT_ENABLE_GC64` is accepted as an explicit request and
-verified through `jit.util.vmstats().build.gc64`. `V3_MATRIX_VARIANTS` selects a
+disables it (Stage A rejects this legacy non-GC64 x64 path by default; it only
+builds with `LUAJIT_ALLOW_OBSOLETE_TARGET=1`), while `LUAJIT_ENABLE_GC64` is
+accepted as an explicit request and verified through
+`jit.util.vmstats().build.gc64`. `V3_MATRIX_VARIANTS` selects a
 subset (`default noffi gc64` by default). Each variant checks the build
 log/binary version, runs a runtime build-flags + FFI smoke, runs focused
 `test/v3` tests (including FFI-guarded `test_idiv_bitmm.lua`,
@@ -301,14 +305,18 @@ expected_unimplemented=1`. Historical enhancement-tooling all-target
 for known stale claims: obsolete base commit references, unpushed/no-push
 wording, obsolete selfhost size/test/line counts, unmerged/before-merge
 wording, obsolete error-location prefix claims, nonexistent audit-report
-references, and obsolete prototype/JIT-fallback flag claims (removal/historical
-notes are allowed). It also requires `v3/README.md` and
-`v3/docs/SERIALIZER_ENVELOPE.md`.
+references, obsolete prototype/JIT-fallback flag claims (removal/historical
+notes are allowed), stale preload-merge counts/quick-mode counts/ASan-selector
+claims, unqualified sidecar-serialization claims, and unqualified legacy
+GC64 fallback claims. It also cross-checks current `test/v3` and ASan-selector
+counts against the tree. It requires `v3/README.md`,
+`v3/docs/SERIALIZER_ENVELOPE.md`, and the XI preload proof doc.
 It prints `PASS`/`FAIL` per category with `file:line:content` for matches and
 exits nonzero on any failure. It is wired into `gate.sh` with
 `V3_CHECK_DOCS=1` (set `0` to skip during local focused runs). It requires the
-XI M0/M1/M2/preload and seed M0/M0B + proof docs and reports 0 failures on the current tree;
-the checker is not weakened to hide stale claims.
+XI M0/M1/M2/preload (including proof) and seed M0/M0B + proof docs and reports
+0 failures on the current tree; the checker is not weakened to hide stale
+claims.
 
 ## 8. GitHub Actions workflow
 
@@ -350,9 +358,11 @@ so offline use requires a prebuilt image containing the same packages.
   files still exist until a later removal stage and the Stage A policy is not
   #1092 consensus.
 - The native x64 build matrix covers GC64 variants (`default`/`noffi`/`gc64`)
-  only; `LUAJIT_DISABLE_GC64` uses the legacy x86 VM backend (`vm_x86.dasc`)
-  and is outside this tooling pass (bit-operator metamethod dispatch there is
-  left for the core-architecture work).
+  only; `LUAJIT_DISABLE_GC64` selects legacy non-GC64 x64 (`vm_x86.dasc`),
+  which Stage A rejects by default (`src/Makefile`); it only works with the
+  `LUAJIT_ALLOW_OBSOLETE_TARGET=1` compatibility override (with a warning) and
+  remains an unsupported matrix variant (bit-operator metamethod dispatch
+  there is left for the core-architecture work).
 - ASan/UBSan: LeakSanitizer is disabled for one-shot buildvm and off by default
   at runtime (`ASAN_DETECT_LEAKS=1` enables it); UBSan recover-mode diagnostics
   from existing core LuaJIT are counted/tolerated unless

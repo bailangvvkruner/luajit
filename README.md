@@ -12,7 +12,7 @@
 ## 当前状态
 
 - 集成分支：`v3-integ`
-- 代码集成提交：`a21c347`（含 XI-SSA M0/M1/M2、canonical preload 工具、selfhost standalone seed M0a/M0b、platform policy Stage A 与独立验证；之后为文档/收尾提交）
+- 代码集成提交：`cde876d`（合并 XI-SSA canonical preload 修复与独立 preload harness；含 XI-SSA M0/M1/M2、canonical preload 工具、selfhost standalone seed M0a/M0b、platform policy Stage A 与独立验证；之后为文档/收尾提交）
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行
@@ -200,7 +200,7 @@
   - selfhost：**19 文件**（16 guest + 3 host-only），`ALL SELFHOST TESTS PASSED`
     （约 469s）；host 391 行 default==`-joff`；stage0..3 双模式一致；全模块固定点、
     stage3 `compiler=C2+nestedVM`、guest codec smoke、TCO/reentry 全部通过
-  - `test/v3/*.lua`（当时 46×2=92/92；M1 前 48×2=96/96；M1 时 50×2=100/100；当前 M2 **52×2=104/104**，见上）通过（默认 vs `-joff` 逐字节一致）
+  - `test/v3/*.lua`（当时 46×2=92/92；M1 前 48×2=96/96；M1 时 50×2=100/100；M2 历史 **52×2=104/104**；当前树 **54×2=108/108**，树内静态计数，本轮 docs pass 未重跑）通过（默认 vs `-joff` 逐字节一致）
   - `luajit2_test`：**508 passed**
   - `doc_check.sh`：**failures=0**
 - **Matrix**（default/noffi/gc64）：**pass=60 skip=3 fail=0**

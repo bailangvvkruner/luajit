@@ -21,7 +21,9 @@ bytecode-dump contract:
 Deliberate M1 non-goals remain calls, globals, upvalues, varargs, multiple
 returns, numeric/for loops, `CAT`/`LEN`/`SETLIST`/`TSETM`, `^`/`//`/bitwise
 operators, FFI, coroutines, tail calls, metamethod execution inside XI, JIT/VM
-replacement, or serialization of the sidecar IR.
+replacement, or sidecar serialization via `string.dump`/automatic bytecode
+persistence (M1 has no sidecar serializer; the later explicit `xi.dump`/
+`xi.preload` tooling is separate — see `XI_SSA_PRELOAD.md`).
 
 ## Implemented files
 
@@ -281,5 +283,7 @@ other workspace touched). Commands were wrapped in
   at GC scheduling level; no external Lua reference exists to any local table
   before return, so mid-run fallback remains semantically restartable.
 - Stats are process-global as in M0; `midfallbacks` and `deopts` both count
-  mid-run fallbacks in M1. Sidecar IR is not serialized; reloaded dumps lower
-  independently.
+  mid-run fallbacks in M1. Sidecar IR is not serialized by `string.dump`/
+  automatic bytecode persistence; reloaded dumps lower independently. The
+  explicit `xi.dump`/`xi.preload` canonical blob tooling is documented
+  separately in `XI_SSA_PRELOAD.md`.

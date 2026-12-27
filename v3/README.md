@@ -57,7 +57,7 @@ reported validation provenance, and detailed remaining gaps.
 
 | Area | Status at base | Entry point / docs | Key limits / notes |
 |---|---|---|---|
-| XI-SSA executable unified IR (M0+M1+M2+Preload) | M0: opt-in per-function CFG-SSA sidecar bytecode→CFG/dominators/PHIs→immutable `LXIR`, verifier, bytecode-free C interpreter over real `TValue` slots, numeric scalar/control flow, entry fallback. M1: general Lua `TValue`, string constants via proto KGc index, local tables `TNEW`/`TDUP` (template tables via proto KGc index + `lj_tab_dup`), raw `TGETS/TGETB/TGETV/TSETS/TSETB/TSETV`, entry numeric/table-read guards, runtime guards + safe mid-run fallback (effect-free external invariant), `lj_gc_barriert` write barriers and stack-slot rooting. M2: `LXIR_VERSION=3`, read-only `BC_UGET` live open/closed upvalue reads, strict XI-to-XI nested fixed-arg calls (arbitrary fixed nargs, 0/1 results; wrapper-only target; guard/non-wrapper/depth abort → original caller once; depth cap 64), fixed `RET0/RET1/RETN` exact multi-returns/nil/truncation, verifier/selftest extensions, stats preserved. Preload tooling: canonical `XIB1` `xi.dump`/`xi.preload` with LE encoding, CRC-32, prototype fingerprint and verifier-gated attachment; stats untouched; `string.dump` still carries no sidecar | `src/lj_xi*.{h,c}`, `test/v3/xi_ssa_*.lua` (7), `docs/XI_SSA_M0.md`, `docs/XI_SSA_PROOF.md`, `docs/XI_SSA_M1.md`, `docs/XI_SSA_M1_PROOF.md`, `docs/XI_SSA_M2.md`, `docs/XI_SSA_M2_PROOF.md`, `docs/XI_SSA_PRELOAD.md` | Not full #1092 XI-SSA: no globals/varargs/closures/upvalue writes/multi-result CALL/CALLM/tail calls/RETM/metamethod execution/FFI/coroutine/`^`/`//`/bitwise/for/LEN/CAT/input-table writes/deopt snapshots/JIT unification/VM replacement; recursion >64 falls back; TDUP template constants accepted as M1 extension, multi-arg fixed CALL accepted under lead contract amendment; preload is explicit tooling, not automatic bytecode persistence or M3 shared JIT; M0 perf ~3.7x `-joff`, ~28x trace JIT |
+| XI-SSA executable unified IR (M0+M1+M2+Preload) | M0: opt-in per-function CFG-SSA sidecar bytecode→CFG/dominators/PHIs→immutable `LXIR`, verifier, bytecode-free C interpreter over real `TValue` slots, numeric scalar/control flow, entry fallback. M1: general Lua `TValue`, string constants via proto KGc index, local tables `TNEW`/`TDUP` (template tables via proto KGc index + `lj_tab_dup`), raw `TGETS/TGETB/TGETV/TSETS/TSETB/TSETV`, entry numeric/table-read guards, runtime guards + safe mid-run fallback (effect-free external invariant), `lj_gc_barriert` write barriers and stack-slot rooting. M2: `LXIR_VERSION=3`, read-only `BC_UGET` live open/closed upvalue reads, strict XI-to-XI nested fixed-arg calls (arbitrary fixed nargs, 0/1 results; wrapper-only target; guard/non-wrapper/depth abort → original caller once; depth cap 64), fixed `RET0/RET1/RETN` exact multi-returns/nil/truncation, verifier/selftest extensions, stats preserved. Preload tooling: canonical `XIB1` `xi.dump`/`xi.preload` with LE encoding, CRC-32, prototype fingerprint and verifier-gated attachment; stats untouched; `string.dump` still carries no sidecar | `src/lj_xi*.{h,c}`, `test/v3/xi_ssa_*.lua` (8), `docs/XI_SSA_M0.md`, `docs/XI_SSA_PROOF.md`, `docs/XI_SSA_M1.md`, `docs/XI_SSA_M1_PROOF.md`, `docs/XI_SSA_M2.md`, `docs/XI_SSA_M2_PROOF.md`, `docs/XI_SSA_PRELOAD.md` | Not full #1092 XI-SSA: no globals/varargs/closures/upvalue writes/multi-result CALL/CALLM/tail calls/RETM/metamethod execution/FFI/coroutine/`^`/`//`/bitwise/for/LEN/CAT/input-table writes/deopt snapshots/JIT unification/VM replacement; recursion >64 falls back; TDUP template constants accepted as M1 extension, multi-arg fixed CALL accepted under lead contract amendment; preload is explicit tooling, not automatic bytecode persistence or M3 shared JIT; M0 perf ~3.7x `-joff`, ~28x trace JIT |
 | v3 syntax extensions (C) | Implemented: `//`/`//=`/`__idiv`, bitops and metamethods, compound assignments, named vararg `...name`, cdata/constants/errors | `src/lj_parse.c`, `test/v3/test_*.lua`, `doc/extensions.html` | Extended opcodes gated by `BCDUMP_F_EXT`. x64 JIT records `//`, numeric/bitwise compounds, and `..=`; `BC_VARGT` keeps `PROTO_NOJIT`; cdata/128-bit compounds fall back safely. `PROTO_BITOP` removed (legacy dump bit accepted/stripped); `PROTO_NOJIT` not serialized. |
 | Pattern rewrite + memory accounting | Implemented: token compiler, fast/iterative matcher, bounded memo/backref/gsub budgets, TLS cache, heap fallback; pattern buffers now GC-accounted | `src/lib_string.c`, `docs/PATTERN_REWRITE.md` | No optional pattern JIT; extreme patterns may return `pattern too complex` earlier than classic Lua; memo/aux caps 16 MiB/8 MiB; selfhost pattern library is separate. |
 | GC limits / profiling / hardening | Implemented additive GC API, allocator limits/emergency GC, meminfo/memprofile; caught-OOM flag restoration in finalizers/vmevents; GC matrix test | `docs/GC_API.md`, `test/v3/gc_*.lua`, `doc/extensions.html` | Extension, not a new GC algorithm; emergency GC skips finalizer/shrink; some baseline `lua5.1_test` `gc.lua` failure remains; `gc_matrix` covers weak/finalizers/limits. |
@@ -91,7 +91,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 48 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 52 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -125,12 +125,13 @@ sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 Test counts at the current integration tree (measured from the tree; runtime pass
 results from implementation/independent verification and lead remote validation):
 
-- `test/v3/*.lua`: **53 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 7 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
-  `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`). Two are internal benchmarks
-  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 53 x
-  default/`-joff` (106 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 51 x2
-  (102) and skips the benchmarks.
+- `test/v3/*.lua`: **54 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 8 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+  `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
+  `xi_ssa_preload_diff`). Two are internal benchmarks
+  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 54 x
+  default/`-joff` (108 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 52 x2
+  (104) and skips the benchmarks.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
@@ -173,9 +174,12 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
   unversioned; the versioned envelope and JSON modules are pure-Lua opt-in
   prototypes; CTFE is a separate pure-Lua module/CLI.
 - **Build variants**: default x64 is GC64; `LUAJIT_DISABLE_FFI` (no-FFI) is
-  supported and exercised by `matrix.sh`; `LUAJIT_DISABLE_GC64` falls back to
-  the legacy `vm_x86.dasc` backend, where bit-operator metamethod dispatch has
-  a pre-existing gap outside this tree's supported matrix.
+  supported and exercised by `matrix.sh`; `LUAJIT_DISABLE_GC64` selects the
+  legacy non-GC64 x64 path (`vm_x86.dasc`), which Stage A rejects by default
+  (`src/Makefile`). It only builds with the
+  `LUAJIT_ALLOW_OBSOLETE_TARGET=1` compatibility override (with a warning) and
+  remains an unsupported matrix variant, where bit-operator metamethod
+  dispatch has a pre-existing gap.
 - **Non-x64**: appended opcodes are implemented in the DynASM backends
   (x86-32 was runtime-checked in the enhancement report for bitop/dump tests);
   arm/arm64/ppc/mips/mips64 validation is static dasc/buildvm generation, not

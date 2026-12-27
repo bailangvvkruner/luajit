@@ -57,7 +57,7 @@
 | `v3/core-seed-m0b` / `v3/core-seed-m0b-verify` | `2793a38`,`4da1ff7`,`bbec7b9`,`f308a26` (merge `1e2ce34`,`ab73b35`) | **核心 Selfhost Seed M0b**：通用数据驱动独立 C VM 引擎 + 确定性 guest IR 数据；多函数/调用帧/PHI/0/1/2+ 返回/闭包/可变 upvalue/递归 cap 256/表字符串/GC roots；9 custom guests 共用同一 normalized 引擎代码；独立 366 checks H-T1–H-T8 全 PASS |
 | `v3/platform-baseline-policy` | Stage A policy branch | **平台基线政策 Stage A**：manifest/helper、默认拒绝 obsolete 目标与 legacy non-GC64 x64、crossbuild/CI 裁到 x64/arm64、obsolete/rv64 诚实计数；36 checks PASS；未删后端/未实现新 baseline 后端 |
 | `v3/core-xi-preload` | `xi.dump`/`xi.preload` canonical blob + prototype fingerprint + strict verify | **XI-SSA Preload 工具切片**：`XIB1` LE blob、CRC-32、64-bit 原型指纹、严格解码/`lj_xi_verify`；不改 M2 stats/`string.dump`；`test/v3/xi_ssa_preload.lua` 双模式 PASS；不是 M3 shared JIT |
-| `v3-integ` | `a21c347` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2+Preload + Selfhost Seed M0a/M0b + Platform Policy Stage A**；远程 clean build/test/v3 53×2、matrix、ASan、独立 XI/seed harness 已验证（见 §2.11–§2.17 与 §3） |
+| `v3-integ` | `eebe86b` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2+Preload（含 canonical preload 修复与独立 preload harness）+ Selfhost Seed M0a/M0b + Platform Policy Stage A**；当前树静态计数 `test/v3` 54×2（8 个 xi）、ASan selector 55 文件×2；历史合并头 `a21c347` 远程 clean build/test/v3 53×2、matrix、ASan 54 文件×2、独立 XI/seed harness 已验证（见 §2.11–§2.17 与 §3） |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
 `v3/selfhost/README.md`、`v3/ctfe/README.md`、`v3/serializer/README.md`、
@@ -383,10 +383,13 @@
 - **格式**：48-byte header（magic `XIB1`、format=1、`LXIR_VERSION=3`、payload
   length、CRC-32、`proto_sizebc/kgc`、`numparams/framesize`、flags、64-bit
   原型指纹）+ 无 padding little-endian payload（blocks/insns/phis/phiargs/preds/
-  consts/opargs/paramreq）。指纹覆盖 bytecode、数值常量、字符串/模板表常量与
-  布局元数据（排除 `PROTO_NOJIT`/debug 行信息），同形状不同常量的函数也会拒绝。
+  consts/opargs/paramreq）。指纹覆盖规范化 bytecode、数值常量、字符串/模板表
+  canonical 内容与原型布局元数据（排除 `PROTO_NOJIT`/debug 行信息；模板表哈希
+  独立于 `asize`/`hmask`/node 顺序，JIT-patched bytecode 归一化），同形状不同
+  常量的函数也会拒绝。
 - **校验**：截断/尾随/长度/魔数/版本/flags/CRC/原型元数据/指纹/limits/常量 tag/
-  `lj_xi_verify` 全部检查；所有失败路径释放分配且不改变 proto。
+  `lj_xi_verify`/编译器 re-lowering provenance 全部检查；结构/校验失败路径释放
+  分配且不改变 proto（allocator OOM longjmp 不作恢复承诺）。
 - **测试**：`test/v3/xi_ssa_preload.lua` 覆盖确定性、stats 零副作用、M2 op 家族
   roundtrip（算术/分支/RETN/局部表/字符串/upvalue/call/loop）、指纹/元数据拒绝、
   畸形 blob（含重算 CRC 的 payload 变异）、幂等/参数错误/entry fallback/
@@ -398,8 +401,8 @@
   `/workspace/xp_*.log`）。
 - **诚实边界**：不是 M3 XI→trace-IR JIT；`string.dump` 仍不携带 sidecar；
   blob format 1 绑定当前 `LXIR_VERSION`/构建原型指纹，不承诺跨版本/跨架构互换；
-  模板表指纹依赖当前确定性表布局；仅同构建 x64 验证。详见
-  `v3/docs/XI_SSA_PRELOAD.md`。
+  模板表指纹按 canonical 内容计算而非内部表布局，但仍是本构建原型常量绑定；
+  仅同构建 x64 验证。详见 `v3/docs/XI_SSA_PRELOAD.md`。
 
 ### 2.15 核心进展：Selfhost standalone seed M0b 通用 VM 引擎（`v3/core-seed-m0b`）
 
@@ -488,11 +491,13 @@
     历史 46 脚本树 95 个 PASS、1467 行既有 recover-mode UBSan；M0 树 49 文件×2 =
     99 PASS；M1 树 `54b0b74` 51 文件×2 模式 = 103 PASS、1752 行既有 core
     recover-mode UBSan；M2 树 `06c3c99` 53 文件×2 模式 = 106 PASS、1851 行既有 core
-    recover-mode UBSan、6 个 xi 测试日志 `lj_xi*` 0 条；**当前 Preload 树（合并头
+    recover-mode UBSan、6 个 xi 测试日志 `lj_xi*` 0 条；**历史 Preload 合并树（合并头
     `a21c347`）54 文件×2 模式 = 108 PASS、1918 行既有 core recover-mode UBSan、
     7 个 xi 测试日志零 `lj_xi*`**，无 ASan/LSan 错误，
     **ASAN/UBSAN CHECKS PASSED**（54 文件×2 = 108 PASS、1918 行既有 recover-mode
-    UBSan）；排除 2 个 exact child-stdio 测试
+    UBSan）；当前树（preload 修复 + 独立 preload harness 合并后）ASan selector
+    静态计数 55 文件×2 = 110 次调用（含 8 个 xi 测试），本轮 docs pass 未重跑；
+    排除 2 个 exact child-stdio 测试
     （`global_plus_cli.lua`/`global_plus_linter.lua`）。
   - **M1 当前树最终远程验证**（`54b0b74`，`LuaJIT 2.1.1798312431`）：clean build 0
     warning；`xi_ssa_m0/m1/diff/m1_diff` 双模式全 PASS；`test/v3/run.sh` 100 次调用
@@ -534,7 +539,7 @@
 > Seed M0a/M0b 不新增 `test/v3/*.lua` 或 `v3/selfhost/tests` 脚本：验证入口为
 > `v3/scripts/seed_check.sh`（当前默认 M0b）、独立 `v3/seed/verify_m0b/verify_m0b.sh`
 > （M0b 366 checks）；M0a 历史验证器 `v3/seed/verify/verify_seed.sh`（144 checks）
-> 仅针对 base `e6e9477` 的归档快照；`test/v3` 计数保持 53 脚本。
+> 仅针对 base `e6e9477` 的归档快照；当前树 `test/v3` 计数为 54 脚本。
 
 ### 构建/运行环境
 - 各合并分支报告使用 Linux Docker builder（`make clean && make -j1 && make -j2`、
@@ -545,15 +550,17 @@
   输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：53 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 7：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
-  `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`）。其中
+- **`test/v3/*.lua`：54 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 8：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+  `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
+  `xi_ssa_preload_diff`）。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 53×default/`-joff` = **106 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 51×2 = **102 次调用**。
+  `run_gc_tests.lua` 是包装器。默认 gate 运行 54×default/`-joff` = **108 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 52×2 = **104 次调用**。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
-  基准。当前 Preload 集成树远程全量实测 **53×2=106 次调用 RC=0、0 FAIL**
-  （含七个 xi 测试）；matrix 当前树 60 PASS。
+  基准。历史 Preload 合并树（`a21c347`）远程全量实测 **53×2=106 次调用 RC=0、
+  0 FAIL**（当时七个 xi 测试）；当前树静态计数 **54×2=108 次调用（含八个 xi
+  测试）**，本轮 docs pass 未重跑；matrix 当前树 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、

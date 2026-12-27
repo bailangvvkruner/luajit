@@ -28,7 +28,9 @@ Deliberate non-goals remain: upvalue stores, multi-result CALL (`B == 0` or
 `B >= 3`), `CALLM`, `CALLT` tail calls, `RETM`/vararg returns, globals, child
 closures, `CAT`/`LEN`/`SETLIST`/`TSETM`, metamethod execution inside XI,
 numeric/for loops, FFI, coroutines/yielding across the wrapper C boundary,
-JIT/trace replacement and sidecar serialization.
+JIT/trace replacement and sidecar serialization via `string.dump`/automatic
+bytecode persistence (the later explicit `xi.dump`/`xi.preload` tooling is
+separate; see `XI_SSA_PRELOAD.md`).
 
 ## Implemented files
 
@@ -246,6 +248,9 @@ Results (base `52272a4`, implementation `08edfd8`, tests `13e36a9`):
 - Coroutines/yielding across the C wrapper boundary remains outside scope
   (same LuaJIT C-call-boundary limitation as M0/M1); error traceback frames may
   differ from direct calls, as documented for M0/M1.
-- Sidecar IR is still not serialized; dumped/reloaded functions lower
-  independently, and loaded closures have nil upvalue bindings until set (tested
-  with `debug.setupvalue`).
+- Sidecar IR is still not serialized by `string.dump`/automatic bytecode
+  persistence; dumped/reloaded functions lower independently, and loaded
+  closures have nil upvalue bindings until set (tested with
+  `debug.setupvalue`). Explicit `xi.dump`/`xi.preload` canonical blob tooling
+  exists separately (see `XI_SSA_PRELOAD.md`), but it is not automatic bytecode
+  persistence.
