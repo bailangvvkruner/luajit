@@ -7,7 +7,7 @@
 -- The driver is deliberately small and process-local:
 --   * base     : run the workload function directly (JIT on/off per flags)
 --   * xi_interp: xi.compile(fn) wrapper (M2/M1 sidecar interpreter)
---   * xi_jit   : xi.jit.compile(fn) wrapper (M4 XI-built loop trace consumer)
+--   * xi_jit   : xi.jit.compile(fn) wrapper (M4/M5 XI-built loop trace consumer)
 -- It resets available counters before compile/run, verifies the deterministic
 -- checksum against M.expected(n), and prints one fixed-schema TSV row (fields
 -- 6..45; the shell wrapper prepends workload/mode/repeat/rc/wall_sec).

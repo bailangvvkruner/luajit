@@ -1,0 +1,25 @@
+quick_rc=0
+load_after_quick=0.61 0.70 2.01 1/338 1330
+# SUMMARY runs=108 ok=58 skip=50 fail=0 scale=smoke repeat=1
+# RESULT=PASS
+=== FAIL_ROWS ===
+=== ROW_STATUS_SUMMARY ===
+count mode status reason
+9 cur.jit OK none
+9 cur.joff OK none
+7 cur.xi_interp.jit OK none
+2 cur.xi_interp.jit SKIP xi_rejected_unsupported_bytecode_opcode
+7 cur.xi_interp.joff OK none
+2 cur.xi_interp.joff SKIP xi_rejected_unsupported_bytecode_opcode
+4 cur.xi_jit.jit OK none
+3 cur.xi_jit.jit SKIP xi_jit_rejected_XI_IR_is_not_eligible_for_M5_branch/PHI_loop_JIT
+2 cur.xi_jit.jit SKIP xi_jit_rejected_unsupported_bytecode_opcode
+4 cur.xi_jit.joff OK none
+3 cur.xi_jit.joff SKIP xi_jit_rejected_XI_IR_is_not_eligible_for_M5_branch/PHI_loop_JIT
+2 cur.xi_jit.joff SKIP xi_jit_rejected_unsupported_bytecode_opcode
+9 ref.jit OK none
+9 ref.joff OK none
+9 ref.xi_interp.jit SKIP jit_xi_unavailable
+9 ref.xi_interp.joff SKIP jit_xi_unavailable
+9 ref.xi_jit.jit SKIP jit_xi_unavailable
+9 ref.xi_jit.joff SKIP jit_xi_unavailable

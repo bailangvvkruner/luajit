@@ -1,0 +1,47 @@
+timing_rc=0
+load_after_timing=0.62 0.71 2.05 1/335 3692
+# SUMMARY runs=324 ok=174 skip=150 fail=0 scale=timing repeat=3
+# RESULT=PASS
+=== FAIL_ROWS ===
+=== ROW_STATUS_SUMMARY ===
+count mode status reason
+27 cur.jit OK none
+27 cur.joff OK none
+21 cur.xi_interp.jit OK none
+6 cur.xi_interp.jit SKIP xi_rejected_unsupported_bytecode_opcode
+21 cur.xi_interp.joff OK none
+6 cur.xi_interp.joff SKIP xi_rejected_unsupported_bytecode_opcode
+12 cur.xi_jit.jit OK none
+9 cur.xi_jit.jit SKIP xi_jit_rejected_XI_IR_is_not_eligible_for_M5_branch/PHI_loop_JIT
+6 cur.xi_jit.jit SKIP xi_jit_rejected_unsupported_bytecode_opcode
+12 cur.xi_jit.joff OK none
+9 cur.xi_jit.joff SKIP xi_jit_rejected_XI_IR_is_not_eligible_for_M5_branch/PHI_loop_JIT
+6 cur.xi_jit.joff SKIP xi_jit_rejected_unsupported_bytecode_opcode
+27 ref.jit OK none
+27 ref.joff OK none
+27 ref.xi_interp.jit SKIP jit_xi_unavailable
+27 ref.xi_interp.joff SKIP jit_xi_unavailable
+27 ref.xi_jit.jit SKIP jit_xi_unavailable
+27 ref.xi_jit.joff SKIP jit_xi_unavailable
+=== TIMING_MIN_EXEC_WALL_SEC (3 repeats; low-load shared host, indicative only) ===
+workload	cur.jit	ref.jit	cur.joff	ref.joff	cur.xi_interp.jit	cur.xi_jit.jit	cur.xi_jit.joff
+numeric_loop	0.016295	0.016343	0.039903	0.039832	0.181611	0.022620	0.039886
+table_read_loop	0.001569	0.001143	0.006879	0.006471	0.026681	0.001154	0.006379
+fallback_coercion	0.004648	0.005014	0.008578	0.008926	0.008659	0.008600	0.008568
+mixed_workload	0.009964	0.012940	0.016009	0.014460	SKIP	SKIP	SKIP
+branch_phi_loop	0.001354	0.000785	0.010322	0.011025	0.053975	0.000740	0.011739
+table_store_loop	0.001875	0.001855	0.004963	0.005603	0.009675	SKIP	SKIP
+table_alloc_loop	0.000465	0.000461	0.010664	0.010828	0.014216	SKIP	SKIP
+call_helper_loop	0.001179	0.002098	0.009435	0.012662	0.001198	SKIP	SKIP
+string_ops_loop	0.011782	0.010374	0.010723	0.010199	SKIP	SKIP	SKIP
+=== TIMING_MIN_EXEC_CPU_SEC ===
+workload	cur.jit	ref.jit	cur.joff	ref.joff	cur.xi_interp.jit	cur.xi_jit.jit	cur.xi_jit.joff
+numeric_loop	0.016295	0.016342	0.039896	0.039823	0.181610	0.022619	0.039882
+table_read_loop	0.001122	0.001142	0.006417	0.006467	0.026677	0.001150	0.006377
+fallback_coercion	0.004644	0.005017	0.008575	0.008919	0.008657	0.008598	0.008565
+mixed_workload	0.009962	0.012932	0.016006	0.014451	SKIP	SKIP	SKIP
+branch_phi_loop	0.001352	0.000784	0.010318	0.011024	0.053978	0.000744	0.011740
+table_store_loop	0.001875	0.001855	0.004954	0.005606	0.009681	SKIP	SKIP
+table_alloc_loop	0.000470	0.000457	0.010655	0.010826	0.014205	SKIP	SKIP
+call_helper_loop	0.001175	0.002096	0.009426	0.012660	0.001194	SKIP	SKIP
+string_ops_loop	0.011775	0.010368	0.010716	0.010191	SKIP	SKIP	SKIP
