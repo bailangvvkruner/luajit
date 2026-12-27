@@ -28,11 +28,18 @@ field() { # line index(1-based)
   printf '%s\n' "$1" | cut -f"$2"
 }
 
+manifest_skip_line() { # line
+  local trimmed
+  trimmed="$(trim "$1")"
+  case "$trimmed" in ''|'#'*) return 0 ;; esac
+  return 1
+}
+
 find_row() { # arch token
   local arch="$1" line token
   while IFS= read -r line; do
-    case "$line" in ''|'#'*) continue ;; esac
-    token="$(field "$line" 2)"
+    if manifest_skip_line "$line"; then continue; fi
+    token="$(trim "$(field "$line" 2)")"
     if [ "$token" = "$arch" ]; then
       printf '%s\n' "$line"
       return 0
@@ -44,10 +51,10 @@ find_row() { # arch token
 find_capability_row() { # capability_id | target_id | arch_token
   local key="$1" line cid
   while IFS= read -r line; do
-    case "$line" in ''|'#'*) continue ;; esac
-    cid="$(field "$line" 8)"
+    if manifest_skip_line "$line"; then continue; fi
+    cid="$(trim "$(field "$line" 8)")"
     case "$cid" in ''|-) continue ;; esac
-    if [ "$cid" = "$key" ] || [ "$(field "$line" 1)" = "$key" ] || [ "$(field "$line" 2)" = "$key" ]; then
+    if [ "$cid" = "$key" ] || [ "$(trim "$(field "$line" 1)")" = "$key" ] || [ "$(trim "$(field "$line" 2)")" = "$key" ]; then
       printf '%s\n' "$line"
       return 0
     fi
@@ -59,11 +66,42 @@ status_of() { # arch
   local row
   row="$(find_row "$1" || true)"
   [ -n "$row" ] || return 1
-  field "$row" 3
+  trim "$(field "$row" 3)"
 }
 
 trim() {
   printf '%s' "${1:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+manifest_list() { # baseline | implemented_baseline | obsolete | capability_implemented
+  awk -F '\t' -v kind="$1" '
+    function emit(x) {
+      if (x != "" && !(x in seen)) {
+        seen[x] = 1
+        out = (out == "" ? x : out " " x)
+      }
+    }
+    {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      if (line == "" || line ~ /^#/) next
+      for (i = 1; i <= 10; i++) gsub(/^[ \t]+|[ \t]+$/, "", $i)
+      if (kind == "baseline") {
+        if ($3 ~ /^baseline_/ && $1 != "") emit($1)
+      } else if (kind == "implemented_baseline") {
+        if ($3 ~ /^baseline_/ && $1 != "" && $4 != "" && $4 != "0") emit($1)
+      } else if (kind == "obsolete") {
+        if ($3 == "deprecated_by_policy" && $1 != "") emit($1)
+      } else if (kind == "capability_implemented") {
+        if ($8 != "" && $8 != "-" && $1 != "" && $10 != "" && $10 != "0") emit($1)
+      }
+    }
+    END { print out }
+  ' "$MANIFEST"
+}
+
+list_or_none() { # whitespace-separated list
+  if [ -n "$1" ]; then printf '%s\n' "$1"; else printf 'none\n'; fi
 }
 
 find_cc_command() { # candidate...
@@ -405,7 +443,7 @@ case "$cmd" in
     if [ "$#" -ne 1 ]; then echo "usage: platform_policy.sh list" >&2; exit 2; fi
     echo "id	arch_token	policy_status	implemented	backend	required_features"
     while IFS= read -r line; do
-      case "$line" in ''|'#'*) continue ;; esac
+      if manifest_skip_line "$line"; then continue; fi
       printf '%s\n' "$line" | cut -f1-6
     done < "$MANIFEST"
     ;;
@@ -438,20 +476,28 @@ case "$cmd" in
     ;;
   capabilities)
     if [ "$#" -ne 1 ]; then echo "usage: platform_policy.sh capabilities" >&2; exit 2; fi
+    baseline_list="$(manifest_list baseline)"
+    implemented_baseline_list="$(manifest_list implemented_baseline)"
+    capability_implemented_list="$(manifest_list capability_implemented)"
+    obsolete_list="$(manifest_list obsolete)"
     echo "policy: experimental_v3_platform_baseline"
-    echo "baseline_targets: x64-v3 arm64-crypto rv64-rva23"
-    echo "implemented_baseline_targets: none"
-    echo "capability_implemented_targets: none"
+    printf 'baseline_targets: %s\n' "$(list_or_none "$baseline_list")"
+    printf 'implemented_baseline_targets: %s\n' "$(list_or_none "$implemented_baseline_list")"
+    printf 'capability_implemented_targets: %s\n' "$(list_or_none "$capability_implemented_list")"
     while IFS= read -r line; do
-      case "$line" in ''|'#'*) continue ;; esac
-      cid="$(field "$line" 8)"
+      if manifest_skip_line "$line"; then continue; fi
+      cid="$(trim "$(field "$line" 8)")"
       case "$cid" in ''|-) continue ;; esac
-      cstatus="$(field "$line" 9)"
+      cstatus="$(trim "$(field "$line" 9)")"
       case "$cstatus" in planned_unimplemented) status_disp="planned/unimplemented" ;; *) status_disp="$cstatus" ;; esac
-      echo "capability: $cid target=$(field "$line" 1) arch=$(field "$line" 2) status=$status_disp implemented=$(field "$line" 10) probe=$(field "$line" 11) runtime_support=no jit_support=no"
+      impl="$(trim "$(field "$line" 10)")"
+      [ -n "$impl" ] || impl=unknown
+      probe="$(trim "$(field "$line" 11)")"
+      [ -n "$probe" ] || probe=none
+      echo "capability: $cid target=$(trim "$(field "$line" 1)") arch=$(trim "$(field "$line" 2)") status=$status_disp implemented=$impl probe=$probe runtime_support=no jit_support=no"
     done < "$MANIFEST"
     echo "buildable_bootstrap_targets: x64 arm64"
-    echo "obsolete_rejected_by_default: x86 arm ppc mips mips64"
+    printf 'obsolete_rejected_by_default: %s\n' "$(list_or_none "$obsolete_list")"
     echo "obsolete_override_env: LUAJIT_ALLOW_OBSOLETE_TARGET=1"
     echo "note: obsolete backend files remain until a later removal stage; capability probes are read-only and do not claim runtime/JIT support"
     ;;

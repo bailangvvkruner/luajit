@@ -77,8 +77,16 @@ else
 fi
 CAP="$("$POLICY" capabilities)"
 case "$CAP" in
+  *"baseline_targets: x64-v3 arm64-crypto rv64-rva23"*) pass "capabilities lists baseline targets from manifest" ;;
+  *) fail "capabilities missing baseline target list" ;;
+esac
+case "$CAP" in
   *"implemented_baseline_targets: none"*) pass "capabilities reports no implemented baseline backend" ;;
   *) fail "capabilities missing honest implemented_baseline_targets: none" ;;
+esac
+case "$CAP" in
+  *"capability_implemented_targets: none"*) pass "capabilities reports no implemented capability target" ;;
+  *) fail "capabilities missing honest capability_implemented_targets: none" ;;
 esac
 case "$CAP" in
   *"obsolete_rejected_by_default: x86 arm ppc mips mips64"*) pass "capabilities lists obsolete targets" ;;
@@ -91,35 +99,68 @@ mkdir -p "$TMP/copy"
 cp -R "$ROOT/src" "$ROOT/dynasm" "$ROOT/Makefile" "$TMP/copy/" || { echo "FAIL copy tree"; exit 2; }
 COPY="$TMP/copy"
 
-neg_target() { # label ccflags
-  local label="$1" ccflags="$2" log="$TMP/neg-$1.log" rc
-  make -C "$COPY/src" -n "TARGET_CC=gcc $ccflags" >"$log" 2>&1
+resolve_test_cc() {
+  local cand first
+  for cand in "${CC:-}" gcc clang cc; do
+    [ -n "$cand" ] || continue
+    first="${cand%% *}"
+    if command -v "$first" >/dev/null 2>&1; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+TEST_CC="$(resolve_test_cc || true)"
+if [ -z "$TEST_CC" ]; then
+  echo "FAIL no C compiler available for make policy checks (set CC or install gcc/clang)" >&2
+  exit 2
+fi
+
+neg_target() { # label ccflags expected-diagnostic
+  local label="$1" ccflags="$2" expected="$3" log="$TMP/neg-$1.log" rc
+  make -C "$COPY/src" -n "TARGET_CC=$TEST_CC $ccflags" >"$log" 2>&1
   rc=$?
-  if [ "$rc" -ne 0 ] && grep -q 'experimental v3 platform baseline policy' "$log"; then
+  if [ "$rc" -ne 0 ] &&
+     grep -q 'experimental v3 platform baseline policy' "$log" &&
+     grep -q "$expected" "$log"; then
     pass "default make rejects $label with policy diagnostic"
   else
     fail "default make did not reject $label with policy diagnostic (rc=$rc)"
     tail -5 "$log" | sed 's/^/  /'
   fi
 }
-neg_target x86 '-DLUAJIT_TARGET=LUAJIT_ARCH_X86'
-neg_target arm '-DLUAJIT_TARGET=LUAJIT_ARCH_ARM -D__ARM_ARCH=7 -D__ARM_EABI__=1 -D__ARM_PCS_VFP=1'
-neg_target mips '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS -D_MIPS_SIM=1 -D_MIPS_SIM_ABI32=1'
-neg_target legacy-x64 '-DLUAJIT_TARGET=LUAJIT_ARCH_X64 -DLUAJIT_DISABLE_GC64'
+neg_target x86 '-DLUAJIT_TARGET=LUAJIT_ARCH_X86' "Obsolete target 'x86'"
+neg_target arm '-DLUAJIT_TARGET=LUAJIT_ARCH_ARM -D__ARM_ARCH=7 -D__ARM_EABI__=1 -D__ARM_PCS_VFP=1' "Obsolete target 'arm'"
+neg_target ppc '-U_LP64 -DLUAJIT_TARGET=LUAJIT_ARCH_PPC -DLJ_ARCH_ENDIAN=LUAJIT_BE' "Obsolete target 'ppc'"
+neg_target mips '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS -D_MIPS_SIM=1 -D_MIPS_SIM_ABI32=1' "Obsolete target 'mips'"
+neg_target mips64 '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS64 -D_MIPS_SIM=3 -D_MIPS_SIM_ABI64=3' "Obsolete target 'mips64'"
+neg_target legacy-x64 '-DLUAJIT_TARGET=LUAJIT_ARCH_X64 -DLUAJIT_DISABLE_GC64' "Legacy non-GC64 x64 target"
 
 # Override path: parses and warns, without compiling.
-OVRLOG="$TMP/override-x86.log"
-make -C "$COPY/src" -n "TARGET_CC=gcc -DLUAJIT_TARGET=LUAJIT_ARCH_X86" \
-  LUAJIT_ALLOW_OBSOLETE_TARGET=1 clean >"$OVRLOG" 2>&1
-if [ $? -eq 0 ] && grep -q 'compatibility override' "$OVRLOG"; then
-  pass "override allows obsolete target with warning"
-else
-  fail "override did not allow obsolete target with warning"
-  tail -5 "$OVRLOG" | sed 's/^/  /'
-fi
+override_target() { # label ccflags expected-warning
+  local label="$1" ccflags="$2" expected="$3" log="$TMP/override-$1.log" rc
+  make -C "$COPY/src" -n "TARGET_CC=$TEST_CC $ccflags" \
+    LUAJIT_ALLOW_OBSOLETE_TARGET=1 clean >"$log" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ] &&
+     grep -q 'compatibility override' "$log" &&
+     grep -q "$expected" "$log"; then
+    pass "override allows $label with warning"
+  else
+    fail "override did not allow $label with warning (rc=$rc)"
+    tail -5 "$log" | sed 's/^/  /'
+  fi
+}
+override_target x86 '-DLUAJIT_TARGET=LUAJIT_ARCH_X86' "WARNING: building obsolete target 'x86'"
+override_target arm '-DLUAJIT_TARGET=LUAJIT_ARCH_ARM -D__ARM_ARCH=7 -D__ARM_EABI__=1 -D__ARM_PCS_VFP=1' "WARNING: building obsolete target 'arm'"
+override_target ppc '-U_LP64 -DLUAJIT_TARGET=LUAJIT_ARCH_PPC -DLJ_ARCH_ENDIAN=LUAJIT_BE' "WARNING: building obsolete target 'ppc'"
+override_target mips '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS -D_MIPS_SIM=1 -D_MIPS_SIM_ABI32=1' "WARNING: building obsolete target 'mips'"
+override_target mips64 '-DLUAJIT_TARGET=LUAJIT_ARCH_MIPS64 -D_MIPS_SIM=3 -D_MIPS_SIM_ABI64=3' "WARNING: building obsolete target 'mips64'"
+override_target legacy-x64 '-DLUAJIT_TARGET=LUAJIT_ARCH_X64 -DLUAJIT_DISABLE_GC64' "WARNING: building legacy non-GC64 x64 target"
 
 # x64 default remains accepted by the guard (make -n clean parses target block).
-if make -C "$COPY/src" -n "TARGET_CC=gcc" clean >"$TMP/x64.log" 2>&1; then
+if make -C "$COPY/src" -n "TARGET_CC=$TEST_CC" clean >"$TMP/x64.log" 2>&1; then
   pass "default x64 target accepted by policy guard"
 else
   fail "default x64 target unexpectedly rejected"
@@ -228,7 +269,7 @@ else
 fi
 
 RVLOG="$TMP/neg-rv64-selection.log"
-make -C "$COPY/src" -n TARGET_LJARCH=rv64 TARGET_CC=gcc clean >"$RVLOG" 2>&1
+make -C "$COPY/src" -n TARGET_LJARCH=rv64 "TARGET_CC=$TEST_CC" clean >"$RVLOG" 2>&1
 RVRC=$?
 if [ "$RVRC" -ne 0 ] &&
    grep -q 'rv64-rva23 capability' "$RVLOG" &&
@@ -241,7 +282,7 @@ else
 fi
 
 RVCCLOG="$TMP/neg-rv64-cc.log"
-make -C "$COPY/src" -n "TARGET_CC=gcc -DLUAJIT_TARGET=LUAJIT_ARCH_RISCV64" clean >"$RVCCLOG" 2>&1
+make -C "$COPY/src" -n "TARGET_CC=$TEST_CC -DLUAJIT_TARGET=LUAJIT_ARCH_RISCV64" clean >"$RVCCLOG" 2>&1
 RVCCRC=$?
 if [ "$RVCCRC" -ne 0 ] &&
    grep -qE 'No target architecture defined|Unsupported target architecture' "$RVCCLOG" &&
