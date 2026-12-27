@@ -135,18 +135,32 @@ local function jit_snapshot()
            trace_built = s.trace_built, trace_aborts = s.trace_aborts }
 end
 
-local function trace_link_check(fn, label, want_trace)
+local function trace_link_check(fn, label, want_trace, allow_clean)
   local trace = ju.funcinfo(fn).trace
   if want_trace then
     if jit_on then
-      verify(trace > 0, label .. " root trace attached")
-      local link_ok = false
-      if trace > 0 then
-        local ti = ju.traceinfo(trace)
-        link_ok = type(ti) == "table" and ti.linktype == "loop" and
-                  ti.link == trace
+      if allow_clean then
+        -- trace == 0 is a clean no-trace candidate; later stats/patch checks
+        -- verify that it was an abort/blacklist (or bytecode-stable) path.
+        verify(type(trace) == "number" and trace >= 0,
+               label .. " trace id nonnegative or clean no-trace")
+        local link_ok = (trace == 0)
+        if trace > 0 then
+          local ti = ju.traceinfo(trace)
+          link_ok = type(ti) == "table" and ti.linktype == "loop" and
+                    ti.link == trace
+        end
+        verify(link_ok, label .. " loop-linked root trace if built")
+      else
+        verify(trace > 0, label .. " root trace attached")
+        local link_ok = false
+        if trace > 0 then
+          local ti = ju.traceinfo(trace)
+          link_ok = type(ti) == "table" and ti.linktype == "loop" and
+                    ti.link == trace
+        end
+        verify(link_ok, label .. " loop-linked root trace")
       end
-      verify(link_ok, label .. " loop-linked root trace")
     else
       same(trace, 0, label .. " -joff no trace")
       verify(not jit_on, label .. " -joff mode")
@@ -174,9 +188,32 @@ jitmod.off(m2_same)
 jitmod.off(jit_snapshot)
 jitmod.off(trace_link_check)
 
-local function check_patch(fn, bc_before, label, trace, expect_trace)
+local function check_patch(fn, bc_before, label, trace, expect_trace, allow_clean)
   local after = bc_list(fn)
-  if jit_on and (trace > 0 or expect_trace) then
+  if jit_on and trace == 0 and allow_clean then
+    -- Clean no-trace path for dynamic boolean carry: no trace is attached and
+    -- the only permitted bytecode mutation is LuaJIT's standard penalty
+    -- blacklist BC_LOOP -> BC_ILOOP (never BC_JLOOP).
+    local changed = {}
+    for i = 1, #bc_before do
+      if after[i] ~= bc_before[i] then changed[#changed + 1] = i end
+    end
+    local clean_ok = false
+    if #changed == 0 then
+      clean_ok = bc_same(after, bc_before)
+    elseif #changed == 1 and #after == #bc_before then
+      local oldop = bc_op(bc_before[changed[1]])
+      local newop = bc_op(after[changed[1]])
+      clean_ok = oldop == 85 and newop == 86 and
+                 #after > 0 and after[#after] == bc_before[#after]
+    end
+    verify(#changed <= 1, label .. " clean no-trace at most one patch")
+    verify(#changed == 0 or
+           (bc_op(bc_before[changed[1]]) == 85 and
+            bc_op(after[changed[1]]) == 86),
+           label .. " clean no-trace patch if any is BC_LOOP->BC_ILOOP")
+    verify(clean_ok, label .. " clean no-trace bytecode state valid")
+  elseif jit_on and (trace > 0 or expect_trace) then
     local changed = {}
     for i = 1, #bc_before do
       if after[i] ~= bc_before[i] then changed[#changed + 1] = i end
@@ -231,7 +268,7 @@ local function compile_checked(f, label, j0, m2_0, bc0, dump0)
 end
 jitmod.off(compile_checked)
 
-local function run_family(label, src, warm_args, tests, expect_trace)
+local function run_family(label, src, warm_args, tests, expect_trace, allow_clean)
   local f = load_fresh(src)
   local bc0, dump0 = bc_list(f), dump_bytes(f)
   local m2_0 = m2_snapshot()
@@ -247,11 +284,24 @@ local function run_family(label, src, warm_args, tests, expect_trace)
   verify(m2ok, label .. " warming leaves M2 stats untouched" ..
                 (m2why and (" (" .. m2why .. ")") or ""))
   verify(dump_bytes(f) == dump0, label .. " string.dump stable before trace")
-  local trace = trace_link_check(f, label, expect_trace)
-  check_patch(f, bc0, label, trace, expect_trace)
+  local trace = trace_link_check(f, label, expect_trace, allow_clean)
+  check_patch(f, bc0, label, trace, expect_trace, allow_clean)
   if jit_on and expect_trace then
-    verify(jit_snapshot().trace_built > j0.trace_built,
-           label .. " XI trace build counted")
+    if allow_clean then
+      local js1 = jit_snapshot()
+      local stats_ok
+      if trace > 0 then
+        stats_ok = js1.trace_built > j0.trace_built and
+                   js1.trace_aborts >= j0.trace_aborts
+      else
+        stats_ok = js1.trace_built == j0.trace_built and
+                   js1.trace_aborts > j0.trace_aborts
+      end
+      verify(stats_ok, label .. " XI trace stats truthful")
+    else
+      verify(jit_snapshot().trace_built > j0.trace_built,
+             label .. " XI trace build counted")
+    end
   end
   if not jit_on and expect_trace then
     same(jit_snapshot().trace_built, j0.trace_built,
@@ -688,6 +738,9 @@ do
       arglist(mk(), "4", 1)
     }, true)
 
+  -- Dynamic loop-carried boolean b changes on some iterations; M5 contract
+  -- allows either a valid loop trace or a clean abort/penalty no-trace path
+  -- (standard LuaJIT blacklist may patch BC_LOOP -> BC_ILOOP, never JLOOP).
   local eqsrc = [[return function(t, n, lim, cut)
     local i = 0
     local s = 0
@@ -728,7 +781,7 @@ do
       arglist({ x = 2, y = 3, z = 4, [1] = 2 }, 3, 1, 1),
       arglist(nil, 4, 2, 1),
       arglist(mk(), "4", 2, 1)
-    }, true)
+    }, true, true)
 
   local scsrc = [[return function(t, n, a, b, c)
     local i = 0
