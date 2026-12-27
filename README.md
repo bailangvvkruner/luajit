@@ -1,4 +1,4 @@
-# LuaJIT v3 Experimental（#1092 方向实验 + XI-SSA M0/M1/M2/Preload/M3/M4 与 Selfhost Seed M0a/M0b/M0c 核心切片）
+# LuaJIT v3 Experimental（#1092 方向实验 + XI-SSA M0/M1/M2/Preload/M3/M4/M5 与 Selfhost Seed M0a/M0b/M0c 核心切片）
 
 本仓库基于官方 **LuaJIT 2.1 HEAD（`b82d612`）** 的 C + DynASM + Lua 代码库，
 按 Mike Pall 的 LuaJIT 3.0（#1092）方向做了多分支实验、审查、修复与集成。
@@ -12,8 +12,9 @@
 ## 当前状态
 
 - 集成分支：`v3-integ`
-- 当前集成状态：`v3-integ` 已合并 Stage B（`v3/platform-baseline-remove`，`a0032a3f`）与 XI-SSA M4（`v3/core-xi-m4` `7b0264f5` + verifier `v3/core-xi-m4-verify` `9ccbe1e3`，merge `e536eae3`）；实验方向，不是上游 #1092 共识
-- 核心代码集成提交：`c8dc75d`（M3 合并后的集成修复）→ Stage B `a0032a3f`（删除 obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/disassembler 后端，x64 GC64 + provisional arm64）→ M4 `7b0264f5`（closed numeric-loop read-only table-load JIT）；随后合并 M3/M4/Stage B 独立验证分支及文档收尾（含 XI-SSA M0–M4、preload format 2、selfhost standalone seed M0a/M0b/M0c、platform policy Stage A+C）
+- 当前集成状态：`v3-integ` 当前为 `a66eb404`（x64-first 阶段）。已合并 Stage B（`v3/platform-baseline-remove`，`a0032a3f`）、XI-SSA M4（`v3/core-xi-m4` `7b0264f5` + verifier `9ccbe1e3`，merge `e536eae3`）与 XI-SSA M5（冻结候选 `0768bdbf` + 独立 verifier PASS `a66eb404`）；实验方向，不是上游 #1092 共识，也不声称完整 LuaJIT 3.0。
+- 核心代码集成提交：`c8dc75d`（M3 合并后的集成修复）→ Stage B `a0032a3f`（删除 obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/disassembler 后端，x64 GC64 + provisional arm64）→ M4 `7b0264f5`（closed numeric-loop read-only table-load JIT）→ M5 `0768bdbf`（closed acyclic branch/PHI scalar loop JIT，verifier `a66eb404`）；随后合并独立验证分支及文档收尾（含 XI-SSA M0–M5、preload format 2、selfhost standalone seed M0a/M0b/M0c、platform policy Stage A+C）。
+- 方向审计与 x64-first 目标：`v3/docs/ROUTE_REVIEW.md` 给出诚实定位（方向对齐 75–85%，直接核心工作约 10–18%，#1092 核心完成度约 5–10%；M5 是前置验证切片，不是实测 fallback/abort 收益证明）；x64-first 收敛约束与 C0–C5 门禁见 `v3/docs/X64_CONVERGENCE_SPEC.md`，初始 benchmark 证据见 `v3/docs/X64_BENCH_BASELINE.md`。
 - 所有新增强/修复分支与最终 `v3-integ` 已推送到组织仓库
   <https://github.com/bailangvvkruner/luajit>（未推送上游仓库）
 - 最终门禁、构建矩阵、交叉构建与 ASan 验证均在 Docker 构建器中严格串行执行
@@ -320,6 +321,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 | [`v3/docs/XI_SSA_PRELOAD.md`](v3/docs/XI_SSA_PRELOAD.md) / [`v3/docs/XI_SSA_PRELOAD_PROOF.md`](v3/docs/XI_SSA_PRELOAD_PROOF.md) | XI-SSA canonical preload/serialization 工具切片：`xi.dump`/`xi.preload` API、`XIB1` format 2、canonical 原型指纹/CRC/verifier/provenance 校验、D1/D2 独立验证与诚实边界 |
 | [`v3/docs/XI_SSA_M3.md`](v3/docs/XI_SSA_M3.md) / [`v3/docs/XI_SSA_M3_PROOF.md`](v3/docs/XI_SSA_M3_PROOF.md) | XI-SSA M3 窄 JIT 消费切片：v4 defslot/loop 元数据、`xi.jit.compile/stats`、XI-built numeric-loop root trace、快照/deopt、side-trace 禁用与诚实限制；独立验证原候选 FAIL（forged preload/JIT-patched dump）→ 集成树 PASS（909-check 独立差分 + 674-check trace audit） |
 | [`v3/docs/XI_SSA_M4.md`](v3/docs/XI_SSA_M4.md) | XI-SSA M4 只读表加载 JIT 切片：接受/拒绝 shape、M4 rejection messages、typed SLOAD/metatable-null guard/raw `lj_record_idx`/table-PC snapshots、numeric normalization/clean abort、安全不变量、测试与诚实限制；独立验证由 verifier 分支提供 |
+| [`v3/docs/XI_SSA_M5.md`](v3/docs/XI_SSA_M5.md) / [`v3/docs/XI_SSA_M5_PROOF.md`](v3/docs/XI_SSA_M5_PROOF.md) | XI-SSA M5 closed acyclic branch/PHI scalar-loop JIT 前置切片：冻结候选 `0768bdbf` + 独立 verifier PASS `a66eb404`（M5 diff 1924 checks 双模式同 stdout SHA、trace audit 904、IR 163、source/docs 75、M3 918、M4 2042、full `run.sh` 120/120、stress 1400/0、ASan 61×2=122）；仍非实测 fallback/abort 收益证明，见路线审计 |
 | [`v3/docs/SELFHOST_SEED_M0.md`](v3/docs/SELFHOST_SEED_M0.md) / [`v3/docs/SELFHOST_SEED_M0_PROOF.md`](v3/docs/SELFHOST_SEED_M0_PROOF.md) | Selfhost standalone seed M0a（历史/归档）：自有 kernel/GC/roots、构建期 SSA→C generator、独立 ELF 边界与 H-S1–H-S8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0B.md`](v3/docs/SELFHOST_SEED_M0B.md) / [`v3/docs/SELFHOST_SEED_M0B_PROOF.md`](v3/docs/SELFHOST_SEED_M0B_PROOF.md) | Selfhost standalone seed M0b（默认编译内置路线）：通用数据驱动 VM 引擎、guest IR schema、调用帧/多返回/闭包/GC roots、genericity/linkage/ASan 证据与 H-T1–H-T8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0C.md`](v3/docs/SELFHOST_SEED_M0C.md) / [`v3/docs/SELFHOST_SEED_M0C_PROOF.md`](v3/docs/SELFHOST_SEED_M0C_PROOF.md) | Selfhost standalone seed M0c（可选外部 `VmProgram` loader）：`LJ3VM` 二进制格式、校验器/不变量、CLI `--program`、确定性/安全/ASan/GC 独立 244 checks 验证 |

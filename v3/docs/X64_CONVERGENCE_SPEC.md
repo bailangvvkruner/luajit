@@ -275,3 +275,20 @@ it unchanged; W1's blocker ranking may adjust scope before implementation.
   blockers/metrics and benchmark harness; W4 lead owns merge, remote lock/
   cleanup, final x64 gate/benchmark evidence, and integration docs. Only the
   lead performs any org push; no upstream push is part of this track.
+
+## 8. Post-M5 status note (lead integration record)
+
+M5 was implemented in frozen candidate `0768bdbff64ea998c8b2867a04bd6d94f59ed1d3`
+(`v3/x64-m5`) and independently verified **PASS** by verifier `a66eb404`
+(`v3/x64-m5-verify`; earlier candidate `07f20bc9` FAIL and pre-gatefix
+`09d0dbee` `-joff` output mismatch are preserved in `XI_SSA_M5_PROOF.md` and
+`coord/x64/m5_verify_track.md`). It is merged into `v3-integ` as `a66eb404`.
+This closes M5 as a closed acyclic branch/PHI scalar-loop **prerequisite
+verification slice**, not as evidence of reduced fallback/abort or JIT/3.0
+completion: the route audit (`ROUTE_REVIEW.md`) found no measured blocker
+reduction from M5, and core progress remains far below a "90% on-track" claim.
+The freeze rule in §5 stays in force: complete the C1 blocker/fallback workload
+ranking first (the W1 initial 4-workload baseline is in
+`X64_BENCH_BASELINE.md`), then choose the next semantic slice by measured
+blocker impact rather than adding another closed template. ARM64/RV64/selfhost
+seed/Platform Stage B/C extension remains frozen while the x64 track runs.

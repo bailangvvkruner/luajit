@@ -28,6 +28,34 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 [`ROUTE_REVIEW.md`](ROUTE_REVIEW.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
 [`../scripts/README.md`](../scripts/README.md)。
 
+## 0. 最新状态（x64-first 阶段，M5 独立验证 PASS）
+
+- **当前集成头**：`v3-integ` `a66eb404`（M5 冻结候选 `0768bdbff64ea998c8b2867a04bd6d94f59ed1d3` 实现 + 独立 verifier
+  commit `a66eb404edbbbbc0ff2d985434eb93ca1850eb1b`，verifier-only gate 输出一致性修复；
+  之前快照 `09d0dbee` 保留在历史中）。M5 分支合并为 fast-forward；本阶段保持 x64-only。
+- **M5 最终独立验证（PASS）**：clean x64 remote build 0 warnings/errors `LuaJIT 2.1.1798370001`，
+  binary SHA-256 `190e809e790a9c04bcc4999c04970239e6759145eafb65ee8cb50a170933524d`；
+  frozen candidate manifest 11 blobs 与 9 source blobs 全部匹配；M5 diff 双模式
+  `1924 checks / 0 failures` 且 stdout 逐字节一致 SHA-256
+  `6ae2787ede0b8bac2606092f8100e330ce6cd44325ad50d1ac15377ffaa88eae`；trace audit
+  904/0、IR metadata 163/0、source/docs 75/0、M3 diff 918/0、M4 diff 2042/0；
+  候选自有测试 default 400/400 + `-joff` 100/100 fresh PASS + 5/5 full `run.sh`
+  120/120；fresh-process stress 1400/0；ASan/UBSan 61×2=122 PASS（0 ASan/LSan，
+  2220 行既有 recover-mode UBSan 诊断容忍，strict zero-UB 未声称）；`doc_check` 0；
+  `gate.sh`（selfhost+docs）`ALL GATE CHECKS PASSED`；lead 独立重跑 gate/core PASS。
+  早期候选 `07f20bc9` 的 FAIL 与修复历史、`09d0dbee` 的 `-joff` 1894-checks gate
+  不匹配历史均保留在 `XI_SSA_M5_PROOF.md` 与 `coord/x64/m5_verify_track.md`。
+- **M5 诚实范围**：M5 是 closed single-loop acyclic interior CFG 的 scalar branch/PHI
+  前置验证切片（v4/format 2 不变；无 stores/allocations/calls/upvalues/globals/string
+  concat/table PHI/nested loops/side traces）；**不是**统一 IR JIT 完成、不是完整 #1092
+  或新 VM/`dasc` 淘汰，也没有证明实测 fallback/deopt/abort 降低。
+- **路线审计与 x64-first 目标**：`ROUTE_REVIEW.md` 的诚实结论为方向对齐约 75–85%，
+  直接核心工作约 10–18%，#1092 核心完成度约 5–10%；不能声称“90% 没走偏”。
+  冻结 ARM64/RV64/selfhost seed/Platform Stage B/C 扩展；下一步先完成 C1 实测
+  blocker/fallback 证据与 workload 排名（当前初始 4-workload 基线见
+  `X64_BENCH_BASELINE.md`），再按实测 #1 blocker 选下一个语义切片，按
+  `X64_CONVERGENCE_SPEC.md` C0–C5 门禁推进；未达到 C4 阈值不得默认推广。
+
 ## 1. 分支与提交
 
 | 分支 | 最终提交 | 内容 |
