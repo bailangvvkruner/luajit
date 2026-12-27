@@ -2225,6 +2225,7 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
   uint8_t *mark = NULL, *cond = NULL, *body = NULL, *entryblk = NULL;
   uint8_t *reachE = NULL, *reachL = NULL, *reachH = NULL, *canE = NULL;
   uint8_t *kind = NULL, *used = NULL, *exituse = NULL, *live = NULL;
+  uint8_t *outused = NULL;
   uint32_t *dblock = NULL, *dop = NULL, *da = NULL, *db = NULL, *dimm = NULL;
   uint32_t *minpc = NULL, *maxpc = NULL, *stack = NULL, *indeg = NULL;
   uint32_t i, j, k, top, cnt;
@@ -2258,6 +2259,7 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
   used = lj_mem_newvec(L, nd, uint8_t);
   exituse = lj_mem_newvec(L, nd, uint8_t);
   live = lj_mem_newvec(L, nd, uint8_t);
+  outused = lj_mem_newvec(L, nd, uint8_t);
   dblock = lj_mem_newvec(L, nd, uint32_t);
   dop = lj_mem_newvec(L, nd, uint32_t);
   da = lj_mem_newvec(L, nd, uint32_t);
@@ -2279,6 +2281,7 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
   memset(used, 0, nd);
   memset(exituse, 0, nd);
   memset(live, 0, nd);
+  memset(outused, 0, nd);
   for (i = 0; i < nd; i++) {
     dblock[i] = XI_NODEF;
     dop[i] = XI_PHI_OP;
@@ -2761,24 +2764,16 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	  const XIPhi *p = &phis[bl->first_phi + j];
 	  uint32_t d = p->def, kk;
 	  uint8_t cand = XIK_NONE;
-	  int allsame = 1;
+	  int conflict = 0;
 	  if (kind[d] == XIK_OTHER) continue;
 	  for (kk = 0; kk < p->nargs; kk++) {
 	    uint32_t a = phiargs[p->arg_first + kk];
-	    if (kind[a] == XIK_NONE) { cand = XIK_NONE; break; }
-	    if (kk == 0) cand = kind[a];
-	    else if (kind[a] != cand) allsame = 0;
+	    if (kind[a] == XIK_NONE) continue;
+	    if (cand == XIK_NONE) cand = kind[a];
+	    else if (kind[a] != cand) conflict = 1;
 	  }
-	  if (kk < p->nargs || cand == XIK_NONE) continue;
-	  if (!allsame) {
-	    uint8_t kk0 = kind[phiargs[p->arg_first]];
-	    uint32_t t;
-	    allsame = 1;
-	    for (t = 0; t < p->nargs; t++)
-	      if (kind[phiargs[p->arg_first + t]] != kk0) allsame = 0;
-	    if (!allsame) cand = XIK_OTHER;
-	    else cand = kk0;
-	  }
+	  if (cand == XIK_NONE) continue;
+	  cand = conflict ? XIK_OTHER : cand;
 	  if (kind[d] == XIK_NONE) {
 	    kind[d] = cand;
 	    changed = 1;
@@ -2939,12 +2934,66 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
   }
 
   /* Uses in blocks outside the loop: only live header PHIs may escape to
-  ** exit code; all other loop defs must stay inside the loop. */
+  ** exit code; all other loop defs must stay inside the loop. Dead compiler
+  ** temp merge PHIs in exit blocks (not used by exit instructions or other
+  ** live exit PHIs) do not escape their args. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (mark[i]) continue;
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t uses[3], nu = 0;
+      if (in->op == XI_OP_RETN) {
+	for (k = 0; k < in->imm; k++) {
+	  uint32_t a = opargs[in->a + k];
+	  if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+	  outused[a] = 1;
+	}
+	continue;
+      }
+      if (in->op == XI_OP_MOV || in->op == XI_OP_UNM ||
+	  in->op == XI_OP_RET1 || in->op == XI_OP_BRTRUE ||
+	  in->op == XI_OP_BRFALSE) {
+	uses[nu++] = in->a;
+      } else if ((in->op >= XI_OP_ADD && in->op <= XI_OP_GE) ||
+		 in->op == XI_OP_TGETV) {
+	uses[nu++] = in->a; uses[nu++] = in->b;
+      } else if (in->op == XI_OP_TGETS || in->op == XI_OP_TGETB ||
+		 in->op == XI_OP_NOT) {
+	uses[nu++] = in->a;
+      }
+      for (k = 0; k < nu; k++) {
+	uint32_t a = uses[k];
+	if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+	outused[a] = 1;
+      }
+    }
+  }
+  {
+    int changed = 1;
+    while (changed) {
+      changed = 0;
+      for (i = 0; i < n; i++) {
+	const XIBlock *bl = &blocks[i];
+	if (mark[i]) continue;
+	for (j = 0; j < bl->nphis; j++) {
+	  const XIPhi *p = &phis[bl->first_phi + j];
+	  if (!outused[p->def]) continue;
+	  for (k = 0; k < p->nargs; k++) {
+	    uint32_t a = phiargs[p->arg_first + k];
+	    if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+	    if (!outused[a]) { outused[a] = 1; changed = 1; }
+	  }
+	}
+      }
+    }
+  }
   for (i = 0; i < n; i++) {
     const XIBlock *bl = &blocks[i];
     if (mark[i]) continue;
     for (j = 0; j < bl->nphis; j++) {
       const XIPhi *p = &phis[bl->first_phi + j];
+      if (!outused[p->def]) continue;
       for (k = 0; k < p->nargs; k++) {
 	uint32_t a = phiargs[p->arg_first + k];
 	if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
@@ -2954,13 +3003,16 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	}
       }
     }
+  }
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (mark[i]) continue;
     for (j = 0; j < bl->ninsns; j++) {
       const XIInsn *in = &insns[bl->first_insn + j];
       uint32_t uses[3], nu = 0;
       if (in->op == XI_OP_RETN) {
 	for (k = 0; k < in->imm; k++) {
 	  uint32_t a = opargs[in->a + k];
-	  if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
 	  if (mark[dblock[a]]) {
 	    if (dblock[a] == lp->header && dop[a] == XI_PHI_OP) exituse[a] = 1;
 	    else goto done;
@@ -2981,7 +3033,6 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
       }
       for (k = 0; k < nu; k++) {
 	uint32_t a = uses[k];
-	if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
 	if (mark[dblock[a]]) {
 	  if (dblock[a] == lp->header && dop[a] == XI_PHI_OP) exituse[a] = 1;
 	  else goto done;
@@ -3037,15 +3088,13 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	    /* latch may only feed header PHIs */
 	  }
 	}
-      } else if (i == lp->header) {
+      } else {
 	for (k = 0; k < p->nargs; k++) {
 	  uint32_t a = phiargs[p->arg_first + k];
 	  if (a >= ndefs) goto done;
 	  if (kind[a] == XIK_TAB) goto done;
 	  if (kind[a] == XIK_DYN && exituse[d]) goto done;
 	}
-      } else {
-	if (!(kind[d] == XIK_NUM || kind[d] == XIK_BOOL)) goto done;
       }
       /* Region ordering for PHI args. */
       for (k = 0; k < p->nargs; k++) {
@@ -3118,17 +3167,17 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
       goto done;
     }
   }
-  /* All loop defs must have a usable kind (dead non-header PHIs included). */
+  /* Live loop defs/PHIs must have a usable scalar kind; dead compiler-temp
+  ** PHIs may carry mixed/nil/load kinds (as in M4 dead header PHIs) but may
+  ** never be table-valued. */
   for (i = 0; i < ndefs; i++) {
     uint32_t b = dblock[i];
+    int islive;
     if (b == XI_NODEF || !mark[b]) continue;
-    if (kind[i] == XIK_NONE || kind[i] == XIK_OTHER) goto done;
+    islive = live[i] || (b == lp->header && exituse[i]);
     if (dop[i] == XI_PHI_OP) {
-      if (b == lp->header) {
-	if (kind[i] == XIK_TAB) goto done;
-      } else if (!(kind[i] == XIK_NUM || kind[i] == XIK_BOOL)) {
-	goto done;
-      }
+      if (kind[i] == XIK_TAB) goto done;
+      if (islive && !(kind[i] == XIK_NUM || kind[i] == XIK_BOOL)) goto done;
     } else if (!(kind[i] == XIK_NUM || kind[i] == XIK_BOOL ||
 		 kind[i] == XIK_DYN || kind[i] == XIK_SCALAR)) {
       goto done;
@@ -3148,6 +3197,7 @@ done:
   if (used) lj_mem_freevec(G(L), used, nd, uint8_t);
   if (exituse) lj_mem_freevec(G(L), exituse, nd, uint8_t);
   if (live) lj_mem_freevec(G(L), live, nd, uint8_t);
+  if (outused) lj_mem_freevec(G(L), outused, nd, uint8_t);
   if (dblock) lj_mem_freevec(G(L), dblock, nd, uint32_t);
   if (dop) lj_mem_freevec(G(L), dop, nd, uint32_t);
   if (da) lj_mem_freevec(G(L), da, nd, uint32_t);

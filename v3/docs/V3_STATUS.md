@@ -960,21 +960,23 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：58 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 12：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+- **`test/v3/*.lua`：59 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 13：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
   `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
   `xi_ssa_preload_diff`、`xi_ssa_m3`、`xi_ssa_m3_diff`、`xi_ssa_m4`、
-  `xi_ssa_m4_diff`（独立 verifier 接管 2046 checks；M3 diff 更新 918 checks））。其中
+  `xi_ssa_m4_diff`（独立 verifier 接管 2046 checks；M3 diff 更新 918 checks）、
+  `xi_ssa_m5`（M5 实现自有测试；独立 verifier 差分在验证分支））。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 58×default/`-joff` = **116 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 56×2 = **112 次调用**。
+  `run_gc_tests.lua` 是包装器。默认 gate 运行 59×default/`-joff` = **118 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 57×2 = **114 次调用**。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
   基准。历史 Preload 合并树（`a21c347`）远程全量实测 **53×2=106 次调用 RC=0、
   0 FAIL**（当时七个 xi 测试）；M3 候选分支核心测试与全量验证记录见
   `coord/xi_m3_impl.md`；M3 集成树历史为 56×2=112（xi 10）；当前最终集成树
   含独立 verifier 接管的 `xi_ssa_m4_diff.lua`（2046 checks）与更新 M3 diff
-  （918 checks），真实计数 58×2=116（xi 12；quick 56×2=112；ASan 59 文件
-  ×2=118），lead 最终集成树 `run.sh` 116/116 PASS。matrix 当前树 60 PASS。
+  （918 checks）；M5 实现候选树增加 `xi_ssa_m5.lua` 后真实计数 59×2=118
+  （xi 13；quick 57×2=114；ASan 60 文件×2=120），历史集成树 `run.sh`
+  116/116 PASS，M5 候选独立验证仍待 verifier。matrix 当前树 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、

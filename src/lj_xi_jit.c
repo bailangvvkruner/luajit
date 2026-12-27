@@ -1159,7 +1159,7 @@ int lj_xi_jit_record_loop(jit_State *J)
 	  lj_trace_err(J, LJ_TRERR_BADTYPE);
 	defblock[in->def] = i;
 	defop[in->def] = in->op;
-	defa[in->def] = in->a;
+	defa[in->def] = (in->op == XI_OP_PARAM) ? in->imm : in->a;
 	defb[in->def] = in->b;
 	if (in->op == XI_OP_CONST) {
 	  if (in->imm >= xi->nconsts) lj_trace_err(J, LJ_TRERR_BADTYPE);
@@ -1327,14 +1327,16 @@ int lj_xi_jit_record_loop(jit_State *J)
 	  const XIPhi *p = &phis[bl->first_phi + j];
 	  uint32_t d = p->def, kk;
 	  uint8_t cand = XI_DK_NONE;
+	  int conflict = 0;
 	  if (defkind[d] == XI_DK_OTHER) continue;
 	  for (kk = 0; kk < p->nargs; kk++) {
 	    uint32_t a = phiargs[p->arg_first + kk];
-	    if (defkind[a] == XI_DK_NONE) { cand = XI_DK_NONE; break; }
-	    if (kk == 0) cand = defkind[a];
-	    else if (defkind[a] != cand) cand = XI_DK_OTHER;
+	    if (defkind[a] == XI_DK_NONE) continue;
+	    if (cand == XI_DK_NONE) cand = defkind[a];
+	    else if (defkind[a] != cand) conflict = 1;
 	  }
-	  if (kk < p->nargs || cand == XI_DK_NONE) continue;
+	  if (cand == XI_DK_NONE) continue;
+	  cand = conflict ? XI_DK_OTHER : cand;
 	  if (defkind[d] == XI_DK_NONE) {
 	    defkind[d] = cand; changed = 1;
 	  } else if (defkind[d] != cand && defkind[d] != XI_DK_OTHER) {
@@ -1367,11 +1369,60 @@ int lj_xi_jit_record_loop(jit_State *J)
 	xi_builder_mark_use(J, scp, uses[u]);
     }
   }
+  /* Outside exit liveness: mark outside instruction operands, then
+  ** propagate backward through live outside PHIs. Dead compiler-temp exit
+  ** PHIs and their loop-def args do not escape to exit code. Temporarily
+  ** use tabguarded as the out-used map; clear it before tracing. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (bmark[i]) continue;
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t uses[3], nu, u;
+      if (in->op == XI_OP_RETN) {
+	for (k = 0; k < in->imm; k++) {
+	  uint32_t a = opargs[in->a + k];
+	  if (a >= ndefs || defblock[a] == XI_NODEF)
+	    lj_trace_err(J, LJ_TRERR_BADTYPE);
+	  tabguarded[a] = 1;
+	}
+	continue;
+      }
+      nu = xi_builder_insn_uses(scp, in, uses);
+      for (u = 0; u < nu; u++) {
+	uint32_t a = uses[u];
+	if (a >= ndefs || defblock[a] == XI_NODEF)
+	  lj_trace_err(J, LJ_TRERR_BADTYPE);
+	tabguarded[a] = 1;
+      }
+    }
+  }
+  {
+    int changed = 1;
+    while (changed) {
+      changed = 0;
+      for (i = 0; i < n; i++) {
+	const XIBlock *bl = &blocks[i];
+	if (bmark[i]) continue;
+	for (j = 0; j < bl->nphis; j++) {
+	  const XIPhi *p = &phis[bl->first_phi + j];
+	  if (!tabguarded[p->def]) continue;
+	  for (k = 0; k < p->nargs; k++) {
+	    uint32_t a = phiargs[p->arg_first + k];
+	    if (a >= ndefs || defblock[a] == XI_NODEF)
+	      lj_trace_err(J, LJ_TRERR_BADTYPE);
+	    if (!tabguarded[a]) { tabguarded[a] = 1; changed = 1; }
+	  }
+	}
+      }
+    }
+  }
   for (i = 0; i < n; i++) {
     const XIBlock *bl = &blocks[i];
     if (bmark[i]) continue;
     for (j = 0; j < bl->nphis; j++) {
       const XIPhi *p = &phis[bl->first_phi + j];
+      if (!tabguarded[p->def]) continue;
       for (k = 0; k < p->nargs; k++) {
 	uint32_t a = phiargs[p->arg_first + k];
 	if (a >= ndefs || defblock[a] == XI_NODEF)
@@ -1382,14 +1433,16 @@ int lj_xi_jit_record_loop(jit_State *J)
 	}
       }
     }
+  }
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (bmark[i]) continue;
     for (j = 0; j < bl->ninsns; j++) {
       const XIInsn *in = &insns[bl->first_insn + j];
       uint32_t uses[3], nu, u;
       if (in->op == XI_OP_RETN) {
 	for (k = 0; k < in->imm; k++) {
 	  uint32_t a = opargs[in->a + k];
-	  if (a >= ndefs || defblock[a] == XI_NODEF)
-	    lj_trace_err(J, LJ_TRERR_BADTYPE);
 	  if (bmark[defblock[a]]) {
 	    if (defblock[a] == header && defphi[a]) defexituse[a] = 1;
 	    else lj_trace_err(J, LJ_TRERR_BADTYPE);
@@ -1400,8 +1453,6 @@ int lj_xi_jit_record_loop(jit_State *J)
       nu = xi_builder_insn_uses(scp, in, uses);
       for (u = 0; u < nu; u++) {
 	uint32_t a = uses[u];
-	if (a >= ndefs || defblock[a] == XI_NODEF)
-	  lj_trace_err(J, LJ_TRERR_BADTYPE);
 	if (bmark[defblock[a]]) {
 	  if (defblock[a] == header && defphi[a]) defexituse[a] = 1;
 	  else lj_trace_err(J, LJ_TRERR_BADTYPE);
@@ -1409,6 +1460,7 @@ int lj_xi_jit_record_loop(jit_State *J)
       }
     }
   }
+  memset(tabguarded, 0, ndefs);
   {
     int changed = 1;
     while (changed) {

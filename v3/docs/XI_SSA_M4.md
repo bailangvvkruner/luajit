@@ -1,5 +1,11 @@
 # XI-SSA M4: read-only table loads in XI-built loop traces
 
+> M5 candidate note: on the `v3/x64-m5` branch the active rejection
+> strings are lifted to M5 (`XI IR is not eligible for M5 branch/PHI loop JIT`
+> / `prototype has unsupported flags for M5 JIT`) and M5 accepts closed
+> branch/PHI scalar loop shapes; this document records the historical M3/M4
+> slice and its verifier artifacts.
+
 ## Scope and non-claims
 
 M4 extends the M3 opt-in `xi.jit.compile(fn)` XI→trace-IR consumer so a verified

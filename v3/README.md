@@ -112,7 +112,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 56 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 57 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -147,16 +147,16 @@ sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 Test counts at the current integration tree (measured from the tree; runtime pass
 results from implementation/independent verification and lead remote validation):
 
-- `test/v3/*.lua`: **58 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 12 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+- `test/v3/*.lua`: **59 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 13 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
   `xi_ssa_m4_diff` [implementation-owned; the independent verifier branch
-  replaces/owns it plus proof on the verify branch]). Two are internal
+  replaces/owns it plus proof on the verify branch], `xi_ssa_m5`). Two are internal
   benchmarks (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate
-  runs all 58 x default/`-joff` (116 invocations), quick/
-  `V3_CHECK_INTERNAL_BENCH=0` runs 56 x2 (112) and skips the benchmarks; ASan
-  selector 59 files x2 = 118.
+  runs all 59 x default/`-joff` (118 invocations), quick/
+  `V3_CHECK_INTERNAL_BENCH=0` runs 57 x2 (114) and skips the benchmarks; ASan
+  selector 60 files x2 = 120.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
@@ -229,6 +229,7 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/XI_SSA_PRELOAD.md`](docs/XI_SSA_PRELOAD.md) | XI-SSA canonical preload/serialization tooling: `xi.dump`/`xi.preload`, `XIB1` format, prototype fingerprint/CRC/verifier checks, tests and limits (not the opt-in loop JIT consumer; M4 uses format 2 unchanged) |
 | [`docs/XI_SSA_M3.md`](docs/XI_SSA_M3.md) / [`docs/XI_SSA_M3_PROOF.md`](docs/XI_SSA_M3_PROOF.md) | XI-SSA M3 v4 defslot/loop metadata, independent verifier, `xi.jit.compile`/stats API, closed numeric-loop XI→trace-IR mapping, snapshots/deopt, side-trace blocking and honest limits; independent proof (candidate FAIL on forged preload/JIT-patched dump; integrated tree PASS with 909-check diff + 674-check trace audit) |
 | [`docs/XI_SSA_M4.md`](docs/XI_SSA_M4.md) | XI-SSA M4 closed read-only table-load loop JIT slice: accepted/rejected shapes, M4 rejection messages, typed SLOAD/metatable-null guard/raw `lj_record_idx`/table-PC snapshots, numeric normalization/clean abort, safety invariants, tests and limits; independent verifier proof lives on the verifier branch |
+| [`docs/XI_SSA_M5.md`](docs/XI_SSA_M5.md) | XI-SSA M5 implementation-candidate branch/PHI scalar control-flow loop JIT slice: unchanged v4/format 2, acyclic interior CFG metadata, generalized eligibility/liveness, boolean/numeric PHIs, short-circuit guards, read-only table loads in arms, official trace builder/snapshots/clean abort, implementation test coverage and unverified verifier handoff notes (independent proof on verifier branch) |
 | [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a (historical/archived) kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
 | [`docs/SELFHOST_SEED_M0B.md`](docs/SELFHOST_SEED_M0B.md) / [`docs/SELFHOST_SEED_M0B_PROOF.md`](docs/SELFHOST_SEED_M0B_PROOF.md) | Standalone seed M0b (default): generic data-driven VM engine, guest IR schema, call frames/multi-return/closures/GC roots, caps and independent H-T1–H-T8 proof |
 | [`docs/SELFHOST_SEED_M0C.md`](docs/SELFHOST_SEED_M0C.md) | Standalone seed M0c (opt-in): canonical `LJ3VM` external program format, validated loader bounds/invariants/ownership/error policy, generator/build/CLI integration, tests and honest limits; default M0b compiled-in route unchanged |
