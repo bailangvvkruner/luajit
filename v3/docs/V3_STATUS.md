@@ -55,7 +55,8 @@
 | `v3/core-seed-m0` / `v3/core-seed-m0-verify` | `1d3434c`..`143c940`,`211187c` (merge `c9ec638`,`a59ea36`) | **核心 Selfhost Seed M0a**：独立 ELF（仅 libc，不链接宿主 LuaJIT）、构建期 guest SSA→C generator、自有 kernel/GC/roots/字符串/表；独立 144 checks H-S1–H-S8 全 PASS |
 | `v3/core-xi-m2` / `v3/core-xi-m2-verify` | `08edfd8`,`13e36a9`,`4a0ddb6`,`de974c5`,`1384aa1`,`a7b93ef` (merge `079e6ce`,`06c3c99`) | **核心 XI-SSA M2**：只读 upvalue 活值读取、严格 XI-to-XI 嵌套调用（固定参数、0/1 结果；安全 abort 回退原调用者）、固定多返回 RET0/RET1/RETN、verifier/selftest；独立 M2 5262 checks、改编 M0/M1 13410/8442 checks，H19–H27 全 PASS |
 | `v3/core-seed-m0b` / `v3/core-seed-m0b-verify` | `2793a38`,`4da1ff7`,`bbec7b9`,`f308a26` (merge `1e2ce34`,`ab73b35`) | **核心 Selfhost Seed M0b**：通用数据驱动独立 C VM 引擎 + 确定性 guest IR 数据；多函数/调用帧/PHI/0/1/2+ 返回/闭包/可变 upvalue/递归 cap 256/表字符串/GC roots；9 custom guests 共用同一 normalized 引擎代码；独立 366 checks H-T1–H-T8 全 PASS |
-| `v3-integ` | `ab73b35` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2 + Selfhost Seed M0a/M0b 核心切片**；远程 clean build/test/v3 52×2、matrix、ASan、独立 XI/seed harness 已验证（见 §2.11–§2.15 与 §3） |
+| `v3/platform-baseline-policy` | Stage A policy branch | **平台基线政策 Stage A**：manifest/helper、默认拒绝 obsolete 目标与 legacy non-GC64 x64、crossbuild/CI 裁到 x64/arm64、obsolete/rv64 诚实计数；36 checks PASS；未删后端/未实现新 baseline 后端 |
+| `v3-integ` | `ab73b35` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2 + Selfhost Seed M0a/M0b + Platform Policy Stage A**；远程 clean build/test/v3 52×2、matrix、ASan、独立 XI/seed harness 已验证（见 §2.11–§2.16 与 §3） |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
 `v3/selfhost/README.md`、`v3/ctfe/README.md`、`v3/serializer/README.md`、
@@ -340,6 +341,35 @@
   ASan/LSan；H19–H27 全 PASS（D1 为 prompt BC_CALL 标签互换，lead 合同修订为接受
   任意固定参数；verifier 增加 H27 多参差分/abort/GC 检查后重跑 PASS）。
 
+### 2.16 核心进展：平台基线政策 Stage A（`v3/platform-baseline-policy`）
+
+> 这是跟随 #1092 target-platform 讨论的**实验集成方向，不是 #1092 共识**；
+> 仅做政策/构建/CI 记账，不删除后端，也不声称新 baseline 后端已完成。
+
+- **Manifest/helper**：`v3/platform_baseline.tsv` 列出 `x64-v3`/`arm64-crypto`/
+  `rv64-rva23`（均 `implemented=0`，status planned/provisional）与 `x86/arm/ppc/
+  mips/mips64`（`deprecated_by_policy`，后端文件仍存在至后续删除阶段）；
+  `v3/scripts/platform_policy.sh` 提供 list/describe/is-baseline/is-obsolete/
+  capabilities 只读查询，未知目标非零退出，不报告任何 implemented baseline。
+- **构建拒绝**：`src/Makefile` 默认对 obsolete `TARGET_LJARCH` 及 legacy non-GC64
+  x64（`LUAJIT_DISABLE_GC64`/无 `LJ_FR2`）报政策错误；`LUAJIT_ALLOW_OBSOLETE_TARGET=1`
+  仅作显式兼容覆盖并警告；x64 GC64 与 arm64 bootstrap 保持可构建，未改任何 C/
+  DynASM 后端源。
+- **Crossbuild/CI**：`crossbuild.sh` 默认目标改为 `x64 arm64`；显式 obsolete 输出
+  `EXPECTED-REMOVED`（不调用 make/dasc/buildvm、不计 PASS/SKIP），`rv64` 输出
+  `EXPECTED-UNIMPLEMENTED`，summary 单列 `expected_removed`/`expected_unimplemented`；
+  `.github/workflows/v3.yml` 新增 `platform-policy` job，cross-arch 矩阵裁为
+  x64/arm64，移除旧工具链安装，无 rv64 假构建 job。
+- **验证**：`test_platform_policy.sh` **36 PASS/0 FAIL**；clean x64 build 0 warning；
+  默认 `crossbuild.sh` **pass=4 skip=1 fail=0 expected_removed=0
+  expected_unimplemented=0**（x64 本机全量+smoke；arm64 无交叉工具链 SKIP 全量，
+  静态 dasc/buildvm PASS，非运行期验证）；`matrix.sh` **pass=60 skip=3 fail=0**；
+  显式 `x86 mips rv64` 测试输出 **pass=0 skip=0 fail=0 expected_removed=2
+  expected_unimplemented=1** 且无 legacy PASS。
+- **诚实边界**：未删除/重命名任何旧 `vm_*.dasc` 或 host buildvm emitter；
+  x64-v3/ARM64+Crypto/RV64 RVA23 特性/新后端均未实现；无 ARM64/RV64 运行/QEMU
+  验证；非 #1092 共识。详见 `v3/docs/PLATFORM_BASELINE.md`。
+
 ### 2.15 核心进展：Selfhost standalone seed M0b 通用 VM 引擎（`v3/core-seed-m0b`）
 
 > M0b 是 M0a 之上的第二个垂直切片：**不是官方 LuaJIT 字节码 VM、自举固定点或 `dasc` 淘汰**。
@@ -448,6 +478,12 @@
     warning；独立 `verify_m0b.sh` **checks=366 failures=0**、`SEED M0b INDEPENDENT
     VERIFICATION PASSED`（H-T1–H-T8）；`SEED_CHECK_ASAN=1 seed_check.sh` RC=0；日志
     `/workspace/seed_m0b_verify_final.log`、`/workspace/seed_m0b_impl_final.log`（远端）。
+  - **Platform baseline Stage A 远程验证**（`v3/platform-baseline-policy`）：
+    clean build 0 warning；`test_platform_policy.sh` **pass=36 fail=0**；
+    `crossbuild.sh` 默认 `x64 arm64` **pass=4 skip=1 fail=0 expected_removed=0
+    expected_unimplemented=0**；`matrix.sh` **pass=60 skip=3 fail=0**；日志
+    `/workspace/platform_policy_test.log`、`/workspace/crossbuild_policy.log`、
+    `/workspace/matrix_policy.log`（远端容器）。
 
 ## 3. 验证与测试计数（final integration tree）
 
@@ -528,6 +564,13 @@
   `max_reentry=256` 重入预算（pcall/元方法/sort/gsub 回调错误可捕获并恢复、过滤内部
   vm.lua/lib.lua 路径），但仍缺完整调用栈 traceback/变量名/`error(msg, level>=2)`
   完整语义；嵌套 VM2 性能受纯 Lua VM0 floor 限制；NaN sign bit 无法在纯 Lua 5.1 区分。
+- **跨架构运行期 / 平台基线**：Stage A 实验政策（`platform_baseline.tsv`、
+  `platform_policy.sh`）默认拒绝 obsolete 目标与 legacy non-GC64 x64，默认
+  crossbuild/CI 裁到 x64/arm64，obsolete/rv64 分别计 `EXPECTED-REMOVED`/
+  `EXPECTED-UNIMPLEMENTED`；但未删除旧后端文件、不是 #1092 共识。仅 x64
+  （default/GC64/no-FFI）运行验证；arm64 仅静态 dasc/buildvm 生成（无交叉工具链/
+  QEMU 运行）；x64-v3/ARM64 Crypto/RV64 RVA23 新后端未实现（`implemented=0`）；
+  legacy `vm_x86` 不在支持矩阵。
 - **Syntax**：`BC_VARGT` 与 cdata/128 位复合赋值仍走解释器/回退（`..=` 已录制，不再
   使用 `PROTO_NOJIT`），命名 vararg 每次调用分配新表；扩展 dump 旧加载器不兼容（由
   flag 拒绝）；旧 dump legacy 0x80 bit 被接受并剥离；非 x64 已实现并静态生成 VM 代码，
@@ -586,7 +629,8 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_LJ2=1 ./v3/scripts/gate.sh ./src/luajit      # 全门禁（含 LuaJIT2 报告 508）
 ./v3/scripts/ci.sh                                    # build + gate（可 --quick / V3_QUICK=1）
 ./v3/scripts/matrix.sh                                # default/noffi/gc64 独立副本矩阵
-./v3/scripts/crossbuild.sh                            # 跨架构静态/有 toolchain 时全量+smoke
+./v3/scripts/crossbuild.sh                            # Stage A default x64 arm64; obsolete EXPECTED-REMOVED, rv64 EXPECTED-UNIMPLEMENTED
+bash v3/scripts/test_platform_policy.sh              # platform policy manifest/rejection/crossbuild accounting
 ./v3/scripts/asan.sh                                  # 独立 static ASan+UBSan（默认 leak off）
 ASAN_DETECT_LEAKS=1 ./v3/scripts/asan.sh               # 显式开启 LeakSanitizer
 bash v3/scripts/doc_check.sh                          # 文档一致性（当前 0 failures）

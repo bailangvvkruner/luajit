@@ -3,7 +3,8 @@
 This document describes the tooling scripts in `v3/scripts/`: gate
 (`gate.sh`), CI entrypoint (`ci.sh`), sanitizer runner (`asan.sh`),
 cross-architecture validation (`crossbuild.sh`), build-variant matrix
-(`matrix.sh`), documentation checker (`doc_check.sh`), standalone seed builders
+(`matrix.sh`), documentation checker (`doc_check.sh`), platform baseline policy
+helper/tests (`platform_policy.sh`/`test_platform_policy.sh`), standalone seed builders
 (`seed_build.sh`/`seed_check.sh` + independent `seed/verify_m0b/verify_m0b.sh`; historical `seed/verify/verify_seed.sh`),
 and the GitHub Actions template (`.github/workflows/v3.yml`).
 
@@ -249,11 +250,18 @@ message otherwise, and retain full FFI semantics when FFI is enabled.
 
 ## 6. `crossbuild.sh`
 
-Targets: `x64 arm64 arm x86 ppc mips mips64` (positional args or
-`V3_CROSS_TARGETS`; default all). `V3_CROSS_MODE=auto` does a full native build
-for the host target, a full cross build + qemu smoke when a cross toolchain is
-detected, and otherwise explicitly `SKIP`s the full build and runs static VM
-generation validation. `V3_CROSS_MODE=static` runs only static validation.
+Stage A platform policy (experimental, not #1092 consensus): targets are
+`x64 arm64 rv64 arm x86 ppc mips mips64` (positional args or
+`V3_CROSS_TARGETS`), with default **`x64 arm64`**. `rv64` is policy-only
+(`EXPECTED-UNIMPLEMENTED`, no build, never PASS/SKIP). Explicit obsolete
+targets (`arm x86 ppc mips mips64`) are reported as `EXPECTED-REMOVED` with a
+separate summary count and no make/dasc/buildvm invocation; setting
+`LUAJIT_ALLOW_OBSOLETE_TARGET=1` restores the old compatibility path with a
+warning outside the baseline gate. `V3_CROSS_MODE=auto` does a full native
+build for the host target, a full cross build + qemu smoke when a cross
+toolchain is detected, and otherwise explicitly `SKIP`s the full build and
+runs static VM generation validation. `V3_CROSS_MODE=static` runs only static
+validation.
 
 Key facts:
 
@@ -275,11 +283,14 @@ Key facts:
   buildvm + `lj_vm.S` + `lj_*def.h`/`jit/vmdef.lua` with a pointer-size-
   compatible host compiler; real dasc/buildvm errors are `FAIL`, missing
   toolchain/host compiler/QEMU are `SKIP`.
-- Reported validation from the enhancement-tooling run (not re-run in this
-  docs pass): all-target `crossbuild.sh` gave `pass=14 skip=5 fail=0` (x64/x86
-  full native/multilib + smoke, arm64/arm/ppc/mips/mips64 static
-  dasc/buildvm/`lj_vm.S` generation) and static mode with clang or the
-  validated host-gcc fallback gave `pass=14 skip=0 fail=0`.
+- Current Stage A validation (remote x64 Docker, `v3/platform-baseline-policy`):
+  default `crossbuild.sh` (`x64 arm64`) gave `pass=4 skip=1 fail=0
+expected_removed=0 expected_unimplemented=0` (x64 native full+smoke; arm64
+  full cross SKIP due to no toolchain, static dasc/buildvm PASS); explicit
+  `x86 mips rv64` gave `pass=0 skip=0 fail=0 expected_removed=2
+expected_unimplemented=1`. Historical enhancement-tooling all-target
+  `pass=14 skip=5 fail=0` is superseded by the Stage A policy cutover and is
+  not a live support claim.
 - Full cross/QEMU execution remains environment-dependent; build success and
   tiny smoke are not a replacement for the architecture runtime test matrix.
 
@@ -306,8 +317,10 @@ the checker is not weakened to hide stale claims.
   plus quick-mode and strict-external self-tests.
 - `arena-bench`: optional external arena/benches via repository variable
   `LUAJIT_ARENA`.
-- `cross-arch`: matrix `x64 arm64 arm x86 ppc mips mips64` with matching
-  cross/QEMU packages and `crossbuild.sh`.
+- `platform-policy`: runs `v3/scripts/test_platform_policy.sh` (manifest/
+  helper/build rejection/override/crossbuild accounting).
+- `cross-arch`: matrix `x64 arm64` with matching cross/QEMU packages and
+  `crossbuild.sh` (no obsolete toolchain installs, no fake rv64 job).
 - `build-matrix`: runs `v3/scripts/matrix.sh` (default/no-FFI/GC64).
 - `sanitizer`: runs `v3/scripts/asan.sh` (ASan/UBSan, default leak off; workflow
   sets `V3_ASAN_SKIP_SELFHOST=1`, override to `0` to include selfhost).
@@ -331,6 +344,10 @@ so offline use requires a prebuilt image containing the same packages.
   host LuaJIT. Current default is M0b (`generated_guest.c`/`generated_guest_meta.c`);
   M0a is archived under `v3/seed/m0a_legacy/`. Verifier scripts expect a clean
   snapshot with no prebuilt `v3/seed/generated_*.c`/`v3/seed/lj3_seed` artifacts.
+- `x64-v3`/`arm64-crypto`/`rv64-rva23` baseline backends are not implemented
+  (`v3/platform_baseline.tsv` marks all `implemented=0`); obsolete backend
+  files still exist until a later removal stage and the Stage A policy is not
+  #1092 consensus.
 - The native x64 build matrix covers GC64 variants (`default`/`noffi`/`gc64`)
   only; `LUAJIT_DISABLE_GC64` uses the legacy x86 VM backend (`vm_x86.dasc`)
   and is outside this tooling pass (bit-operator metamethod dispatch there is

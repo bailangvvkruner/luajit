@@ -275,6 +275,31 @@ endif
 endif
 endif
 
+# Experimental v3 platform baseline policy (Stage A). This is a proposed
+# integration direction, not #1092 consensus: obsolete targets are rejected by
+# default while their backend files remain present until a later removal stage.
+# Set LUAJIT_ALLOW_OBSOLETE_TARGET=1 only for explicit compatibility checks.
+TARGET_LEGACY_X64_NONGC64:=
+ifeq (x64,$(TARGET_LJARCH))
+  ifeq (,$(findstring LJ_FR2 1,$(TARGET_TESTARCH)))
+    TARGET_LEGACY_X64_NONGC64:= 1
+  endif
+endif
+ifneq (,$(filter $(TARGET_LJARCH),x86 arm ppc mips mips64))
+  ifneq (1,$(LUAJIT_ALLOW_OBSOLETE_TARGET))
+    $(error Obsolete target '$(TARGET_LJARCH)' is rejected by the experimental v3 platform baseline policy (Stage A; not #1092 consensus). Backend files are still present pending a later removal stage; set LUAJIT_ALLOW_OBSOLETE_TARGET=1 only for explicit compatibility checks)
+  else
+    $(warning WARNING: building obsolete target '$(TARGET_LJARCH)' via LUAJIT_ALLOW_OBSOLETE_TARGET=1 compatibility override)
+  endif
+endif
+ifneq (,$(TARGET_LEGACY_X64_NONGC64))
+  ifneq (1,$(LUAJIT_ALLOW_OBSOLETE_TARGET))
+    $(error Legacy non-GC64 x64 target (LUAJIT_DISABLE_GC64 / no LJ_FR2) is rejected by the experimental v3 platform baseline policy (Stage A). Use default GC64 x64; set LUAJIT_ALLOW_OBSOLETE_TARGET=1 only for explicit compatibility checks)
+  else
+    $(warning WARNING: building legacy non-GC64 x64 target via LUAJIT_ALLOW_OBSOLETE_TARGET=1 compatibility override)
+  endif
+endif
+
 ifneq (,$(findstring LJ_TARGET_PS3 1,$(TARGET_TESTARCH)))
   TARGET_SYS= PS3
   TARGET_ARCH+= -D__CELLOS_LV2__

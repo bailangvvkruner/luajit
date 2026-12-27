@@ -1,0 +1,15 @@
+# LuaJIT v3 / #1092 experimental platform baseline policy.
+# Tab-separated fields:
+#   id	arch_token	policy_status	implemented	backend	required_features	notes
+# This is a proposed experimental integration direction, not #1092 consensus.
+# Stage A rejects obsolete targets by default; legacy backend files are still
+# present until a later stage removes them. No baseline entry claims a new
+# x64-v3/ARM64-Crypto/RV64-RVA23 backend implementation.
+x64-v3	x64	baseline_planned	0	vm_x64.dasc		x64-v3 feature/ISA baseline is not implemented; existing x64 bootstrap is legacy x86-64 (GC64 default)
+arm64-crypto	arm64	baseline_provisional	0	vm_arm64.dasc		existing ARMv8 bootstrap; ARM64 Crypto feature detection/codegen is not implemented
+rv64-rva23	rv64	baseline_planned	0	none		no target ID or backend implemented yet
+x86	x86	deprecated_by_policy	0	vm_x86.dasc		obsolete candidate; backend files still present until Stage B; rejected by default build
+arm	arm	deprecated_by_policy	0	vm_arm.dasc		obsolete candidate; backend files still present until Stage B; rejected by default build
+ppc	ppc	deprecated_by_policy	0	vm_ppc.dasc		obsolete candidate; backend files still present until Stage B; rejected by default build
+mips	mips	deprecated_by_policy	0	vm_mips.dasc		obsolete candidate; backend files still present until Stage B; rejected by default build
+mips64	mips64	deprecated_by_policy	0	vm_mips64.dasc		obsolete candidate; backend files still present until Stage B; rejected by default build

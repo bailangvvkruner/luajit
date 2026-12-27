@@ -35,6 +35,7 @@
 - `v3/core-xi-m1` — **核心 XI-SSA M1**：真实 Lua `TValue`、字符串常量、局部表 `TNEW/TDUP`、原始表读写、入口/运行时 guard、安全延迟回退、GC 写屏障；独立 8273 检查 M1 差分 + 13285 检查 M0 扩展差分，H11–H18 全 PASS
 - `v3/core-seed-m0` — **核心 Selfhost Seed M0a**：独立 ELF（仅 libc，不链接宿主 LuaJIT）执行由构建期 `ssa2c.lua` 从 guest 源码/SSA 生成的 C 程序；自有 kernel 堆/字符串/表/mark-sweep GC/显式 roots；独立 H-S1–H-S8 全 PASS（144 checks），含链接/干净环境/差分/GC stress/ASan-UBSan
 - `v3/core-seed-m0b` — **核心 Selfhost Seed M0b**：通用独立 C VM 引擎（编译一次）+ 确定性 guest IR 数据（多函数/调用帧/PHI/0/1/2+ 返回/闭包与可变 upvalue/递归 cap 256、表/字符串/GC roots）；9 个独立 custom guests 共用同一 normalized 引擎代码；独立 H-T1–H-T8 全 PASS（366 checks），ELF 65,536 B SHA-256 `b45403e3…6275182f`，ASan/UBSan/LSan 干净
+- `v3/platform-baseline-policy` — **平台基线政策 Stage A**：`v3/platform_baseline.tsv` + 只读 `platform_policy.sh`；默认拒绝 obsolete `x86/arm/ppc/mips/mips64` 与 legacy non-GC64 x64（`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 仅兼容覆盖）；`crossbuild.sh` 默认 `x64 arm64`，obsolete=`EXPECTED-REMOVED`、`rv64`=`EXPECTED-UNIMPLEMENTED`；CI 矩阵裁到 x64/arm64 + policy job；36 checks PASS（未删后端、未实现新 baseline 后端）
 - `v3/core-xi-m2` — **核心 XI-SSA M2**：只读 upvalue 活值读取、严格 XI↔XI 嵌套调用（固定参数、0/1 结果；非 wrapper/guard/深度超限安全 abort 回退原调用者）、固定多返回 `RET0/RET1/RETN`；`LXIR_VERSION=3`；独立 H19–H27 全 PASS（M2 5262 checks、改编 M0/M1 13410/8442），全 `test/v3` 52×2=104 RC=0
 
 另有早期 19 个基础/修复/特性分支（`v3/selfhost`、`v3/jit`、`v3/ffi`、`v3/gc`、
@@ -75,6 +76,12 @@
   M0 性能探测在当前循环上 XI 解释器约比 `-joff` 字节码慢 3.7x、比 trace JIT 慢 28x（非性能
   竞争实现）。详见 `v3/docs/XI_SSA_M0.md`、`XI_SSA_PROOF.md`、`XI_SSA_M1.md`、
   `XI_SSA_M1_PROOF.md`、`XI_SSA_M2.md`、`XI_SSA_M2_PROOF.md`。
+
+### 平台基线政策 Stage A（实验方向，非 #1092 共识）
+- `v3/platform_baseline.tsv` 明确列出三个 baseline 目标（`x64-v3`/`arm64-crypto`/`rv64-rva23`，均 `implemented=0`）和五个 `deprecated_by_policy` 旧目标（`x86/arm/ppc/mips/mips64`，后端文件仍存在至后续删除阶段）。
+- `src/Makefile` 默认拒绝 obsolete 目标与 legacy non-GC64 x64，并给出政策诊断；`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 仅作显式兼容覆盖并警告。x64 GC64 / arm64 bootstrap 保持可构建。
+- `v3/scripts/crossbuild.sh` 默认只跑 `x64 arm64`；显式 obsolete 目标输出 `EXPECTED-REMOVED`（不调用 make/dasc/buildvm、不计 PASS/SKIP），`rv64` 输出 `EXPECTED-UNIMPLEMENTED`；`.github/workflows/v3.yml` 新增 `platform-policy` job 并将 cross-arch 矩阵裁为 x64/arm64。
+- **验证**：`test_platform_policy.sh` **36/36 PASS**；默认 `crossbuild.sh` **pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0**（x64 本机全量+smoke；arm64 无交叉工具链 SKIP 全量，静态 dasc/buildvm PASS）；`matrix.sh` **pass=60 skip=3 fail=0**；clean x64 build 0 warning。**未删除任何后端、未实现 x64-v3/ARM64+Crypto/RV64 RVA23 特性，无 ARM64/RV64 运行期验证**。详见 `v3/docs/PLATFORM_BASELINE.md`。
 
 ### Selfhost standalone seed M0a → M0b（真实独立 ELF 垂直切片）
 - `v3/kernel/`：自有最小 kernel ABI、堆分配/记账、mark-sweep GC（显式 `KFrame` roots + 临时 root scope）、字符串、原始表，以及 M0b 的 `FUNC`/`CELL`/`TUPLE` 对象/GC/根；不包含或链接宿主 LuaJIT 头/GC/对象/运行时。
@@ -117,7 +124,7 @@
   C 解码器边界加固，确定性 fuzz 矩阵（envelope/JSON/buffer/CTFE）。
 
 ### 工具链 / 文档
-- `v3/scripts/{gate,ci,matrix,crossbuild,asan,doc_check}.sh`；
+- `v3/scripts/{gate,ci,matrix,crossbuild,asan,doc_check,platform_policy,test_platform_policy}.sh`；
 - `matrix.sh` 覆盖 default/no-FFI/GC64；`gate.sh` 串行、超时、输出校验；
 - `.github/workflows/v3.yml`、构建版本 `.relver` 真实 commit epoch、Makefile 依赖屏障；
 - 新增 `v3/README.md`，同步 `V3_STATUS.md`/`V3_DESIGN.md`/`CI_GATE.md`/各专题文档，
@@ -134,6 +141,11 @@
   实现侧 `SEED_CHECK_ASAN=1 seed_check.sh` RC=0 全 PASS；clean build 0 warning；
   默认 ELF SHA-256 `b45403e3…6275182f`（65,536 B）；
   日志 `/workspace/seed_m0b_verify_final.log`、`/workspace/seed_m0b_impl_final.log`（远端）。
+- **Platform baseline Stage A 远程验证**（192.168.10.183 Docker，串行，分支 `v3/platform-baseline-policy`）：
+  clean build 0 warning；`test_platform_policy.sh` **36 PASS/0 FAIL**；
+  `crossbuild.sh` **pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0**；
+  `matrix.sh` **pass=60 skip=3 fail=0**；日志 `/workspace/platform_policy_test.log`、
+  `/workspace/crossbuild_policy.log`、`/workspace/matrix_policy.log`（远端容器）。
 - **Core Selfhost Seed M0a 历史远程验证**（192.168.10.183 Docker，串行，合并头 `a59ea36`）：
   独立 verifier `v3/seed/verify/verify_seed.sh` **checks=144 failures=0**、
   `SEED M0a INDEPENDENT VERIFICATION PASSED`（H-S1–H-S8 全 PASS）；实现侧
@@ -221,6 +233,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 | [`v3/docs/XI_SSA_M2.md`](v3/docs/XI_SSA_M2.md) / [`v3/docs/XI_SSA_M2_PROOF.md`](v3/docs/XI_SSA_M2_PROOF.md) | XI-SSA M2 只读 upvalue、严格嵌套调用、固定多返回、abort 效果安全论证与独立 H19–H27 验证 |
 | [`v3/docs/SELFHOST_SEED_M0.md`](v3/docs/SELFHOST_SEED_M0.md) / [`v3/docs/SELFHOST_SEED_M0_PROOF.md`](v3/docs/SELFHOST_SEED_M0_PROOF.md) | Selfhost standalone seed M0a（历史/归档）：自有 kernel/GC/roots、构建期 SSA→C generator、独立 ELF 边界与 H-S1–H-S8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0B.md`](v3/docs/SELFHOST_SEED_M0B.md) / [`v3/docs/SELFHOST_SEED_M0B_PROOF.md`](v3/docs/SELFHOST_SEED_M0B_PROOF.md) | Selfhost standalone seed M0b（当前默认）：通用数据驱动 VM 引擎、guest IR schema、调用帧/多返回/闭包/GC roots、genericity/linkage/ASan 证据与 H-T1–H-T8 验证 |
+| [`v3/docs/PLATFORM_BASELINE.md`](v3/docs/PLATFORM_BASELINE.md) | 平台基线政策 Stage A：manifest/helper、默认拒绝旧目标、crossbuild/CI 记账、验证记录与诚实边界 |
 | [`v3/docs/V3_DESIGN.md`](v3/docs/V3_DESIGN.md) | 设计约束与长期架构边界 |
 | [`v3/selfhost/README.md`](v3/selfhost/README.md) | Selfhost SSA VM/编译器/TCO 原型说明 |
 | [`v3/docs/selfhost-ssa-report.md`](v3/docs/selfhost-ssa-report.md) | Selfhost 设计、固定点、实测与限制报告 |
@@ -252,9 +265,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   debug/ffi/load/`string.dump` 不完整；缺完整 traceback/变量名/`error(level>=2)` 语义；
   v3 语法仅切片；codec verify smoke 绑定 host `ir0`；TCO 仅支持 `return f()` 形式；
   `dasc` 尚未淘汰。
-- **跨架构运行期**：仅 x64（default/no-FFI/GC64）和 x86-32 multilib 运行验证；
-  arm/arm64/ppc/mips/mips64 仅静态生成验证，缺完整 qemu 交叉运行；
-  x64-v3/ARM64 Crypto/RV64 RVA23 新后端未做；legacy `vm_x86` 不在支持矩阵。
+- **跨架构运行期**：Stage A 政策默认仅保留 x64/arm64 bootstrap（旧目标 `x86/arm/ppc/mips/mips64` 默认拒绝但后端文件未删，`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 仅兼容覆盖）；仅 x64（default/no-FFI/GC64）运行验证；arm64 仅静态 dasc/buildvm 生成（缺交叉工具链/QEMU），无 ARM64/RV64 运行期验证；x64-v3/ARM64 Crypto/RV64 RVA23 新后端仍未实现（manifest 均 `implemented=0`）；legacy `vm_x86` 不在支持矩阵。
 - **JIT**：仍为官方 trace JIT 增强；治理回退仍有局部 upvalue FNEW/UCLO、
   `math.frexp`、pattern 函数、`table.sort`、coroutine、`print`、`BC_VARGT`、
   cdata/128 位复合等；无 Pattern JIT、无 mcode 断点补丁。
