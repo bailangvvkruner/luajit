@@ -14,15 +14,31 @@ hashes; `lj_xi.c`, `lj_xi_ser.c`, `lj_record.c`, `lj_trace.c`, `lj_jit.h`, and
 files and implementation-owned `test/v3/xi_ssa_m3.lua`,
 `test/v3/xi_ssa_m4.lua`, `test/v3/xi_ssa_m5.lua` were left untouched.
 
-## Final verdict
+## Post-PASS audit addendum and final verdict (supersedes prior PASS)
+
+**Final verdict: FAIL for the frozen-candidate end-to-end remote x64 gate,
+because candidate-owned `test/v3/xi_ssa_m5.lua` is nondeterministic under
+repeated fresh processes. No production semantic miscompile or wrong-result
+defect was observed in the closed M5 slice. Verifier-owned harness fixes are
+complete and passed independent core checks plus 1,700 fresh-process stress
+runs, but W3 cannot edit the frozen candidate-owned test and full
+`test/v3/run.sh` failed at 113/120 invocations. The prior PASS record below is
+preserved historically; it overstated deterministic behavior of the lifted
+verifier-owned harnesses and missed candidate-owned test flakiness. See the
+post-PASS audit addendum at the end for exact root causes, fixes, stress
+counts, and logs.**
+
+The original PASS-limited scope still applies: remote x64 Linux only for the
+closed M5 slice; no performance, zero-warmup, zero-bytecode, unified-VM/
+unified-engine, or full LuaJIT 3.0 claim; arm64/rv64 runtime remains unverified.
+
+## Prior PASS verdict (historical; superseded by the post-PASS audit)
 
 **PASS on remote x64 Linux for the closed M5 branch/PHI scalar-loop JIT slice
 of frozen candidate `07f20bc98344a67367d04d7d1a2421879c71e9b8`; confirmed
 production defects: none observed within the closed M5 scope.**
 
-This verdict is limited to the frozen contract stated below. It makes no
-performance, zero-warmup, zero-bytecode, unified-VM/unified-engine, or full
-LuaJIT 3.0 claim, and arm64/rv64 runtime behavior remains unverified.
+This prior verdict is superseded by the post-PASS audit addendum below.
 
 ## Candidate identity and combined tree
 
@@ -243,3 +259,134 @@ Only verifier-owned files were changed during frozen verification; candidate
 - No changes were made to `/workspace/luajit3/integ`, W2's worktree,
   implementation `src/`, implementation-owned tests/docs, or historical M3/M4
   proof records. No remote push/upstream push or CNB trigger was performed.
+
+
+## Post-PASS audit addendum (W3 resume after lead integrated-tree findings)
+
+### Trigger and verifier-owned fixes
+
+Lead integrated-tree validation of `eb0e4556` found the lifted verifier-owned
+M3 diff could fail `M5 lift accept boolean_phi root trace built` (917/1) in
+fresh processes while all differential checks passed. Root cause was an
+over-strict verifier trace assertion for an allowed dynamic-boolean-carry
+shape: the M5 contract permits a clean abort instead of committing a wrong
+loop-carried boolean assumption, and LuaJIT's shared 64-slot hashed hotcount/
+penalty state can also defer trace start from earlier corpus cases. Stress then
+found two more verifier-owned over-strict assumptions: M4 `boolean_phi` required
+strictly increasing `trace_aborts` even when no trace attempt occurred within
+the short warm window (9/200 fresh pre-fix failures; `22_stress_fresh.log`,
+`24_probe_m4_diff_debug.log`), and M5 `equality_lt_branch_phi` required a trace
+and `BC_LOOP->BC_JLOOP` patch even when clean aborts/blacklisting left no trace
+(1/200 fresh pre-fix failures; `26_stress_fix_04945474.log`).
+
+Only verifier-owned files were edited:
+- `test/v3/xi_ssa_m3_diff.lua`: retained compile-accept, exact differential,
+  M2-stats isolation, and bytecode/dump checks; for M5 boolean PHI accepted
+  either a valid loop-linked root trace (one `BC_LOOP->BC_JLOOP` patch and
+  `trace_built` increase) or a clean no-trace path (no attached trace,
+  `trace_built` unchanged, `trace_aborts` monotonic nondecreasing, bytecode and
+  dump unchanged). All warm differential results must remain exact.
+- `test/v3/xi_ssa_m4_diff.lua`: same contract for M5-lift `boolean_phi`; the
+  fixed three-check block requires truthful stats monotonicity, loop link if a
+  trace exists, and exactly one `BC_LOOP->BC_JLOOP` patch for a trace or
+  unchanged bytecode/dump for a clean no-trace path. Deterministic shapes keep
+  strict trace requirements.
+- `test/v3/xi_ssa_m5_diff.lua`: deterministic accepted shapes keep strict trace
+  build/loop-link/`BC_JLOOP` assertions. Dynamic `equality_lt_branch_phi` now
+  accepts either the strict valid loop trace or a clean no-trace path with
+  `trace_built` unchanged, `trace_aborts` increased, no attached trace, and at
+  most one standard LuaJIT penalty blacklist patch `BC_LOOP(85)->BC_ILOOP(86)`
+  (never `BC_JLOOP`); dump stability and all exact differentials remain
+  mandatory.
+- Added `v3/verify_m5/remote_stress.sh`, a verifier-owned fresh-process stress
+  runner with per-mode stdout SHA-drift detection and isolated failed-run
+  counting.
+
+Fix commits on `v3/x64-m5-verify`: `049454745618e967bdd83b434e915f63f55bf7e5`
+(M3/M4 clean no-trace paths + stress script) and
+`d072cfc7d2efc8b4a7d26feb9b885cfac918565e` (M5 clean no-trace/blacklist path).
+
+### Post-fix verification results on frozen candidate
+
+Frozen production blobs were unchanged throughout: local `git diff` against
+candidate `07f20bc9` for `src/`, implementation-owned tests, and
+`v3/scripts/doc_check.sh` was empty; remote `sha256sum -c
+v3/verify_m5/frozen_candidate.sha256` matched all nine source hashes; binary
+SHA-256 remained
+`190e809e790a9c04bcc4999c04970239e6759145eafb65ee8cb50a170933524d`
+(`LuaJIT 2.1.1798370001`, `RELVER=1798370001`) (`30_identity_and_frozen_hash.log`).
+
+- Independent core (`31_verify_core_final_fix.log`): selftest true; M5 diff
+  default `checks=1924 failures=0` SHA
+  `6ae2787ede0b8bac2606092f8100e330ce6cd44325ad50d1ac15377ffaa88eae`;
+  M5 diff `-joff` `checks=1894 failures=0` SHA
+  `941c54c4ad962cad1e8d2cabe10920ac9affa582193489b0e7138cf2dc285f21`;
+  trace audit `904/0`; IR metadata `163/0`; source/docs audit `75/0`; M3 diff
+  `918/0` both modes SHA
+  `d2d0fe56987a10b4991e59e8bdb5e89a0e178e702b0caaf98a669f0043203deb`;
+  M4 diff `2042/0` both modes SHA
+  `1f152574f18ae737f97e3bce261edf3acac617569da9c1e2561d7fb0f4e1874d`.
+- Fresh-process stress (`29_stress_after_fixes.log`): **1,700 runs, 0
+  failures**, identical passing output SHA per mode:
+  - M3 diff default 300/0, `-joff` 50/0;
+  - M4 diff default 400/0, `-joff` 50/0;
+  - M5 diff default 500/0, `-joff` 50/0;
+  - trace audit 300/0; IR metadata audit 50/0.
+- Auxiliary checks in `32_aux_final_fix.log`: `doc_check failures=0`
+  (`DOC CHECK PASSED`), platform policy `pass=72 fail=0`, seed check RC=0;
+  prior ASan/UBSan scope remains `15_asan_ubsan_run.log` (production and
+  unmodified test-suite bytes did not change; ASan was not rerun for
+  verifier-only edits).
+- **Full `test/v3/run.sh` FAILED** in `32_aux_final_fix.log` at invocation
+  113/120 (`test/v3/xi_ssa_m5.lua` default JIT mode):
+  `FAIL equality_lt_branch_phi trace built`,
+  `FAIL xi_ssa_m5 checks=785 failures=1`, `RUNSH_RC=1`; the remaining 7
+  invocations were not reached.
+
+### Candidate-owned M5 test flakiness (blocking defect; no implementation edit)
+
+Fresh-process stress of the untouched frozen candidate-owned
+`test/v3/xi_ssa_m5.lua` (`33_impl_m5_flake_probe.log`): default mode failed
+**49/300** runs (16.3%; 251 pass), while `-joff` passed 20/20. Failure labels:
+34 `equality_lt_branch_phi trace built`, 6 `initial bad key abort counted`,
+5 `initial meta abort counted`, 5 `initial bad arm abort counted` (49 failed
+runs total; one run had two failures). Diagnostic probes (`34`–`36` logs):
+- Isolated 300-process equality probe: 49/300 had `trace=0` at the post-warm
+  sample (`trace_built` unchanged, clean abort counts 4–5), yet every run had
+  `ok=true` and exact differential results. The candidate test's
+  `compile_and_warm` warms only 160 calls and requires `trace>0` for this
+  dynamic loop-carried boolean shape whose backedge can change primitive
+  boolean values—the exact clean-abort/non-trace case the M5 docs allow.
+- Instrumented copy of the candidate test (original untouched;
+  `36_debug_impl_m5_failures.log`) showed equality failures with
+  `trace=0`, prior global `trace_built=12`, and `trace_aborts=4–5` (only the
+  `trace>0` assertion failed). Abort-count failures showed unchanged
+  `trace_aborts` (`5==5`, `7==7`, `9==9`, `10==10`), unchanged
+  `trace_built=0`, `trace=0`, `bytecode unchanged=true`, `dump unchanged=true`,
+  and exact differential results. The candidate abort section warms only
+  140/150 calls (560/600 loop iterations), so LuaJIT's global 64-slot hashed
+  hotcount/penalty state left by earlier accepted clean aborts/dead-load aborts
+  can defer the next trace attempt beyond that window (`jitmod.flush()` clears
+  the penalty cache, not the hotcount array); asserting a strictly larger
+  `trace_aborts` is therefore over-strict, not a semantic defect.
+
+Classification: this is nondeterministic over-strict candidate-owned test logic
+(plus shared hotcount warm-window fragility), not a production semantic
+miscompile or wrong result. Because W3 is forbidden to modify `src/` or
+implementation-owned `test/v3/xi_ssa_m5.lua` and the candidate is frozen, the
+candidate owner must fix those candidate test expectations (or isolate/reset
+hotcount-dependent warm counts) and freeze a new candidate before a fresh W3
+verification can pass the deterministic full-suite gate.
+
+### Addendum limits and cleanup
+
+- Final verdict is `FAIL` for frozen candidate `07f20bc9` end-to-end x64 gate;
+  verifier-owned fixes are independently proven on the same frozen production
+  blobs. No production semantic defect was found within the closed M5 scope.
+- Verdict remains remote x64 Linux only; no performance/full-3.0/unified-engine
+  claims; arm64/rv64 unverified. Recoverable UBSan diagnostics remain tolerated
+  from prior ASan/UBSan run; strict zero-UB not claimed.
+- No edits were made to `src/`, `/workspace/luajit3/integ`, W2's worktree,
+  implementation-owned tests/docs, or historical M3/M4 proof files; no push,
+  merge, or CNB trigger was performed. Temp diagnostic scripts were removed
+  before commit; cleanup verification log confirms no matching containers.
