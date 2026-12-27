@@ -1,5 +1,6 @@
 /*
-** XI-SSA runtime, Lua API and statistics (M2 subset).
+** XI-SSA runtime, Lua API and statistics (M2 subset, M7 numeric-string
+** arithmetic coercion via official lj_strscan_num/lj_vm_foldarith).
 ** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 **
 ** Executes immutable XI IR over real Lua TValue stack slots. The wrapper
@@ -31,6 +32,7 @@
 #include "lj_vm.h"
 #include "lj_tab.h"
 #include "lj_str.h"
+#include "lj_strscan.h"
 #include "lj_xi.h"
 #if LJ_HASJIT
 #include "lj_trace.h"
@@ -58,6 +60,26 @@ static LJ_AINLINE lua_Number xi_tonum(cTValue *o)
   if (LJ_UNLIKELY(tvisint(o)))
     return (lua_Number)intV(o);
   return numV(o);
+}
+
+/* Official arithmetic operand coercion matching lj_meta.c str2num():
+** numbers convert directly, strings only via official lj_strscan_num().
+** Returns 0 for unsupported/nonnumeric operands (existing whole-call fallback).
+*/
+static LJ_AINLINE int xi_arith_num(cTValue *o, TValue *tmp, lua_Number *out,
+				   int allowstr)
+{
+  if (tvisnum(o)) {
+    *out = numV(o);
+    return 1;
+  } else if (tvisint(o)) {
+    *out = (lua_Number)intV(o);
+    return 1;
+  } else if (allowstr && tvisstr(o) && lj_strscan_num(strV(o), tmp)) {
+    *out = numberVnum(tmp);
+    return 1;
+  }
+  return 0;
 }
 
 #if LJ_DUALNUM
@@ -510,11 +532,20 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
       case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
       case XI_OP_DIV: case XI_OP_MOD: {
 	lua_Number x, y;
-	int aop;
-	if (!tvisnumber(&vals[in->a]) || !tvisnumber(&vals[in->b]))
+	int aop, allowstr;
+	TValue ta, tb;
+	setnilV(&ta);
+	setnilV(&tb);
+	/* M7 string coercion is scoped to the verified M6/M7 closed-loop shape
+	** (XI_F_JIT_ELIGIBLE); legacy M1/M2 straight-line shapes keep their
+	** original whole-call fallback behavior unchanged. */
+	allowstr = (xi->flags & XI_F_JIT_ELIGIBLE) != 0;
+	if (!xi_arith_num(&vals[in->a], &ta, &x, allowstr) ||
+	    !xi_arith_num(&vals[in->b], &tb, &y, allowstr))
 	  return XI_EXEC_FALLBACK;
 #if LJ_DUALNUM
-	if (op != XI_OP_DIV &&
+	if (!tvisstr(&vals[in->a]) && !tvisstr(&vals[in->b]) &&
+	    op != XI_OP_DIV &&
 	    tvisint(&vals[in->a]) && tvisint(&vals[in->b])) {
 	  int32_t ia = intV(&vals[in->a]);
 	  int32_t ib = intV(&vals[in->b]);
@@ -535,8 +566,6 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
 	  }
 	}
 #endif
-	x = xi_tonum(&vals[in->a]);
-	y = xi_tonum(&vals[in->b]);
 	switch (op) {
 	case XI_OP_ADD: aop = IR_ADD - IR_ADD; break;
 	case XI_OP_SUB: aop = IR_SUB - IR_ADD; break;
