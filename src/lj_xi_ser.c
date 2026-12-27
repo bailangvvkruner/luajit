@@ -317,7 +317,7 @@ static BCIns xih_norm_bc(lua_State *L, GCproto *pt, BCPos i)
   case BC_JLOOP: {
     uint32_t tn = bc_d(ins);
     jit_State *J = G2J(G(L));
-    if (tn > 0 && (MSize)tn < J->sizetrace && J->trace[tn] != NULL) {
+    if (tn > 0 && (MSize)tn < J->sizetrace && gcref(J->trace[tn]) != NULL) {
       GCtrace *T = traceref(J, tn);
       if (mref(T->startpc, const BCIns) == &proto_bc(pt)[i])
 	return T->startins;
