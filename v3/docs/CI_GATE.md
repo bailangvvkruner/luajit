@@ -31,7 +31,9 @@ no stores/allocations/calls/side traces) and its independent verifier branch
 `v3/core-xi-m4-verify` (`9ccbe1e3`, merged `e536eae3`; M4 diff 2046 checks,
 updated M3 diff 918 checks, `v3/verify_m4/` trace audit 1343 + source/docs
 audit 69, `XI_SSA_M4_PROOF.md`), plus dependency/doc-check audit fixes
-`ce48013e`. Counts below are the real current-tree counts (58 scripts / 12 xi /
+`ce48013e`; independent reviewers then verified the integrated trees: M4 PASS
+on `ce48013e` (commit `e706203e`, `XI_SSA_M4_PROOF.md`) and Stage B PASS
+167/0 on `06c69c17` (commit `9424ecf2`, `PLATFORM_B_PROOF.md` §8). Counts below are the real current-tree counts (58 scripts / 12 xi /
 quick 56 / default 116 invocations / ASan 59 files x2 = 118). Lead integrated
 tree validation at `ce48013e` (`LuaJIT 2.1.1798359117`, binary SHA-256
 `77b9f53e…10b3`): clean build 0 warnings/errors, `run.sh` 116/116 RC=0,
@@ -328,7 +330,14 @@ Key facts:
   `a0032a3f` independent harness passed 164/0 (`PLATFORM_B_PROOF.md`);
   historical intermittent `xi_ssa_m3.lua` trace-built assertion (also
   reproduced 1/50 on base `dab1c711`) was fixed by M4 test helper `jit.off` +
-  local assertions and stable on final tree. Stage A historical validation
+  local assertions and stable on final tree. Independent Stage B integrated
+  verification on `06c69c17` (commit `9424ecf2`) passed **167/0**: clean build
+  `LuaJIT 2.1.1798360141` binary SHA-256
+  `5495a9675e73dc22198210f6e52cb9810c55e0bca981a0316e0ce0dfb28b038d`, run.sh
+  116 calls, policy 72/0, matrix 60/3/0, crossbuild 4/1/0, gate PASS, source
+  integrity PASS, doc_check 0 (ASan not rerun by verifier; lead ce48013e
+  ASan 59×2 PASS recorded as context; historical candidate a0032a3f 164/0
+  preserved). Stage A historical validation
   (`v3/platform-baseline-policy`) gave the same default counts and
   `x86 mips rv64` accounting `expected_removed=2 expected_unimplemented=1`;
   historical enhancement-tooling all-target `pass=14 skip=5 fail=0` predates

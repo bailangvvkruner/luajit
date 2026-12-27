@@ -278,7 +278,9 @@ Behavior and build facts:
   expected_removed=0 expected_unimplemented=0` (x64 native full+smoke; arm64
   full cross SKIP with no cross toolchain, static dasc/buildvm PASS); explicit
   obsolete/rv64 targets are accounted as `EXPECTED-REMOVED`/
-  `EXPECTED-UNIMPLEMENTED` with no build. Historical enhancement-tooling
+  `EXPECTED-UNIMPLEMENTED` with no build. Independent Stage B integrated
+  harness on `06c69c17` passed 167/0 (commit `9424ecf2`, `PLATFORM_B_PROOF.md`
+  §8). Historical enhancement-tooling
   all-target `pass=14 skip=5 fail=0` predates the policy cutover. Actual
   results still depend on available toolchains/QEMU.
 - `TARGET_LJARCH` is derived from `TARGET_TESTARCH` (preprocessing `lj_arch.h`
@@ -412,7 +414,9 @@ covered by the normal gate only and are not selected by `asan.sh`; the twelve
 `xi_ssa_*.lua` files (including `xi_ssa_preload_diff.lua`, M3, M4, and
 verifier-owned `xi_ssa_m4_diff.lua`) are selected and included in the 59;
 final integrated tree ASan/UBSan run at `ce48013e` passed 59×2=118 (0 ASan/
-LSan, 2151 recover-mode UBSan tolerated, `V3_ASAN_SKIP_SELFHOST=1`). Any
+LSan, 2151 recover-mode UBSan tolerated, `V3_ASAN_SKIP_SELFHOST=1`); M4
+integrated-tree independent verification PASS recorded in `XI_SSA_M4_PROOF.md`
+(commit `e706203e`). Any
 `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
 `ASAN_DETECT_LEAKS=1` makes leak findings fail. UBSan recover-mode
 diagnostics are counted and tolerated unless `V3_ASAN_STRICT_UB=1`.

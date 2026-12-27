@@ -204,8 +204,12 @@ Candidate `7b0264f5` passed independent verification; integrated-tree
 preload differentials 13410/8442/5262/918/2046/1131 PASS, trace audit 1343/0,
 doc_check 0, policy 72/0, matrix 60/3/0, crossbuild 4/1/0, seed/M0c PASS, gate
 (selfhost+docs) PASS, ASan/UBSan 59×2=118 PASS (0 ASan/LSan, 2151 recover-mode
-UBSan tolerated). Integrated-tree independent re-verification result is recorded
-by the verifier in `XI_SSA_M4_PROOF.md`.
+UBSan tolerated). Integrated-tree independent re-verification at `ce48013e`
+**PASSED** (verifier commit `e706203e`, `XI_SSA_M4_PROOF.md`: clean build
+0 warnings/errors, binary SHA-256
+`77b9f53e3fc8074dff78aa89316a14f30cfd5141840a38e20f4b67b4214b10b3`, M4 2046
+checks, M3 918 checks, trace audit 1343, source/docs audit 69, full run.sh 116
+calls RC=0, doc_check 0; no production defects).
 
 ## Validation record
 
