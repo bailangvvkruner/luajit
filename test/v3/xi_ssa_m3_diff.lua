@@ -522,31 +522,31 @@ local rejects = {
       while i<n do s=s+id(i) i=i+1 end return s end]], nil },
   { "alloc", [[return function(n)
       local i=0 while i<n do local t={} i=i+1 end return i
-    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+    end]], "XI IR is not eligible for M4 numeric/table loop JIT" },
   { "not", [[return function(n)
       local i=0 local b=false
       while i<n do b=not b i=i+1 end return b
-    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+    end]], "XI IR is not eligible for M4 numeric/table loop JIT" },
   { "boolean_phi", [[return function(n)
       local i=0 local b=true
       while i<n do b=(i==0) i=i+1 end return b
-    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+    end]], "XI IR is not eligible for M4 numeric/table loop JIT" },
   { "branch_body", [[return function(n)
       local i=0 local s=0
       while i<n do if i==1 then s=s+1 end i=i+1 end return s
-    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+    end]], "XI IR is not eligible for M4 numeric/table loop JIT" },
   { "nested_loop", [[return function(n)
       local i=0 local s=0
       while i<n do local j=0
         while j<2 do s=s+j j=j+1 end
         i=i+1
       end return s
-    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+    end]], "XI IR is not eligible for M4 numeric/table loop JIT" },
   { "return_in_loop", [[return function(n)
       local i=0 local s=0
       while i<n do if i==2 then return s end s=s+i i=i+1 end
       return s
-    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+    end]], "XI IR is not eligible for M4 numeric/table loop JIT" },
   { "for_loop", [[return function(n)
       local s=0 for i=1,n do s=s+i end return s
     end]], nil },
@@ -555,22 +555,22 @@ local rejects = {
       while i<n do s=s+i i=i+1 end
       local j=0 while j<n do s=s+j j=j+1 end
       return s
-    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+    end]], "XI IR is not eligible for M4 numeric/table loop JIT" },
   { "short_circuit", [[return function(n)
       local i=0 local s=0
       while i%4~=0 or i==0 do s=s+i i=i+1 end return s
-    end]], "XI IR is not eligible for M3 numeric-loop JIT" },
+    end]], "XI IR is not eligible for M4 numeric/table loop JIT" },
   { "vararg", [[return function(n,...)
       local i=0 local s=0
       while i<n do s=s+i i=i+1 end return s
-    end]], "prototype has unsupported flags for M3 JIT" },
+    end]], "prototype has unsupported flags for M4 JIT" },
   { "child_proto", [[return function(n)
       local function inner() return n end
       local i=0 local s=0
       while i<n do s=s+i i=i+1 end return s
-    end]], "prototype has unsupported flags for M3 JIT" },
+    end]], "prototype has unsupported flags for M4 JIT" },
   { "m2_nonloop", [[return function(a,b) return a+b end]],
-    "XI IR is not eligible for M3 numeric-loop JIT" },
+    "XI IR is not eligible for M4 numeric/table loop JIT" },
 }
 
 do
@@ -609,8 +609,8 @@ do
   local mw = assert(xi.compile(f))
   local bc0, dump0 = bc_snapshot(f), string.dump(f)
   local w, err = xi.jit.compile(f)
-  check(w == nil and err == "XI IR is not eligible for M3 numeric-loop JIT",
-        "M2-attached nonloop rejected by M3")
+  check(w == nil and err == "XI IR is not eligible for M4 numeric/table loop JIT",
+        "M2-attached nonloop rejected by M4")
   check(bc_equal(bc_snapshot(f), bc0), "M2-attached rejection bytecode stable")
   eq(string.dump(f), dump0, "M2-attached rejection dump stable")
   eq(mw(2, 3), 5, "M2 wrapper survives M3 rejection")
@@ -832,6 +832,60 @@ do
   if hw5 then
     for _ = 1, 200 do assert(hw5(5) == 10) end
   end
+end
+
+-- ---------------------------------------------------------------------------
+-- M4-lift checks layered on the substantive M3 numeric-loop coverage above.
+-- M3 numeric semantics and rejections are unchanged; table reads from
+-- outside-loop parameter tables are now the M4 extension.
+-- ---------------------------------------------------------------------------
+do
+  local lift_src = [[return function(t,n)
+    local i=0 local s=0
+    while i<n do s=s+t.x+t[1]+t[i] i=i+1 end
+    return s
+  end]]
+  local lf = fresh(lift_src)
+  local lw, lerr = xi.jit.compile(lf)
+  check(lw ~= nil and lerr == nil,
+        "M4 lift: table loop accepted: " .. tostring(lerr))
+  if lw then
+    local oracle = fresh(lift_src)
+    jitmod.off(oracle)
+    local lt = { [0]=1,[1]=2,[2]=3,[3]=4,[4]=5,x=10 }
+    local okt = true
+    for _ = 1, 160 do
+      local p = { pcall(lw, lt, 5) }
+      if not p[1] or p[2] ~= 75 then okt = false break end
+    end
+    check(okt, "M4 lift: table loop warm result")
+    if jitmod.status() then
+      local tr = ju.funcinfo(lf).trace
+      check(tr > 0, "M4 lift: table root trace built")
+      if tr > 0 then
+        local ti = ju.traceinfo(tr)
+        check(type(ti) == "table" and ti.linktype == "loop" and
+              ti.link == tr, "M4 lift: table root loop-linked")
+      end
+    else
+      eq(ju.funcinfo(lf).trace, 0, "M4 lift: -joff table trace zero")
+      check(not jitmod.status(), "M4 lift: -joff mode active")
+    end
+    same_result("M4 lift: table differential", lw, oracle, A(lt, 5))
+    same_result("M4 lift: table missing field differential", lw, oracle,
+                A({ [0]=1,[1]=2 }, 2))
+    same_result("M4 lift: table string value differential", lw, oracle,
+                A({ [0]=1,[1]="2",[2]=3,x="4" }, 2))
+  end
+  local rb = fresh([[return function(t,n)
+    local i=0 local s=0
+    while i<n do s=s+t[i][1] i=i+1 end
+    return s
+  end]])
+  local btw, bterr = xi.jit.compile(rb)
+  check(btw == nil, "M4 lift: tget-result base still rejected")
+  eq(bterr, "XI IR is not eligible for M4 numeric/table loop JIT",
+     "M4 lift: tget-result base rejection message")
 end
 
 if failures == 0 then
