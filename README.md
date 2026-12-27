@@ -268,7 +268,7 @@
   - selfhost：**19 文件**（16 guest + 3 host-only），`ALL SELFHOST TESTS PASSED`
     （约 469s）；host 391 行 default==`-joff`；stage0..3 双模式一致；全模块固定点、
     stage3 `compiler=C2+nestedVM`、guest codec smoke、TCO/reentry 全部通过
-  - `test/v3/*.lua`（当时 46×2=92/92；M1 前 48×2=96/96；M1 时 50×2=100/100；M2 历史 **52×2=104/104**；M3 历史 **56×2=112/112**；M4 集成树历史 **58×2=116/116**（含独立 verifier 接管的 `xi_ssa_m4_diff.lua` 2046 checks 与更新 M3 diff 918 checks，xi 12；M3 历史 56×2=112/112）；当前树 **62×2=124/124** 通过（M6 实现+verifier 合并树；含 `xi_ssa_m6.lua`、`xi_ssa_m6_diff.lua`，xi 16；M6 diff `1359 checks` 双模式同 stdout SHA `12df8a67…e22901`；独立 proof 见 `XI_SSA_M6_PROOF.md`）；此前 M5 树 60×2=120/120 通过（默认 vs `-joff` 逐字节一致）
+  - `test/v3/*.lua`（当时 46×2=92/92；M1 前 48×2=96/96；M1 时 50×2=100/100；M2 历史 **52×2=104/104**；M3 历史 **56×2=112/112**；M4 集成树历史 **58×2=116/116**（含独立 verifier 接管的 `xi_ssa_m4_diff.lua` 2046 checks 与更新 M3 diff 918 checks，xi 12；M3 历史 56×2=112/112）；当前树 **63×2=126/126** 通过（W2 M7 implementation candidate；M7 W2 尚未提交/独立验证，基于 M6 实现+verifier 合并树 `1f36f4b8`；含 W2 `xi_ssa_m7.lua`，xi 17；W3 M7 diff/proof 待独立验证；历史 M6 合并树为 **62×2=124/124** 通过，含 `xi_ssa_m6.lua`、`xi_ssa_m6_diff.lua`，xi 16，M6 diff `1359 checks` 双模式同 stdout SHA `12df8a67…e22901`，独立 proof 见 `XI_SSA_M6_PROOF.md`）；此前 M5 树 60×2=120/120 通过（默认 vs `-joff` 逐字节一致）
   - `luajit2_test`：**508 passed**
   - `doc_check.sh`：**failures=0**
 - **Matrix**（default/noffi/gc64）：**pass=60 skip=3 fail=0**
@@ -327,6 +327,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 | [`v3/docs/SELFHOST_SEED_M0B.md`](v3/docs/SELFHOST_SEED_M0B.md) / [`v3/docs/SELFHOST_SEED_M0B_PROOF.md`](v3/docs/SELFHOST_SEED_M0B_PROOF.md) | Selfhost standalone seed M0b（默认编译内置路线）：通用数据驱动 VM 引擎、guest IR schema、调用帧/多返回/闭包/GC roots、genericity/linkage/ASan 证据与 H-T1–H-T8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0C.md`](v3/docs/SELFHOST_SEED_M0C.md) / [`v3/docs/SELFHOST_SEED_M0C_PROOF.md`](v3/docs/SELFHOST_SEED_M0C_PROOF.md) | Selfhost standalone seed M0c（可选外部 `VmProgram` loader）：`LJ3VM` 二进制格式、校验器/不变量、CLI `--program`、确定性/安全/ASan/GC 独立 244 checks 验证 |
 | [`v3/docs/PLATFORM_BASELINE.md`](v3/docs/PLATFORM_BASELINE.md) | 平台基线政策 Stage B+C：manifest/schema 校验、旧后端删除与政策拒绝、helper/capability probes、crossbuild/CI 记账、验证记录与诚实边界 |
+| [`v3/docs/XI_SSA_M7.md`](v3/docs/XI_SSA_M7.md) | XI-SSA M7 W2 implementation candidate（based on M6 verified `1f36f4b8`）：bounded #3 numeric-string arithmetic coercion for `ADD`/`SUB`/`MUL`/`DIV`/`MOD` in the closed M6 loop JIT；official `lj_strscan_num`/`lj_vm_foldarith`, exact arithmetic-PC snapshot + guarded `IR_STRTO`, unchanged v4/format 2, M2 eligible closed-loop zero fallback, gate `fallback_coercion` trace/IR/checksums；W2 tests/logs in `coord/x64/m7_impl.md`, W3 independent proof pending, no full #1092/default-promotion/performance claim |
 | [`v3/docs/ARM64_QEMU_VALIDATION.md`](v3/docs/ARM64_QEMU_VALIDATION.md) | ARM64 QEMU 运行期验证与修复记录：远程 Docker/QEMU 环境、命令与 SHA-256、58×2 全量测试、x64 回归、dual-number/dispatch/hook/XI 修复与诚实边界 |
 | [`v3/docs/V3_DESIGN.md`](v3/docs/V3_DESIGN.md) | 设计约束与长期架构边界 |
 | [`v3/selfhost/README.md`](v3/selfhost/README.md) | Selfhost SSA VM/编译器/TCO 原型说明 |

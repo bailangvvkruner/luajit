@@ -1,5 +1,6 @@
 /*
-** XI-SSA M6 JIT consumer: verified scalar loop + effect-safe table stores.
+** XI-SSA M7 JIT consumer: verified scalar loop, effect-safe table stores,
+** and official numeric-string coercion for binary arithmetic.
 ** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 **
 ** The builder runs inside the standard trace state machine at root hotloop
@@ -33,6 +34,7 @@
 #include "lj_record.h"
 #include "lj_vm.h"
 #include "lj_tab.h"
+#include "lj_strscan.h"
 #endif
 
 /* -- Separate M5 JIT statistics ----------------------------------------- */
@@ -100,7 +102,7 @@ static int xi_jit_compile_lua(lua_State *L)
   if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI)) {
     xi_jit_stats.compile_rejections++;
     lua_pushnil(L);
-    lua_pushliteral(L, "prototype has unsupported flags for M6 JIT");
+    lua_pushliteral(L, "prototype has unsupported flags for M7 JIT");
     return 2;
   }
   {
@@ -130,7 +132,7 @@ static int xi_jit_compile_lua(lua_State *L)
       if (tmp) lj_mem_free(G(L), tmp, tmp->size);
       xi_jit_stats.compile_rejections++;
       lua_pushnil(L);
-      lua_pushliteral(L, "XI IR is not eligible for M6 table-store loop JIT");
+      lua_pushliteral(L, "XI IR is not eligible for M7 coercion/table-store loop JIT");
       return 2;
     }
     if (!attached && tmp) setmref(pt->xi, tmp);
@@ -177,7 +179,8 @@ enum {
   XICV_NIL = 1,
   XICV_BOOL = 2,
   XICV_NUM = 3,
-  XICV_TAB = 4
+  XICV_TAB = 4,
+  XICV_STR = 5
 };
 
 typedef struct XICVal {
@@ -443,6 +446,8 @@ static void xi_cv_tv(XICVal *cv, cTValue *tv)
     cv->num = numberVnum(tv);
   } else if (tvistab(tv)) {
     cv->tag = XICV_TAB;
+  } else if (tvisstr(tv)) {
+    cv->tag = XICV_STR;
   } else {
     cv->tag = XICV_NONE;
   }
@@ -586,6 +591,28 @@ static TRef xi_to_num_tref(jit_State *J, TRef tr)
 }
 
 static void xi_snap_at(jit_State *J, XIRecScratch *sc, uint32_t pc);
+static void xi_snap_for_guard(jit_State *J, XIRecScratch *sc, uint32_t pc);
+static void xi_check_post_effect_guard_pc(jit_State *J, XIRecScratch *sc,
+					  uint32_t pc);
+
+/* A concrete string load is newly accepted only when it reaches one of the
+** five binary arithmetic ops directly or through MOV aliases; dead loads and
+** non-arithmetic consumers keep the historical clean pre-effect abort.
+*/
+static int xi_string_reaches_arith(XIRecScratch *sc, uint32_t def, uint32_t depth)
+{
+  uint32_t i;
+  if (depth > 64) return 0;
+  for (i = 0; i < sc->xi->ninsns; i++) {
+    const XIInsn *in = &sc->insns[i];
+    if (in->op >= XI_OP_ADD && in->op <= XI_OP_MOD) {
+      if (in->a == def || in->b == def) return 1;
+    } else if (in->op == XI_OP_MOV && in->a == def) {
+      if (xi_string_reaches_arith(sc, in->def, depth + 1)) return 1;
+    }
+  }
+  return 0;
+}
 
 /* Emit a raw read-only table load via the official raw-index recorder
 ** (idxchain == 0), with an exit snapshot at the source table PC and a
@@ -725,14 +752,28 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
   ix.val = 0;
   ix.idxchain = 0;
   loaded = lj_record_idx(J, &ix);
-  if (!tref_isnum(loaded) && !tref_isint(loaded))
+  tvres = lj_tab_get(J->L, tabV(btv), &keyv);
+  if (!tref_isnum(loaded) && !tref_isint(loaded) && !tref_isstr(loaded))
     lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (tref_isstr(loaded)) {
+    TValue numtmp;
+    if (!tvres || !tvisstr(tvres))
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (!lj_strscan_num(strV(tvres), &numtmp))
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (!xi_string_reaches_arith(sc, in->def, 0))
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    outcv->tag = XICV_STR;
+    outcv->b = 0;
+    outcv->num = 0;
+    *raw_out = loaded;
+    return loaded;
+  }
   if (tref_isint(loaded))
     numtr = xi_emitir(J, IRTN(IR_CONV), loaded, IRCONV_NUM_INT);
   else
     numtr = loaded;
   *raw_out = loaded;
-  tvres = lj_tab_get(J->L, tabV(btv), &keyv);
   if (tvres && tvisnumber(tvres)) {
     outcv->tag = XICV_NUM;
     outcv->b = 0;
@@ -897,6 +938,28 @@ static void xi_emit_table_store(jit_State *J, XIRecScratch *sc,
   sc->last_effect_pc = in->srcpc;
 }
 
+static void xi_prepare_arith(jit_State *J, XIRecScratch *sc,
+			      const XIInsn *in, TRef *ra, TRef *rb)
+{
+  TRef a = xi_get_tref(J, sc, in->a);
+  TRef b = xi_get_tref(J, sc, in->b);
+  if (tref_isstr(a) || tref_isstr(b)) {
+    /* M7: official numeric-string conversion guard at the exact arithmetic
+    ** source PC, after check_post_effect_pc and before dependent arithmetic/
+    ** effect IR. The snapshot restores the original string operands so a
+    ** failed conversion resumes this arithmetic instruction once in the
+    ** interpreter (which owns metamethod/error semantics). */
+    xi_check_post_effect_guard_pc(J, sc, in->srcpc);
+    xi_snap_for_guard(J, sc, in->srcpc);
+    if (tref_isstr(a))
+      a = xi_emitir(J, IRTG(IR_STRTO, IRT_NUM), a, 0);
+    if (tref_isstr(b))
+      b = xi_emitir(J, IRTG(IR_STRTO, IRT_NUM), b, 0);
+  }
+  *ra = xi_to_num_tref(J, a);
+  *rb = xi_to_num_tref(J, b);
+}
+
 static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
 {
   uint32_t op = in->op, def = in->def;
@@ -928,8 +991,7 @@ static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
     break;
   case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL: case XI_OP_DIV: {
     IROp irop = (IROp)((int)IR_ADD + (int)(op - XI_OP_ADD));
-    ra = xi_to_num_tref(J, xi_get_tref(J, sc, in->a));
-    rb = xi_to_num_tref(J, xi_get_tref(J, sc, in->b));
+    xi_prepare_arith(J, sc, in, &ra, &rb);
     tr = xi_emitir(J, IRTN(irop), ra, rb);
     if (sc->cv[in->a].tag == XICV_NUM &&
 	sc->cv[in->b].tag == XICV_NUM) {
@@ -941,8 +1003,7 @@ static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
     }
   case XI_OP_MOD: {
     TRef q, m;
-    ra = xi_to_num_tref(J, xi_get_tref(J, sc, in->a));
-    rb = xi_to_num_tref(J, xi_get_tref(J, sc, in->b));
+    xi_prepare_arith(J, sc, in, &ra, &rb);
     q = xi_emitir(J, IRTN(IR_DIV), ra, rb);
     q = xi_emitir(J, IRTN(IR_FPMATH), q, IRFPM_FLOOR);
     m = xi_emitir(J, IRTN(IR_MUL), q, rb);

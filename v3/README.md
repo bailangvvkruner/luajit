@@ -112,7 +112,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 60 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 61 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -147,16 +147,18 @@ sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 Test counts at the current integration tree (measured from the tree; runtime pass
 results from implementation/independent verification and lead remote validation):
 
-- `test/v3/*.lua`: **62 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 16 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+- `test/v3/*.lua`: **63 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 17 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
-  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`
-  [M6 implementation test plus verifier-owned harness; see `XI_SSA_M6.md` and
-  `XI_SSA_M6_PROOF.md`]). Two are internal benchmarks (`pattern_bench.lua`,
-  `global_plus_microbench.lua`); default gate runs all 62 x default/`-joff`
-  (124 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 60 x2 (120) and skips
-  the benchmarks; ASan selector 63 files x2 = 126.
+  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`,
+  `xi_ssa_m7` [M6 implementation test plus verifier-owned harness; M7 W2
+  implementation test `xi_ssa_m7` added on the M7 candidate worktree; W3
+  verifier harness/proof not yet present; see `XI_SSA_M6.md`,
+  `XI_SSA_M6_PROOF.md`, `XI_SSA_M7.md`]). Two are internal benchmarks (`pattern_bench.lua`,
+  `global_plus_microbench.lua`); default gate runs all 63 x default/`-joff`
+  (126 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 61 x2 (122) and skips
+  the benchmarks; ASan selector 64 files x2 = 128.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
@@ -231,6 +233,7 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/XI_SSA_M4.md`](docs/XI_SSA_M4.md) | XI-SSA M4 closed read-only table-load loop JIT slice: accepted/rejected shapes, M4 rejection messages, typed SLOAD/metatable-null guard/raw `lj_record_idx`/table-PC snapshots, numeric normalization/clean abort, safety invariants, tests and limits; independent verifier proof lives on the verifier branch |
 | [`docs/XI_SSA_M5.md`](docs/XI_SSA_M5.md) / [`docs/XI_SSA_M5_PROOF.md`](docs/XI_SSA_M5_PROOF.md) | XI-SSA M5 closed acyclic branch/PHI scalar control-flow loop JIT slice (frozen prerequisite, not measured fallback-gain proof): unchanged v4/format 2, acyclic interior CFG metadata, generalized eligibility/liveness, boolean/numeric PHIs, short-circuit guards, read-only table loads in arms, official trace builder/snapshots/clean abort; frozen candidate `0768bdbf` independently verified **PASS** by verifier `a66eb404` (M5 diff 1924 checks both modes identical stdout SHA-256 `6ae2787e...eae`, trace audit 904, IR metadata 163, source/docs 75, M3 918, M4 2042, full `run.sh` 120/120, determinism 400/100 + 5 full runs, stress 1400/0, ASan 61x2=122 with 0 ASan/LSan failures and tolerated recover-mode UBSan; earlier candidate `07f20bc9` FAIL history preserved; gate-compat addendum in proof) |
 | [`docs/XI_SSA_M6.md`](docs/XI_SSA_M6.md) / [`docs/XI_SSA_M6_PROOF.md`](docs/XI_SSA_M6_PROOF.md) | XI-SSA M6 effect-safe raw table-store loop JIT slice (verified, merged `17a87fff`): frozen W2 candidate `8d9f006a`, independent W3 verifier PASS `8c7693c0`; raw body-only stores to outside-loop TNEW/TDUP/PARAM tables (`TSETV`/`TSETS`/`TSETB`), official `lj_record_idx` store/growth/barrier/metamethod paths, guard-before-effect + exact post-store snapshots/no whole-call replay, pending same-iteration readback forwarding, unchanged v4/format 2 and transient eligibility/param-store flags; M6 diff `1359/0` default/-joff identical stdout SHA `12df8a67...e22901`, trace audit `1739/0`, IR metadata `429/0`, source/docs `127/0`, full `run.sh` 62x2=124, W3 stress `840/0`, ASan 63x2=126 (0 ASan/LSan, recover-mode UBSan tolerated); `table_store_loop` n=200000 checksum `9999864` accepted XI trace (`trace_built=1`, `trace_aborts=0`), `-joff` accepted no trace; lead integrated remote validation PASS; x64-only, not full #1092/default-promotion/performance claim |
+| [`docs/XI_SSA_M7.md`](docs/XI_SSA_M7.md) | XI-SSA M7 W2 implementation candidate (`v3/x64-m7`, based on M6 verified `1f36f4b8`): bounded #3 numeric-string arithmetic coercion for existing `ADD`/`SUB`/`MUL`/`DIV`/`MOD` in the closed M6 loop bridge; official `lj_strscan_num`/`lj_vm_foldarith`, guarded `IR_STRTO` with exact arithmetic-PC snapshots, no string stores/returns/PHIs/keys/comparisons/`CAT`/`LEN`/calls/allocs, unchanged v4/format 2; M2 eligible closed-loop coercion zero fallback, gate `fallback_coercion` trace/IR/checksums; W2 tests/logs in `coord/x64/m7_impl.md`; W3 independent proof pending, no #2/#4/#5/default-promotion claim |
 | [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a (historical/archived) kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
 | [`docs/SELFHOST_SEED_M0B.md`](docs/SELFHOST_SEED_M0B.md) / [`docs/SELFHOST_SEED_M0B_PROOF.md`](docs/SELFHOST_SEED_M0B_PROOF.md) | Standalone seed M0b (default): generic data-driven VM engine, guest IR schema, call frames/multi-return/closures/GC roots, caps and independent H-T1–H-T8 proof |
 | [`docs/SELFHOST_SEED_M0C.md`](docs/SELFHOST_SEED_M0C.md) | Standalone seed M0c (opt-in): canonical `LJ3VM` external program format, validated loader bounds/invariants/ownership/error policy, generator/build/CLI integration, tests and honest limits; default M0b compiled-in route unchanged |
