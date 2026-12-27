@@ -680,6 +680,100 @@ static int xi_compile_lua(lua_State *L)
   return 1;
 }
 
+static int xi_dump_lua(lua_State *L)
+{
+  GCfunc *fn;
+  GCproto *pt;
+  LXIR *xi, *tmp = NULL;
+  char *buf = NULL;
+  size_t sz = 0;
+  char err[160];
+  if (L->base >= L->top || !tvisfunc(L->base) ||
+      !isluafunc(funcV(L->base))) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "expected a Lua function");
+    return 2;
+  }
+  fn = funcV(L->base);
+  pt = funcproto(fn);
+  xi = proto_xi(pt);
+  if (!xi) {
+    if (!lj_xi_compile_proto(L, pt, &tmp, err, sizeof(err))) {
+      lua_pushnil(L);
+      lua_pushstring(L, err[0] ? err : "XI compile failed");
+      return 2;
+    }
+    xi = tmp;
+  }
+  if (!lj_xi_serialize(L, pt, xi, &buf, &sz, err, sizeof(err))) {
+    if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+    lua_pushnil(L);
+    lua_pushstring(L, err[0] ? err : "XI serialize failed");
+    return 2;
+  }
+  if (tmp) {
+    lj_mem_free(G(L), tmp, tmp->size);
+    tmp = NULL;
+  }
+  lua_pushlstring(L, buf, sz);
+  lj_mem_free(G(L), buf, sz);
+  return 1;
+}
+
+static int xi_preload_lua(lua_State *L)
+{
+  GCfunc *fn;
+  GCproto *pt;
+  LXIR *existing, *xi = NULL;
+  const TValue *arg;
+  const char *data;
+  size_t size;
+  char *buf = NULL;
+  size_t bsz = 0;
+  char err[160];
+  if (L->base >= L->top || !tvisfunc(L->base) ||
+      !isluafunc(funcV(L->base))) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "expected a Lua function");
+    return 2;
+  }
+  arg = L->base+1;
+  if (arg >= L->top || !tvisstr(arg)) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "expected serialized XI IR string");
+    return 2;
+  }
+  data = strVdata(arg);
+  size = strV(arg)->len;
+  fn = funcV(L->base);
+  pt = funcproto(fn);
+  existing = proto_xi(pt);
+  if (existing) {
+    if (!lj_xi_serialize(L, pt, existing, &buf, &bsz, err, sizeof(err))) {
+      lua_pushnil(L);
+      lua_pushstring(L, err[0] ? err : "existing XI IR invalid");
+      return 2;
+    }
+    if (bsz == size && memcmp(buf, data, size) == 0) {
+      lj_mem_free(G(L), buf, bsz);
+      lua_pushboolean(L, 1);
+      return 1;
+    }
+    lj_mem_free(G(L), buf, bsz);
+    lua_pushnil(L);
+    lua_pushliteral(L, "XI IR already attached");
+    return 2;
+  }
+  if (!lj_xi_deserialize(L, pt, data, size, &xi, err, sizeof(err))) {
+    lua_pushnil(L);
+    lua_pushstring(L, err[0] ? err : "XI deserialize failed");
+    return 2;
+  }
+  setmref(pt->xi, xi);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 static int xi_stats_lua(lua_State *L)
 {
   lua_createtable(L, 0, 10);
@@ -720,9 +814,13 @@ static int xi_selftest_lua(lua_State *L)
 
 LUALIB_API int luaopen_jit_xi(lua_State *L)
 {
-  lua_createtable(L, 0, 5);
+  lua_createtable(L, 0, 7);
   lua_pushcfunction(L, xi_compile_lua);
   lua_setfield(L, -2, "compile");
+  lua_pushcfunction(L, xi_dump_lua);
+  lua_setfield(L, -2, "dump");
+  lua_pushcfunction(L, xi_preload_lua);
+  lua_setfield(L, -2, "preload");
   lua_pushcfunction(L, xi_stats_lua);
   lua_setfield(L, -2, "stats");
   lua_pushcfunction(L, xi_statsreset_lua);

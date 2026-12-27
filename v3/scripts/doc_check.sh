@@ -37,6 +37,7 @@ v3/docs/XI_SSA_M1.md
 v3/docs/XI_SSA_M1_PROOF.md
 v3/docs/XI_SSA_M2.md
 v3/docs/XI_SSA_M2_PROOF.md
+v3/docs/XI_SSA_PRELOAD.md
 v3/docs/SELFHOST_SEED_M0.md
 v3/docs/SELFHOST_SEED_M0_PROOF.md
 v3/docs/SELFHOST_SEED_M0B.md

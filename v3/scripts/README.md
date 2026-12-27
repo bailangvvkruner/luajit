@@ -25,7 +25,7 @@ Files:
 - `asan.sh` — independent `BUILDMODE=static` ASan+UBSan build and expanded key
   tests (pattern/gc/ffi/global+/instr/serializer/ctfe/syntax/v3 jit tests),
   plus selfhost.
-- `doc_check.sh` — checks required V3 docs (including XI M0/M1/M2 and seed M0/M0B/proofs) and known stale documentation
+- `doc_check.sh` — checks required V3 docs (including XI M0/M1/M2/preload and seed M0/M0B/proofs) and known stale documentation
   claims; wired into `gate.sh` via `V3_CHECK_DOCS=1` and passing (0 failures).
 - `seed_build.sh` / `seed_check.sh` — standalone selfhost seed M0b build
   (generic VM engine + build-time host LuaJIT `ssa2c.lua` data generator +
@@ -45,13 +45,14 @@ Prerequisites: `bash`, GNU `make`, a C compiler (`gcc` or `clang`), and
 coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 (see below).
 
-Current code tree for this README is `v3-integ` at `ab73b35` (XI-SSA M2 +
-selfhost standalone seed M0b merged; docs/cleanup commits afterward): `test/v3/` has 52 scripts (50 correctness/wrapper scripts + 2
-internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_diff`/
+Current code tree for this README is `v3-integ` at the Preload merge
+(XI-SSA M2 + preload tooling + selfhost standalone seed M0b + platform
+policy Stage A merged; docs/cleanup commits afterward): `test/v3/` has 53 scripts (51 correctness/wrapper scripts + 2
+internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
 `xi_ssa_m1_diff`/`xi_ssa_m2_diff`), `v3/tests/jit_*.lua` has 9 JIT tests, and
 `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
-`19_stack_tco.lua`; full suite ~469s). Default gate runs all 52 scripts in both modes (104 invocations) plus
-9 JIT tests in both modes; quick mode skips the two benchmarks (48 x 2) and
+`19_stack_tco.lua`; full suite ~469s). Default gate runs all 53 scripts in both modes (106 invocations) plus
+9 JIT tests in both modes; quick mode skips the two benchmarks (51 x 2) and
 selfhost by default. Arena `luajit3_test` is 11 tests and `luajit2_test` is
 reported as 508 passed when enabled.
 
@@ -321,10 +322,10 @@ captures recover-mode UBSan stderr would contaminate), instrumentation
 `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
-host-only tests). On the current tree this resolves to 53 files x 2 modes
-(106 PASS on M2/seed-merged ASan run; seed M0b has separate H-T1–H-T8 checks);
+host-only tests). On the current tree this resolves to 54 files x 2 modes
+(108 PASS expected on the Preload ASan run; seed M0b has separate H-T1–H-T8 checks);
 `ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`,
-`dump_compat.lua`, and `xi_ssa_m0/m1/m2/diff/m1_diff/m2_diff.lua` are covered
+`dump_compat.lua`, and `xi_ssa_m0/m1/m2/preload/diff/m1_diff/m2_diff.lua` are covered
 by the normal/ASan selector. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
 `ASAN_DETECT_LEAKS=1` makes leak findings fail. UBSan recover-mode
 diagnostics are counted and tolerated unless `V3_ASAN_STRICT_UB=1`.

@@ -1,4 +1,4 @@
-# LuaJIT v3 Experimental（#1092 方向实验 + XI-SSA M0/M1/M2 与 Selfhost Seed M0a/M0b 核心切片）
+# LuaJIT v3 Experimental（#1092 方向实验 + XI-SSA M0/M1/M2/Preload 与 Selfhost Seed M0a/M0b 核心切片）
 
 本仓库基于官方 **LuaJIT 2.1 HEAD（`b82d612`）** 的 C + DynASM + Lua 代码库，
 按 Mike Pall 的 LuaJIT 3.0（#1092）方向做了多分支实验、审查、修复与集成。
@@ -37,6 +37,7 @@
 - `v3/core-seed-m0b` — **核心 Selfhost Seed M0b**：通用独立 C VM 引擎（编译一次）+ 确定性 guest IR 数据（多函数/调用帧/PHI/0/1/2+ 返回/闭包与可变 upvalue/递归 cap 256、表/字符串/GC roots）；9 个独立 custom guests 共用同一 normalized 引擎代码；独立 H-T1–H-T8 全 PASS（366 checks），ELF 65,536 B SHA-256 `b45403e3…6275182f`，ASan/UBSan/LSan 干净
 - `v3/platform-baseline-policy` — **平台基线政策 Stage A**：`v3/platform_baseline.tsv` + 只读 `platform_policy.sh`；默认拒绝 obsolete `x86/arm/ppc/mips/mips64` 与 legacy non-GC64 x64（`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 仅兼容覆盖）；`crossbuild.sh` 默认 `x64 arm64`，obsolete=`EXPECTED-REMOVED`、`rv64`=`EXPECTED-UNIMPLEMENTED`；CI 矩阵裁到 x64/arm64 + policy job；36 checks PASS（未删后端、未实现新 baseline 后端）
 - `v3/core-xi-m2` — **核心 XI-SSA M2**：只读 upvalue 活值读取、严格 XI↔XI 嵌套调用（固定参数、0/1 结果；非 wrapper/guard/深度超限安全 abort 回退原调用者）、固定多返回 `RET0/RET1/RETN`；`LXIR_VERSION=3`；独立 H19–H27 全 PASS（M2 5262 checks、改编 M0/M1 13410/8442），全 `test/v3` 52×2=104 RC=0
+- `v3/core-xi-preload` — **XI-SSA canonical preload/serialization 工具切片**：`xi.dump(fn)` 生成确定性 `XIB1` blob（LE 布局 + CRC-32 + 64-bit 原型指纹），`xi.preload(fn, blob)` 严格校验/`lj_xi_verify` 后附着 sidecar；不改 M2 stats、不改 `string.dump` 输出；不是 M3 shared JIT；`test/v3/xi_ssa_preload.lua` 双模式通过
 
 另有早期 19 个基础/修复/特性分支（`v3/selfhost`、`v3/jit`、`v3/ffi`、`v3/gc`、
 `v3/syntax`、`v3/pattern`、`v3/global`、`v3/instr`、`v3-base` 等）保留在同一
@@ -63,6 +64,10 @@
   立即 abort 外层 XI 并仅执行原调用者一次（不重复原 callee 副作用）；局部递归深度 cap 64；
   固定多返回 `RET0/RET1/RETN`（`RETN` 精确结果数/nil/截断）；stats 保持一次外层
   fallback/midfallback/deopt 记账；`GETUPVAL`/`CALL` 结果静态非局部 `ANY`，禁止写其返回表。
+- **Preload 工具切片（`v3/core-xi-preload`）**：`xi.dump(fn)` → 确定性 canonical
+  `XIB1` blob（LE、CRC-32、原型指纹覆盖 bytecode/数值常量/字符串/模板表）；
+  `xi.preload(fn, blob)` 校验后附着 sidecar，不改变 M2 stats；同 blob 幂等，不同
+  blob 拒绝；失败不附着；`string.dump` 仍不携带 sidecar；不是 M3 JIT。
 - **验证**：verifier 校验布局/CFG/支配/SSA/类型/字符串与模板常量索引/局部表来源/入口
   guard 元数据/M2 upvalue 界/CALL 参数结果跨度/RETN 跨度；`_verify_selftest` 覆盖
   M0/M1/M2 畸形模板。独立差分：改编 M0 `xi_ssa_diff.lua` **13410 checks**、M1
@@ -72,10 +77,11 @@
   为准，多参数固定调用为接受扩展）。
 - **诚实范围**：**不是完整 #1092 XI-SSA/JIT/VM 替换**：仍无 globals/varargs/闭包/upvalue 写/
   多结果 CALL/CALLM/尾调用/RETM/metamethod 执行/FFI/coroutine/`^`/`//`/位运算/数值与泛型 for/
-  LEN/CAT/输入表写/XI 序列化/deopt 快照/JIT 统一/VM 替换；递归超过 64 层回退原字节码；
+  LEN/CAT/输入表写/deopt 快照/JIT 统一/VM 替换；递归超过 64 层回退原字节码；
   M0 性能探测在当前循环上 XI 解释器约比 `-joff` 字节码慢 3.7x、比 trace JIT 慢 28x（非性能
-  竞争实现）。详见 `v3/docs/XI_SSA_M0.md`、`XI_SSA_PROOF.md`、`XI_SSA_M1.md`、
-  `XI_SSA_M1_PROOF.md`、`XI_SSA_M2.md`、`XI_SSA_M2_PROOF.md`。
+  竞争实现）。Preload 仅提供显式 canonical blob 工具，不是自动持久化/M3 shared JIT。
+  详见 `v3/docs/XI_SSA_M0.md`、`XI_SSA_PROOF.md`、`XI_SSA_M1.md`、
+  `XI_SSA_M1_PROOF.md`、`XI_SSA_M2.md`、`XI_SSA_M2_PROOF.md`、`XI_SSA_PRELOAD.md`。
 
 ### 平台基线政策 Stage A（实验方向，非 #1092 共识）
 - `v3/platform_baseline.tsv` 明确列出三个 baseline 目标（`x64-v3`/`arm64-crypto`/`rv64-rva23`，均 `implemented=0`）和五个 `deprecated_by_policy` 旧目标（`x86/arm/ppc/mips/mips64`，后端文件仍存在至后续删除阶段）。
@@ -231,6 +237,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 | [`v3/docs/XI_SSA_M0.md`](v3/docs/XI_SSA_M0.md) / [`v3/docs/XI_SSA_PROOF.md`](v3/docs/XI_SSA_PROOF.md) | XI-SSA M0 可执行统一 IR API/子集/限制与独立可证伪验证协议 |
 | [`v3/docs/XI_SSA_M1.md`](v3/docs/XI_SSA_M1.md) / [`v3/docs/XI_SSA_M1_PROOF.md`](v3/docs/XI_SSA_M1_PROOF.md) | XI-SSA M1 真实 `TValue`/字符串/局部表/guard/回退契约、GC/写屏障论证与独立 H11–H18 验证报告 |
 | [`v3/docs/XI_SSA_M2.md`](v3/docs/XI_SSA_M2.md) / [`v3/docs/XI_SSA_M2_PROOF.md`](v3/docs/XI_SSA_M2_PROOF.md) | XI-SSA M2 只读 upvalue、严格嵌套调用、固定多返回、abort 效果安全论证与独立 H19–H27 验证 |
+| [`v3/docs/XI_SSA_PRELOAD.md`](v3/docs/XI_SSA_PRELOAD.md) | XI-SSA canonical preload/serialization 工具切片：`xi.dump`/`xi.preload` API、`XIB1` 格式、原型指纹/CRC/verifier 校验、测试与诚实边界（非 M3 JIT） |
 | [`v3/docs/SELFHOST_SEED_M0.md`](v3/docs/SELFHOST_SEED_M0.md) / [`v3/docs/SELFHOST_SEED_M0_PROOF.md`](v3/docs/SELFHOST_SEED_M0_PROOF.md) | Selfhost standalone seed M0a（历史/归档）：自有 kernel/GC/roots、构建期 SSA→C generator、独立 ELF 边界与 H-S1–H-S8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0B.md`](v3/docs/SELFHOST_SEED_M0B.md) / [`v3/docs/SELFHOST_SEED_M0B_PROOF.md`](v3/docs/SELFHOST_SEED_M0B_PROOF.md) | Selfhost standalone seed M0b（当前默认）：通用数据驱动 VM 引擎、guest IR schema、调用帧/多返回/闭包/GC roots、genericity/linkage/ASan 证据与 H-T1–H-T8 验证 |
 | [`v3/docs/PLATFORM_BASELINE.md`](v3/docs/PLATFORM_BASELINE.md) | 平台基线政策 Stage A：manifest/helper、默认拒绝旧目标、crossbuild/CI 记账、验证记录与诚实边界 |
@@ -252,7 +259,8 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 - **完整 XI-SSA 统一 C 引擎/官方 VM 替换、自托管淘汰手写 `*.dasc`**：已完成 M0
   标量切片、M1 真值/字符串/局部表/原始表读写/guard/回退切片与 M2 只读 upvalue/
   严格嵌套调用/固定多返回切片（`src/lj_xi*`，独立 13410+8442+5262 checks 验证）；
-  但仍未完成统一所有层级、XI 序列化、JIT/VM 替换、globals/varargs/closures/upvalue
+  Preload 工具切片已实现显式 `xi.dump`/`xi.preload` canonical blob（非自动持久化/M3 JIT）；
+  但仍未完成统一所有层级、JIT/VM 替换、globals/varargs/closures/upvalue
   写/多结果 CALL/CALLM/尾调用/RETM/metamethod 执行/FFI/coroutine/deopt/真实 Lua frame
   语义/输入表写；递归 >64 回退原字节码；M0 性能探测约 3.7x `-joff`、28x trace JIT
   （非性能实现）。
