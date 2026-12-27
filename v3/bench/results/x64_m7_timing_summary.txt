@@ -1,0 +1,143 @@
+timing_rc=0
+load_before_timing=0.64 0.42 0.52 1/310 15351 (host precheck before timing; no running containers)
+load_after_timing=0.53 0.41 0.51 1/310 19145 (host check immediately after timing; no running containers)
+# SUMMARY runs=324 ok=180 skip=144 fail=0 scale=timing repeat=3
+# RESULT=PASS
+=== FAIL_ROWS ===
+=== ROW_STATUS_SUMMARY ===
+count	mode	status	reason
+27	cur.jit	OK	none
+27	cur.joff	OK	none
+21	cur.xi_interp.jit	OK	none
+6	cur.xi_interp.jit	SKIP	xi_rejected_unsupported_bytecode_opcode
+21	cur.xi_interp.joff	OK	none
+6	cur.xi_interp.joff	SKIP	xi_rejected_unsupported_bytecode_opcode
+15	cur.xi_jit.jit	OK	none
+6	cur.xi_jit.jit	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT
+6	cur.xi_jit.jit	SKIP	xi_jit_rejected_unsupported_bytecode_opcode
+15	cur.xi_jit.joff	OK	none
+6	cur.xi_jit.joff	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT
+6	cur.xi_jit.joff	SKIP	xi_jit_rejected_unsupported_bytecode_opcode
+27	ref.jit	OK	none
+27	ref.joff	OK	none
+27	ref.xi_interp.jit	SKIP	jit_xi_unavailable
+27	ref.xi_interp.joff	SKIP	jit_xi_unavailable
+27	ref.xi_jit.jit	SKIP	jit_xi_unavailable
+27	ref.xi_jit.joff	SKIP	jit_xi_unavailable
+=== TIMING_MIN_EXEC_WALL_SEC (3 repeats; low-load shared host, indicative only) ===
+workload	cur.jit	ref.jit	cur.joff	ref.joff	cur.xi_interp.jit	cur.xi_jit.jit	cur.xi_jit.joff
+numeric_loop	0.016295	0.016390	0.039816	0.039821	0.198621	0.022618	0.039778
+table_read_loop	0.001610	0.001150	0.006462	0.006394	0.026389	0.001133	0.006394
+fallback_coercion	0.004723	0.004996	0.008582	0.008733	0.018302	0.004724	0.008577
+mixed_workload	0.009936	0.009150	0.013633	0.014457	SKIP	SKIP	SKIP
+branch_phi_loop	0.001380	0.000906	0.011718	0.009600	0.054685	0.000738	0.010753
+table_store_loop	0.001924	0.001835	0.003347	0.005463	0.012765	0.001097	0.004538
+table_alloc_loop	0.000464	0.000437	0.007343	0.011040	0.016141	SKIP	SKIP
+call_helper_loop	0.002116	0.002088	0.011833	0.009405	0.001314	SKIP	SKIP
+string_ops_loop	0.013495	0.011547	0.010368	0.012068	SKIP	SKIP	SKIP
+=== TIMING_MIN_EXEC_CPU_SEC (3 repeats; low-load shared host, indicative only) ===
+workload	cur.jit	ref.jit	cur.joff	ref.joff	cur.xi_interp.jit	cur.xi_jit.jit	cur.xi_jit.joff
+numeric_loop	0.016293	0.016380	0.039796	0.039814	0.198606	0.022622	0.039781
+table_read_loop	0.001137	0.001148	0.006399	0.006390	0.026384	0.001131	0.006391
+fallback_coercion	0.004719	0.004998	0.008578	0.008727	0.018302	0.004723	0.008575
+mixed_workload	0.009928	0.009143	0.013631	0.014456	SKIP	SKIP	SKIP
+branch_phi_loop	0.001378	0.000903	0.011716	0.009591	0.054685	0.000741	0.010753
+table_store_loop	0.001924	0.001832	0.003345	0.005460	0.012761	0.001104	0.004538
+table_alloc_loop	0.000468	0.000435	0.007337	0.011040	0.016126	SKIP	SKIP
+call_helper_loop	0.002111	0.002085	0.011832	0.009401	0.001309	SKIP	SKIP
+string_ops_loop	0.013493	0.011544	0.010360	0.012059	SKIP	SKIP	SKIP
+=== TIMING_MEDIAN_EXEC_WALL_SEC (3 repeats; low-load shared host, indicative only) ===
+workload	cur.jit	ref.jit	cur.joff	ref.joff	cur.xi_interp.jit	cur.xi_jit.jit	cur.xi_jit.joff
+numeric_loop	0.017432	0.018114	0.040003	0.039898	0.199819	0.022854	0.040024
+table_read_loop	0.001627	0.001197	0.006845	0.006491	0.026426	0.001134	0.006407
+fallback_coercion	0.005040	0.005020	0.008704	0.008774	0.019017	0.005276	0.008584
+mixed_workload	0.012979	0.009237	0.015616	0.014646	SKIP	SKIP	SKIP
+branch_phi_loop	0.001401	0.001280	0.012086	0.010108	0.054780	0.000745	0.012162
+table_store_loop	0.001937	0.001877	0.004763	0.005526	0.013357	0.001295	0.005058
+table_alloc_loop	0.000470	0.000449	0.007544	0.011415	0.016786	SKIP	SKIP
+call_helper_loop	0.002125	0.002100	0.013045	0.010466	0.001751	SKIP	SKIP
+string_ops_loop	0.013590	0.012559	0.011362	0.014182	SKIP	SKIP	SKIP
+=== XI_JIT_REPEAT1_ACCEPTANCE_TRACE ===
+# on SKIP rows trace_count/mcode_bytes/ir_instructions are process-local residue, not an XI trace (trace_built=0)
+workload	mode	status	reason	checksum	expected	verify	compile_attempts	compile_rejections	trace_built	trace_aborts	jit_on	jit_started	jit_compiled	jit_aborted	jit_blacklisted	jit_penalties	jit_links_loop	jit_links_total	trace_count	ir_instructions	mcode_bytes
+numeric_loop	cur.xi_jit.jit	OK	none	992237507	992237507	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	27	205
+numeric_loop	cur.xi_jit.joff	OK	none	992237507	992237507	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+table_read_loop	cur.xi_jit.jit	OK	none	993000	993000	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	27	260
+table_read_loop	cur.xi_jit.joff	OK	none	993000	993000	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+fallback_coercion	cur.xi_jit.jit	OK	none	249125	249125	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	29	401
+fallback_coercion	cur.xi_jit.joff	OK	none	249125	249125	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+mixed_workload	cur.xi_jit.jit	SKIP	xi_jit_rejected_unsupported_bytecode_opcode	-1	5252381	skip	1	1	0	0	1	0	0	0	0	0	0	0	0	0	0
+mixed_workload	cur.xi_jit.joff	SKIP	xi_jit_rejected_unsupported_bytecode_opcode	-1	5252381	skip	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+branch_phi_loop	cur.xi_jit.jit	OK	none	2489500	2489500	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	21	180
+branch_phi_loop	cur.xi_jit.joff	OK	none	2489500	2489500	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+table_store_loop	cur.xi_jit.jit	OK	none	9999864	9999864	ok	1	0	1	0	1	1	1	0	0	0	1	1	1	37	313
+table_store_loop	cur.xi_jit.joff	OK	none	9999864	9999864	ok	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+table_alloc_loop	cur.xi_jit.jit	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT	-1	299580	skip	1	1	0	0	1	0	0	0	0	0	0	0	0	0	0
+table_alloc_loop	cur.xi_jit.joff	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT	-1	299580	skip	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+call_helper_loop	cur.xi_jit.jit	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT	-1	23316951	skip	1	1	0	0	1	0	0	0	0	0	0	0	1	8	103
+call_helper_loop	cur.xi_jit.joff	SKIP	xi_jit_rejected_XI_IR_is_not_eligible_for_M7_coercion/table-store_loop_JIT	-1	23316951	skip	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+string_ops_loop	cur.xi_jit.jit	SKIP	xi_jit_rejected_unsupported_bytecode_opcode	-1	688895	skip	1	1	0	0	1	0	0	0	0	0	0	0	0	0	0
+string_ops_loop	cur.xi_jit.joff	SKIP	xi_jit_rejected_unsupported_bytecode_opcode	-1	688895	skip	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+=== TELEMETRY_REPEAT1_CUR_XI_INTERP_JIT ===
+workload	status	reason	n	checksum	expected	verify	xi_compiled	xi_rejected	xi_fallbacks	xi_midfallbacks	xi_deopts	xi_executed	xi_insns	xi_reused
+numeric_loop	OK	none	5000000	992237507	992237507	ok	1	0	0	0	0	1	75000015	0
+table_read_loop	OK	none	1000000	993000	993000	ok	1	0	0	0	0	1	10000015	0
+fallback_coercion	OK	none	500000	249125	249125	ok	1	0	0	0	0	1	5000015	0
+mixed_workload	SKIP	xi_rejected_unsupported_bytecode_opcode	100000	-1	5252381	skip	0	1	0	0	0	0	0	0
+branch_phi_loop	OK	none	1000000	2489500	2489500	ok	1	0	0	0	0	1	21000016	0
+table_store_loop	OK	none	200000	9999864	9999864	ok	1	0	0	0	0	1	3200016	0
+table_alloc_loop	OK	none	200000	299580	299580	ok	1	0	0	0	0	1	3800016	0
+call_helper_loop	OK	none	500000	23316951	23316951	ok	1	0	1	1	1	0	18	0
+string_ops_loop	SKIP	xi_rejected_unsupported_bytecode_opcode	100000	-1	688895	skip	0	1	0	0	0	0	0	0
+=== M7_FALLBACK_COERCION_TIMING_ALL_REPEATS ===
+mode	repeat	status	reason	checksum	expected	verify	exec_wall_sec	exec_cpu_sec	xi_compiled	xi_rejected	xi_fallbacks	xi_midfallbacks	xi_deopts	xi_executed	xi_insns	jit_compile_attempts	jit_compile_rejections	jit_trace_built	jit_trace_aborts	jit_on	jit_started	jit_compiled	jit_aborted	jit_blacklisted	jit_penalties	jit_links_loop	trace_count	ir_instructions	mcode_bytes
+cur.jit	1	OK	none	249125	249125	ok	0.004723	0.004719	0	0	0	0	0	0	0	0	0	0	0	1	1	1	0	0	0	1	1	26	379
+cur.jit	2	OK	none	249125	249125	ok	0.005045	0.005041	0	0	0	0	0	0	0	0	0	0	0	1	1	1	0	0	0	1	1	26	379
+cur.jit	3	OK	none	249125	249125	ok	0.005040	0.005036	0	0	0	0	0	0	0	0	0	0	0	1	1	1	0	0	0	1	1	26	379
+cur.joff	1	OK	none	249125	249125	ok	0.008976	0.008972	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+cur.joff	2	OK	none	249125	249125	ok	0.008704	0.008700	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+cur.joff	3	OK	none	249125	249125	ok	0.008582	0.008578	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+cur.xi_interp.jit	1	OK	none	249125	249125	ok	0.019017	0.019013	1	0	0	0	0	1	5000015	0	0	0	0	1	0	0	0	0	0	0	0	0	0
+cur.xi_interp.jit	2	OK	none	249125	249125	ok	0.018302	0.018302	1	0	0	0	0	1	5000015	0	0	0	0	1	0	0	0	0	0	0	0	0	0
+cur.xi_interp.jit	3	OK	none	249125	249125	ok	0.019256	0.019254	1	0	0	0	0	1	5000015	0	0	0	0	1	0	0	0	0	0	0	0	0	0
+cur.xi_interp.joff	1	OK	none	249125	249125	ok	0.019046	0.019042	1	0	0	0	0	1	5000015	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+cur.xi_interp.joff	2	OK	none	249125	249125	ok	0.019049	0.019045	1	0	0	0	0	1	5000015	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+cur.xi_interp.joff	3	OK	none	249125	249125	ok	0.019171	0.019167	1	0	0	0	0	1	5000015	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+cur.xi_jit.jit	1	OK	none	249125	249125	ok	0.005276	0.005273	0	0	0	0	0	0	0	1	0	1	0	1	1	1	0	0	0	1	1	29	401
+cur.xi_jit.jit	2	OK	none	249125	249125	ok	0.004724	0.004723	0	0	0	0	0	0	0	1	0	1	0	1	1	1	0	0	0	1	1	29	401
+cur.xi_jit.jit	3	OK	none	249125	249125	ok	0.005276	0.005272	0	0	0	0	0	0	0	1	0	1	0	1	1	1	0	0	0	1	1	29	401
+cur.xi_jit.joff	1	OK	none	249125	249125	ok	0.008584	0.008580	0	0	0	0	0	0	0	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+cur.xi_jit.joff	2	OK	none	249125	249125	ok	0.009022	0.009020	0	0	0	0	0	0	0	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+cur.xi_jit.joff	3	OK	none	249125	249125	ok	0.008577	0.008575	0	0	0	0	0	0	0	1	0	0	0	0	0	0	0	0	0	0	0	0	0
+ref.jit	1	OK	none	249125	249125	ok	0.005046	0.005055	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	1	-1	-1	-1	-1	-1	-1	-1	-1	-1
+ref.jit	2	OK	none	249125	249125	ok	0.005020	0.005023	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	1	-1	-1	-1	-1	-1	-1	-1	-1	-1
+ref.jit	3	OK	none	249125	249125	ok	0.004996	0.004998	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	1	-1	-1	-1	-1	-1	-1	-1	-1	-1
+ref.joff	1	OK	none	249125	249125	ok	0.008733	0.008727	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	0	-1	-1	-1	-1	-1	-1	-1	-1	-1
+ref.joff	2	OK	none	249125	249125	ok	0.008774	0.008770	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	0	-1	-1	-1	-1	-1	-1	-1	-1	-1
+ref.joff	3	OK	none	249125	249125	ok	0.009140	0.009133	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	-1	0	-1	-1	-1	-1	-1	-1	-1	-1	-1
+=== M6_TABLE_STORE_LOOP_REGRESSION_TIMING ===
+mode	repeat	status	checksum	expected	verify	exec_wall_sec	exec_cpu_sec	jit_compile_attempts	jit_compile_rejections	jit_trace_built	jit_trace_aborts	jit_links_loop	trace_count	ir_instructions	mcode_bytes
+cur.jit	1	OK	9999864	9999864	ok	0.001937	0.001936	0	0	0	0	1	2	64	634
+cur.jit	2	OK	9999864	9999864	ok	0.001924	0.001924	0	0	0	0	1	2	64	634
+cur.jit	3	OK	9999864	9999864	ok	0.001992	0.002001	0	0	0	0	1	2	64	634
+cur.joff	1	OK	9999864	9999864	ok	0.005392	0.005404	0	0	0	0	0	0	0	0
+cur.joff	2	OK	9999864	9999864	ok	0.004763	0.004753	0	0	0	0	0	0	0	0
+cur.joff	3	OK	9999864	9999864	ok	0.003347	0.003345	0	0	0	0	0	0	0	0
+cur.xi_interp.jit	1	OK	9999864	9999864	ok	0.013927	0.013934	0	0	0	0	0	0	0	0
+cur.xi_interp.jit	2	OK	9999864	9999864	ok	0.013357	0.013355	0	0	0	0	0	0	0	0
+cur.xi_interp.jit	3	OK	9999864	9999864	ok	0.012765	0.012761	0	0	0	0	0	0	0	0
+cur.xi_interp.joff	1	OK	9999864	9999864	ok	0.014398	0.014404	0	0	0	0	0	0	0	0
+cur.xi_interp.joff	2	OK	9999864	9999864	ok	0.013604	0.013606	0	0	0	0	0	0	0	0
+cur.xi_interp.joff	3	OK	9999864	9999864	ok	0.012235	0.012242	0	0	0	0	0	0	0	0
+cur.xi_jit.jit	1	OK	9999864	9999864	ok	0.001097	0.001104	1	0	1	0	1	1	37	313
+cur.xi_jit.jit	2	OK	9999864	9999864	ok	0.001295	0.001301	1	0	1	0	1	1	37	313
+cur.xi_jit.jit	3	OK	9999864	9999864	ok	0.001784	0.001800	1	0	1	0	1	1	37	313
+cur.xi_jit.joff	1	OK	9999864	9999864	ok	0.005407	0.005416	1	0	0	0	0	0	0	0
+cur.xi_jit.joff	2	OK	9999864	9999864	ok	0.004538	0.004538	1	0	0	0	0	0	0	0
+cur.xi_jit.joff	3	OK	9999864	9999864	ok	0.005058	0.005070	1	0	0	0	0	0	0	0
+ref.jit	1	OK	9999864	9999864	ok	0.001835	0.001832	-1	-1	-1	-1	-1	-1	-1	-1
+ref.jit	2	OK	9999864	9999864	ok	0.001877	0.001880	-1	-1	-1	-1	-1	-1	-1	-1
+ref.jit	3	OK	9999864	9999864	ok	0.001942	0.001945	-1	-1	-1	-1	-1	-1	-1	-1
+ref.joff	1	OK	9999864	9999864	ok	0.005526	0.005522	-1	-1	-1	-1	-1	-1	-1	-1
+ref.joff	2	OK	9999864	9999864	ok	0.005652	0.005651	-1	-1	-1	-1	-1	-1	-1	-1
+ref.joff	3	OK	9999864	9999864	ok	0.005463	0.005460	-1	-1	-1	-1	-1	-1	-1	-1
