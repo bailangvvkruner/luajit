@@ -1,5 +1,16 @@
 # XI-SSA M5: acyclic branch/PHI scalar control flow in XI loop traces
 
+> **M6 implementation candidate note (W2 branch `v3/x64-m6`):** active
+> rejection strings are lifted to M6 (`XI IR is not eligible for M6
+> table-store loop JIT` / `prototype has unsupported flags for M6 JIT`) and
+> M6 extends the M5 branch/PHI loop surface with body-only raw table stores to
+> outside-loop local/parameter table bases. M5's frozen candidate
+> `0768bdbf` and independent proof `a66eb404` remain the historical verified
+> prerequisite; see [`XI_SSA_M6.md`](XI_SSA_M6.md) for the M6 implementation
+> candidate and W3 handoff boundaries. The M5 description below records the
+> historical M5 slice; active messages and lifted shapes in the M6 tree are
+> governed by M6.
+
 ## Status and non-claims
 
 M5 is the W2 implementation candidate on branch `v3/x64-m5` (base
@@ -31,7 +42,7 @@ shape: the wrapper delegates to the original Lua closure; rejection returns
 `nil, err` without changing bytecode, `string.dump`, M2 `xi.stats()`, or any
 existing sidecar; guard exits resume the original bytecode exactly.
 
-The active M5 rejection strings are:
+The historical active M5 rejection strings were:
 
 - non-Lua/absent argument: `expected a Lua function`;
 - `PROTO_VARARG`/`PROTO_CHILD`/`PROTO_FFI`, or a build without JIT:
@@ -39,6 +50,11 @@ The active M5 rejection strings are:
 - lowerer/verifier failure: the lowerer/verifier error;
 - verified IR outside the closed M5 shape:
   `XI IR is not eligible for M5 branch/PHI loop JIT`.
+
+On the M6 branch these active strings are lifted to M6
+(`prototype has unsupported flags for M6 JIT` /
+`XI IR is not eligible for M6 table-store loop JIT`); historical M5 proof
+artifacts retain their M5-era texts and are lifted independently by W3.
 
 M5 retains the separate `xi.jit.stats()` counters (`compile_attempts`,
 `compile_rejections`, `trace_built`, `trace_aborts`). With `-joff`,

@@ -1,10 +1,12 @@
 # XI-SSA M3: v4 metadata and XI-built numeric-loop root traces
 
-> M5 candidate note: on the `v3/x64-m5` branch the active rejection
-> strings are lifted to M5 (`XI IR is not eligible for M5 branch/PHI loop JIT`
-> / `prototype has unsupported flags for M5 JIT`) and M5 accepts closed
-> branch/PHI scalar loop shapes; this document records the historical M3/M4
-> slice and its verifier artifacts.
+> M6 implementation candidate note: on the `v3/x64-m6` W2 branch the active
+> rejection strings are lifted to M6 (`XI IR is not eligible for M6
+> table-store loop JIT` / `prototype has unsupported flags for M6 JIT`) and
+> M6 accepts the M5 branch/PHI scalar loop surface plus body-only raw table
+> stores to outside-loop bases; see [`XI_SSA_M6.md`](XI_SSA_M6.md). This
+> document records the historical M3/M4 slice and its verifier artifacts
+> (M5 history in [`XI_SSA_M5.md`](XI_SSA_M5.md)).
 
 > **Current-tree note (M4 supersedes the M3 gate/consumer):** M3 remains the
 > v4 metadata and opt-in JIT API baseline. The current tree's M4 slice extends

@@ -268,7 +268,7 @@
   - selfhost：**19 文件**（16 guest + 3 host-only），`ALL SELFHOST TESTS PASSED`
     （约 469s）；host 391 行 default==`-joff`；stage0..3 双模式一致；全模块固定点、
     stage3 `compiler=C2+nestedVM`、guest codec smoke、TCO/reentry 全部通过
-  - `test/v3/*.lua`（当时 46×2=92/92；M1 前 48×2=96/96；M1 时 50×2=100/100；M2 历史 **52×2=104/104**；M3 历史 **56×2=112/112**；M4 集成树历史 **58×2=116/116**（含独立 verifier 接管的 `xi_ssa_m4_diff.lua` 2046 checks 与更新 M3 diff 918 checks，xi 12；M3 历史 56×2=112/112）；当前树 **60×2=120/120**（M5 候选 + verifier 合并树：含 `xi_ssa_m5.lua`、`xi_ssa_m5_diff.lua`，xi 14））通过（默认 vs `-joff` 逐字节一致）
+  - `test/v3/*.lua`（当时 46×2=92/92；M1 前 48×2=96/96；M1 时 50×2=100/100；M2 历史 **52×2=104/104**；M3 历史 **56×2=112/112**；M4 集成树历史 **58×2=116/116**（含独立 verifier 接管的 `xi_ssa_m4_diff.lua` 2046 checks 与更新 M3 diff 918 checks，xi 12；M3 历史 56×2=112/112）；当前树 **61×2=122/122**（M6 W2 实现候选树：含 `xi_ssa_m6.lua`，xi 15；历史 M5 候选 + verifier 合并树为 60×2=120/120，含 `xi_ssa_m5.lua`、`xi_ssa_m5_diff.lua`））通过（默认 vs `-joff` 逐字节一致）
   - `luajit2_test`：**508 passed**
   - `doc_check.sh`：**failures=0**
 - **Matrix**（default/noffi/gc64）：**pass=60 skip=3 fail=0**
@@ -322,6 +322,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 | [`v3/docs/XI_SSA_M3.md`](v3/docs/XI_SSA_M3.md) / [`v3/docs/XI_SSA_M3_PROOF.md`](v3/docs/XI_SSA_M3_PROOF.md) | XI-SSA M3 窄 JIT 消费切片：v4 defslot/loop 元数据、`xi.jit.compile/stats`、XI-built numeric-loop root trace、快照/deopt、side-trace 禁用与诚实限制；独立验证原候选 FAIL（forged preload/JIT-patched dump）→ 集成树 PASS（909-check 独立差分 + 674-check trace audit） |
 | [`v3/docs/XI_SSA_M4.md`](v3/docs/XI_SSA_M4.md) | XI-SSA M4 只读表加载 JIT 切片：接受/拒绝 shape、M4 rejection messages、typed SLOAD/metatable-null guard/raw `lj_record_idx`/table-PC snapshots、numeric normalization/clean abort、安全不变量、测试与诚实限制；独立验证由 verifier 分支提供 |
 | [`v3/docs/XI_SSA_M5.md`](v3/docs/XI_SSA_M5.md) / [`v3/docs/XI_SSA_M5_PROOF.md`](v3/docs/XI_SSA_M5_PROOF.md) | XI-SSA M5 closed acyclic branch/PHI scalar-loop JIT 前置切片：冻结候选 `0768bdbf` + 独立 verifier PASS `a66eb404`（M5 diff 1924 checks 双模式同 stdout SHA、trace audit 904、IR 163、source/docs 75、M3 918、M4 2042、full `run.sh` 120/120、stress 1400/0、ASan 61×2=122）；仍非实测 fallback/abort 收益证明，见路线审计 |
+| [`v3/docs/XI_SSA_M6.md`](v3/docs/XI_SSA_M6.md) | XI-SSA M6 W2 实现候选：outside-loop raw table base 的 TSETV/TSETS/TSETB body-only stores、官方 `lj_record_idx`/`IR_ASTORE`/`IR_HSTORE`/`IR_NEWREF`/`IR_TBAR`、guard-before-effect 与 post-store exact-PC 快照、pending readback forwarding、growth/GC/OOM/metamethod 语义与诚实拒绝边界；14→15 xi tests、61 scripts×2=122（独立 W3 proof 待接管） |
 | [`v3/docs/SELFHOST_SEED_M0.md`](v3/docs/SELFHOST_SEED_M0.md) / [`v3/docs/SELFHOST_SEED_M0_PROOF.md`](v3/docs/SELFHOST_SEED_M0_PROOF.md) | Selfhost standalone seed M0a（历史/归档）：自有 kernel/GC/roots、构建期 SSA→C generator、独立 ELF 边界与 H-S1–H-S8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0B.md`](v3/docs/SELFHOST_SEED_M0B.md) / [`v3/docs/SELFHOST_SEED_M0B_PROOF.md`](v3/docs/SELFHOST_SEED_M0B_PROOF.md) | Selfhost standalone seed M0b（默认编译内置路线）：通用数据驱动 VM 引擎、guest IR schema、调用帧/多返回/闭包/GC roots、genericity/linkage/ASan 证据与 H-T1–H-T8 验证 |
 | [`v3/docs/SELFHOST_SEED_M0C.md`](v3/docs/SELFHOST_SEED_M0C.md) / [`v3/docs/SELFHOST_SEED_M0C_PROOF.md`](v3/docs/SELFHOST_SEED_M0C_PROOF.md) | Selfhost standalone seed M0c（可选外部 `VmProgram` loader）：`LJ3VM` 二进制格式、校验器/不变量、CLI `--program`、确定性/安全/ASan/GC 独立 244 checks 验证 |

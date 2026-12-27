@@ -1,5 +1,5 @@
 /*
-** XI-SSA M5 JIT consumer: verified branch/PHI scalar loop XI IR -> trace IR.
+** XI-SSA M6 JIT consumer: verified scalar loop + effect-safe table stores.
 ** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 **
 ** The builder runs inside the standard trace state machine at root hotloop
@@ -100,7 +100,7 @@ static int xi_jit_compile_lua(lua_State *L)
   if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI)) {
     xi_jit_stats.compile_rejections++;
     lua_pushnil(L);
-    lua_pushliteral(L, "prototype has unsupported flags for M5 JIT");
+    lua_pushliteral(L, "prototype has unsupported flags for M6 JIT");
     return 2;
   }
   {
@@ -130,7 +130,7 @@ static int xi_jit_compile_lua(lua_State *L)
       if (tmp) lj_mem_free(G(L), tmp, tmp->size);
       xi_jit_stats.compile_rejections++;
       lua_pushnil(L);
-      lua_pushliteral(L, "XI IR is not eligible for M5 branch/PHI loop JIT");
+      lua_pushliteral(L, "XI IR is not eligible for M6 table-store loop JIT");
       return 2;
     }
     if (!attached && tmp) setmref(pt->xi, tmp);
@@ -186,6 +186,24 @@ typedef struct XICVal {
   lua_Number num;
 } XICVal;
 
+/* Build-time pending store record for effect-free store-to-load forwarding
+** within one traced loop iteration. The interpreter has not executed the
+** body while the builder runs, so official lj_record_idx() would observe the
+** pre-store concrete table value for a later read; a matching earlier store
+** in this trace is the exact value the runtime read observes.
+*/
+typedef struct XIPendingStore {
+  TRef base;
+  TRef key;
+  TRef raw;
+  GCtab *tabptr;
+  XICVal cv;
+  lua_Number keynum;	/* concrete numeric key when keyconst */
+  const GCstr *keystr;	/* constant string key when keyisstr */
+  uint8_t keyconst;	/* compile-time constant key (string or number) */
+  uint8_t keyisstr;
+} XIPendingStore;
+
 typedef struct XIRecScratch {
   /* Metadata pointers. */
   const LXIR *xi;
@@ -202,6 +220,9 @@ typedef struct XIRecScratch {
   GCproto *pt;
   uint32_t nblocks, ndefs, framesize;
   uint32_t header, latch, entry, loop_pc, entry_pc;
+  uint32_t last_effect_pc;	/* last completed store source PC in this iteration */
+  XIPendingStore *pending;	/* pending stores in this iteration, ordered */
+  uint32_t npending;
   /* Per-def arrays. */
   TRef *trefs;		/* numeric/boolean/table TRef (0 = unset) */
   TRef *rawtrefs;	/* original TRef for snapshots/slot map */
@@ -232,6 +253,86 @@ typedef struct XIRecScratch {
   uint32_t *bstack;
   uint32_t *bindeg;
 } XIRecScratch;
+
+static int xi_base_nonalias(XIRecScratch *sc, TRef a, TRef b)
+{
+  uint32_t da = XI_NODEF, db = XI_NODEF, i;
+  if (a == b) return 0;
+  for (i = 0; i < sc->ndefs; i++) {
+    if (sc->trefs[i] == a &&
+	(sc->defop[i] == XI_OP_TNEW || sc->defop[i] == XI_OP_TDUP))
+      da = i;
+    if (sc->trefs[i] == b &&
+	(sc->defop[i] == XI_OP_TNEW || sc->defop[i] == XI_OP_TDUP))
+      db = i;
+  }
+  return da != XI_NODEF && db != XI_NODEF && da != db;
+}
+
+/* Return true when the pending store's key is provably distinct from the
+** read key at compile time. Dynamic keys and canonical-equal/NaN numbers are
+** never treated as distinct. */
+static int xi_key_distinct(const XIPendingStore *p, TRef key,
+			   const TValue *keyv, int readconst, int readstr,
+			   lua_Number readnum)
+{
+  int pstr;
+  if (!p->keyconst || !readconst) return 0;
+  pstr = p->keyisstr != 0;
+  if (pstr || readstr) {
+    if (pstr && readstr) {
+      if (p->key == key) return 0;
+      return p->keystr != strV(keyv);
+    }
+    return 1;  /* String and number table keys can never alias. */
+  }
+  if (p->keynum != p->keynum || readnum != readnum) return 0;
+  return p->keynum != readnum;  /* +0/-0 compare equal, so never distinct. */
+}
+
+/* Find the pending store that determines this read value on the traced path.
+** Only exact symbolic base/key forwarding or a runtime table-identity guard
+** for a same-concrete-table alias is allowed; a later store with a dynamic or
+** possibly aliasing key blocks forwarding (clean fallback instead).
+*/
+static XIPendingStore *xi_pending_find(XIRecScratch *sc, TRef base, TRef key,
+				       const TValue *keyv, GCtab *readtab,
+				       int *needguard)
+{
+  uint32_t i;
+  int readconst = 0, readstr = 0;
+  lua_Number readnum = 0;
+  if (tref_isstr(key) && tref_isk(key)) {
+    readconst = 1;
+    readstr = 1;
+  } else if (tref_isnumber(key) && tref_isk(key)) {
+    if (tvisint(keyv)) {
+      readconst = 1; readnum = (lua_Number)intV(keyv);
+    } else if (tvisnum(keyv)) {
+      readconst = 1; readnum = numV(keyv);
+    }
+  }
+  *needguard = 0;
+  for (i = sc->npending; i > 0; i--) {
+    XIPendingStore *p = &sc->pending[i-1];
+    if (xi_key_distinct(p, key, keyv, readconst, readstr, readnum))
+      continue;
+    if (p->base == base) {
+      if (p->key == key) return p;
+      return NULL;  /* Same table, later key expression may alias at runtime. */
+    }
+    if (xi_base_nonalias(sc, base, p->base))
+      continue;  /* Distinct local allocations cannot observe this store. */
+    if (p->key != key)
+      return NULL;
+    if (p->tabptr == readtab) {
+      *needguard = 1;
+      return p;
+    }
+    return NULL;
+  }
+  return NULL;
+}
 
 static void xi_jit_free_scratch(jit_State *J)
 {
@@ -484,6 +585,8 @@ static TRef xi_to_num_tref(jit_State *J, TRef tr)
   return 0;
 }
 
+static void xi_snap_at(jit_State *J, XIRecScratch *sc, uint32_t pc);
+
 /* Emit a raw read-only table load via the official raw-index recorder
 ** (idxchain == 0), with an exit snapshot at the source table PC and a
 ** one-time metatable-null guard per base def. Non-table/meta bases,
@@ -537,7 +640,6 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
     key = lj_ir_kint(J, (int32_t)in->imm);
     break;
   case XI_OP_TGETV: {
-    const TValue *ktv;
     const XIDefSlot *kds;
     uint8_t kdk;
     kd = in->b;
@@ -557,21 +659,13 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
     } else if (sc->defblock[kd] == sc->header && sc->defphi[kd]) {
       kds = &sc->defslots[kd];
       if (kds->slot == XI_NOSLOT || kds->nslots != 1 ||
-	  kds->slot >= sc->framesize)
+	  kds->slot >= sc->framesize || sc->cv[kd].tag != XICV_NUM)
 	lj_trace_err(J, LJ_TRERR_BADTYPE);
-      ktv = &J->L->base[kds->slot];
-      if (!tvisnumber(ktv))
-	lj_trace_err(J, LJ_TRERR_BADTYPE);
-      copyTV(J->L, &keyv, ktv);
+      setnumV(&keyv, sc->cv[kd].num);
     } else if (!sc->bmark[sc->defblock[kd]]) {
-      kds = &sc->defslots[kd];
-      if (kds->slot == XI_NOSLOT || kds->nslots != 1 ||
-	  kds->slot >= sc->framesize)
+      if (sc->cv[kd].tag != XICV_NUM)
 	lj_trace_err(J, LJ_TRERR_BADTYPE);
-      ktv = &J->L->base[kds->slot];
-      if (!tvisnumber(ktv))
-	lj_trace_err(J, LJ_TRERR_BADTYPE);
-      copyTV(J->L, &keyv, ktv);
+      setnumV(&keyv, sc->cv[kd].num);
     } else {
       lj_trace_err(J, LJ_TRERR_BADTYPE);
     }
@@ -587,10 +681,35 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
 
   if (in->srcpc >= sc->pt->sizebc)
     lj_trace_err(J, LJ_TRERR_BADTYPE);
-  J->pc = sc->bc + in->srcpc;
+  if (sc->bbody[sc->defblock[in->def]] &&
+      sc->last_effect_pc != XI_NODEF &&
+      in->srcpc <= sc->last_effect_pc)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  {
+    int needguard = 0;
+    XIPendingStore *ps = xi_pending_find(sc, base, key, &keyv,
+					     tabV(btv), &needguard);
+    if (ps) {
+      /* A preceding store supplies this read's value on the traced path.
+      ** For an exact same-base/same-key store the runtime reads the stored
+      ** value directly; for a distinct slot proven equal only at build time,
+      ** a runtime table-identity guard at this post-store source PC makes the
+      ** substitution exact and exits before any further source effect. */
+      if (ps->cv.tag != XICV_NUM || !tref_isnumber(ps->raw))
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      /* Preserve an exact source-PC snapshot for every table read, even
+      ** when the value is forwarded from a preceding store. */
+      xi_snap_at(J, sc, in->srcpc);
+      if (needguard)
+	xi_emitir(J, IRTG(IR_EQ, IRT_TAB), base, ps->base);
+      *raw_out = ps->raw;
+      *outcv = ps->cv;
+      return xi_to_num_tref(J, ps->raw);
+    }
+  }
   /* Exit snapshot at the table instruction: any guard below re-executes
   ** exactly this bytecode instruction in the interpreter. */
-  lj_snap_add(J);
+  xi_snap_at(J, sc, in->srcpc);
 
   if (!sc->tabguarded[bd]) {
     TRef mt = xi_emitir(J, IRT(IR_FLOAD, IRT_TAB), base, IRFL_TAB_META);
@@ -618,8 +737,164 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
     outcv->tag = XICV_NUM;
     outcv->b = 0;
     outcv->num = numberVnum(tvres);
+  } else {
+    uint32_t di;
+    for (di = 0; di < sc->ndefs; di++) {
+      if ((sc->trefs[di] == loaded || sc->rawtrefs[di] == loaded) &&
+	  sc->cv[di].tag == XICV_NUM) {
+	outcv->tag = XICV_NUM;
+	outcv->b = 0;
+	outcv->num = sc->cv[di].num;
+	break;
+      }
+    }
+    if (outcv->tag != XICV_NUM && tref_isnum(loaded) && tref_isk(loaded)) {
+      IRIns *ir = &J->cur.ir[tref_ref(loaded)];
+      if (ir->o == IR_KNUM) {
+	outcv->tag = XICV_NUM;
+	outcv->b = 0;
+	outcv->num = ir_knum(ir)->n;
+      }
+    }
   }
   return numtr;
+}
+
+/* Emit one raw table store through the official indexed-recorder store path.
+** All builder checks and source-PC/meta/key/old-value guards precede the
+** ASTORE/HSTORE/NEWREF/TBAR effect; the pre-store snapshot is at the exact
+** TSET PC and last_effect_pc gates later body snapshots.
+*/
+static void xi_emit_table_store(jit_State *J, XIRecScratch *sc,
+				const XIInsn *in)
+{
+  RecordIndex ix;
+  TValue keyv, valv;
+  TRef base, key = 0, val;
+  uint32_t bd = in->a, vd, b;
+  const TValue *btv;
+  const XIDefSlot *ds;
+  const XICVal *vcv;
+  uint8_t bdk, vdk, kconst = 0, kstr = 0;
+  lua_Number knum = 0;
+  const GCstr *kstrp = NULL;
+  if (in->def != XI_NODEF || bd >= sc->ndefs || bd >= sc->xi->ndefs)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  b = sc->defblock[bd];
+  if (b >= sc->nblocks || sc->bmark[b]) lj_trace_err(J, LJ_TRERR_BADTYPE);
+  bdk = sc->defkind[bd];
+  if (bdk != XI_DK_TAB) lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (sc->defop[bd] != XI_OP_PARAM && sc->defop[bd] != XI_OP_TNEW &&
+      sc->defop[bd] != XI_OP_TDUP && sc->defop[bd] != XI_OP_MOV &&
+      !(sc->defop[bd] == 255 && sc->defphi[bd]))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  ds = &sc->defslots[bd];
+  if (ds->slot == XI_NOSLOT || ds->nslots != 1 || ds->slot >= sc->framesize)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (in->srcpc < sc->entry_pc || in->srcpc >= sc->pt->sizebc ||
+      (sc->last_effect_pc != XI_NODEF && in->srcpc <= sc->last_effect_pc))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  base = xi_get_tref(J, sc, bd);
+  if (!tref_istab(base)) lj_trace_err(J, LJ_TRERR_BADTYPE);
+  btv = &J->L->base[ds->slot];
+  if (!tvistab(btv) || tabref(tabV(btv)->metatable) != NULL)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+
+  if (in->op == XI_OP_TSETV) {
+    uint32_t kd = in->b;
+    if (kd >= sc->ndefs || kd >= sc->xi->ndefs)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (sc->defkind[kd] != XI_DK_NUM && sc->defkind[kd] != XI_DK_SCALAR)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (sc->cv[kd].tag != XICV_NUM)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    setnumV(&keyv, sc->cv[kd].num);
+    key = xi_get_tref(J, sc, kd);
+    if (!tref_isnumber(key)) lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (sc->defconst[kd] != XI_NODEF) {
+      kconst = 1;
+      knum = sc->cv[kd].num;
+    }
+    vd = in->imm;
+  } else if (in->op == XI_OP_TSETS) {
+    GCobj *g;
+    if (in->imm >= sc->pt->sizekgc || in->imm >= sc->xi->proto_sizekgc)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    g = xi_kgc(sc->pt, in->imm);
+    if (g->gch.gct != ~LJ_TSTR) lj_trace_err(J, LJ_TRERR_BADTYPE);
+    setstrV(J->L, &keyv, gco2str(g));
+    key = lj_ir_kstr(J, gco2str(g));
+    kconst = 1; kstr = 1; kstrp = gco2str(g);
+    vd = in->b;
+  } else if (in->op == XI_OP_TSETB) {
+    if (in->imm > 0xffu) lj_trace_err(J, LJ_TRERR_BADTYPE);
+    setintV(&keyv, (int32_t)in->imm);
+    key = lj_ir_kint(J, (int32_t)in->imm);
+    kconst = 1; knum = (lua_Number)in->imm;
+    vd = in->b;
+  } else {
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+    return;
+  }
+  if (vd >= sc->ndefs || vd >= sc->xi->ndefs)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  vdk = sc->defkind[vd];
+  if (vdk != XI_DK_NUM && vdk != XI_DK_BOOL && vdk != XI_DK_DYN)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  val = xi_get_rawtref(J, sc, vd);
+  if (tref_isgcv(val)) lj_trace_err(J, LJ_TRERR_BADTYPE);
+  vcv = &sc->cv[vd];
+  if (vcv->tag == XICV_NUM) {
+    if (!tref_isnumber(val)) lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (tref_isint(val)) {
+      if ((lua_Number)(int32_t)vcv->num != vcv->num)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      setintV(&valv, (int32_t)vcv->num);
+    } else {
+      setnumV(&valv, vcv->num);
+    }
+  } else if (vcv->tag == XICV_BOOL) {
+    if (val != TREF_TRUE && val != TREF_FALSE)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    setboolV(&valv, vcv->b != 0);
+  } else if (vcv->tag == XICV_NIL) {
+    if (val != TREF_NIL) lj_trace_err(J, LJ_TRERR_BADTYPE);
+    setnilV(&valv);
+  } else {
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+    return;
+  }
+
+  xi_snap_at(J, sc, in->srcpc);
+  if (!sc->tabguarded[bd]) {
+    TRef mt = xi_emitir(J, IRT(IR_FLOAD, IRT_TAB), base, IRFL_TAB_META);
+    xi_emitir(J, IRTG(IR_EQ, IRT_TAB), mt, lj_ir_knull(J, IRT_TAB));
+    sc->tabguarded[bd] = 1;
+  }
+  memset(&ix, 0, sizeof(ix));
+  copyTV(J->L, &ix.tabv, btv);
+  copyTV(J->L, &ix.keyv, &keyv);
+  copyTV(J->L, &ix.valv, &valv);
+  ix.tab = base;
+  ix.key = key;
+  ix.val = val;
+  ix.idxchain = 0;
+  (void)lj_record_idx(J, &ix);
+  if (sc->npending >= sc->xi->ninsns)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  {
+    XIPendingStore *ps = &sc->pending[sc->npending++];
+    ps->base = base;
+    ps->key = key;
+    ps->raw = val;
+    ps->tabptr = tabV(btv);
+    ps->cv = *vcv;
+    ps->keyconst = kconst;
+    ps->keyisstr = kstr;
+    ps->keynum = knum;
+    ps->keystr = kstrp;
+  }
+  sc->last_effect_pc = in->srcpc;
 }
 
 static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
@@ -628,6 +903,10 @@ static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
   TRef tr = 0, raw = 0, ra, rb;
   XICVal out;
   xi_cv_clear(&out);
+  if (op == XI_OP_TSETV || op == XI_OP_TSETS || op == XI_OP_TSETB) {
+    xi_emit_table_store(J, sc, in);
+    return;
+  }
   if (def >= sc->ndefs) lj_trace_err(J, LJ_TRERR_BADTYPE);
   switch (op) {
   case XI_OP_CONST: {
@@ -762,16 +1041,37 @@ static uint32_t xi_block_pc(XIRecScratch *sc, uint32_t b)
   return sc->bminpc[b];
 }
 
-/* Emit a guard snapshot at a verified source bytecode PC. */
-static void xi_snap_for_guard(jit_State *J, XIRecScratch *sc, uint32_t pc)
+/* Emit a non-merging source-PC snapshot. A NOP boundary is inserted when the
+** previous snapshot has the same IR ref (no instruction in between) or merge
+** is pending, so distinct source PCs are never folded together. */
+static void xi_snap_at(jit_State *J, XIRecScratch *sc, uint32_t pc)
 {
   if (pc >= sc->pt->sizebc || pc == sc->loop_pc ||
       pc == XI_NODEF || pc == UINT32_MAX)
     lj_trace_err(J, LJ_TRERR_BADTYPE);
-  if (J->cur.nsnap == 1 && J->cur.snap[0].ref == J->cur.nins)
-    xi_emitir_raw(J, IRT(IR_NOP, IRT_NIL), 0, 0);
   J->pc = sc->bc + pc;
+  if (J->cur.nsnap > 0 &&
+      (J->cur.snap[J->cur.nsnap-1].ref == J->cur.nins ||
+       (J->mergesnap && !irt_isguard(J->guardemit))))
+    xi_emitir_raw(J, IRT(IR_NOP, IRT_NIL), 0, 0);
+  J->mergesnap = 0;
   lj_snap_add(J);
+}
+
+/* Emit a guard snapshot at a verified source bytecode PC. */
+static void xi_snap_for_guard(jit_State *J, XIRecScratch *sc, uint32_t pc)
+{
+  xi_snap_at(J, sc, pc);
+}
+
+static void xi_check_post_effect_guard_pc(jit_State *J, XIRecScratch *sc,
+					  uint32_t pc)
+{
+  /* After an emitted store all later guard exit snapshots must advance to a
+  ** strictly later source PC. The latch loop-stop snapshot at entry_pc is
+  ** emitted separately and is not a guard exit. */
+  if (sc->last_effect_pc != XI_NODEF && pc <= sc->last_effect_pc)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
 }
 
 /* Known build-time comparison result from concrete values, if available. */
@@ -830,6 +1130,7 @@ static void xi_emit_compare_guard(jit_State *J, XIRecScratch *sc,
 	lj_trace_err(J, LJ_TRERR_BADTYPE);
       return;
     }
+    xi_check_post_effect_guard_pc(J, sc, untaken_pc);
     xi_snap_for_guard(J, sc, untaken_pc);
     irop = xi_cmp_irop(cmp->op);
     if (!chosen_true) irop = xi_cmp_neg_irop(irop);
@@ -854,6 +1155,7 @@ static void xi_emit_compare_guard(jit_State *J, XIRecScratch *sc,
 	lj_trace_err(J, LJ_TRERR_BADTYPE);
       return;
     }
+    xi_check_post_effect_guard_pc(J, sc, untaken_pc);
     xi_snap_for_guard(J, sc, untaken_pc);
     if (cmp->op == XI_OP_EQ)
       irop = chosen_true ? IR_EQ : IR_NE;
@@ -914,14 +1216,18 @@ static uint32_t xi_builder_insn_uses(XIRecScratch *sc, const XIInsn *in,
   case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
   case XI_OP_TGETV:
     uses[0] = in->a; uses[1] = in->b; return 2;
+  case XI_OP_TSETV:
+    uses[0] = in->a; uses[1] = in->b; uses[2] = in->imm; return 3;
+  case XI_OP_TSETS: case XI_OP_TSETB:
+    uses[0] = in->a; uses[1] = in->b; return 2;
   default:
     return 0;
   }
 }
 
-/* Build a root loop trace directly from verified v4 XI IR (M5: single
-** natural acyclic-interior loop with numeric/boolean PHI merges,
-** short-circuit scalar conditions and optional read-only table loads).
+/* Build a root loop trace directly from verified v4 XI IR (M6: M5 single
+** natural acyclic-interior loop plus effect-safe body raw table stores to
+** outside-loop parameter/local TNEW/TDUP bases).
 ** Returns 1 if this root BC_LOOP was handled (state is now LJ_TRACE_END),
 ** 0 if the sidecar is absent/non-eligible (caller uses normal recorder).
 ** For an eligible sidecar a mismatched start PC aborts the trace so no
@@ -946,7 +1252,7 @@ int lj_xi_jit_record_loop(jit_State *J)
   size_t off_defused, off_defexituse, off_tabguarded;
   size_t off_slotnum, off_slottab, off_slotprim, off_slotscalar;
   size_t off_bmark, off_bcond, off_bbody, off_breachL, off_bcanE;
-  size_t off_bminpc, off_bmaxpc, off_bstack, off_bindeg;
+  size_t off_bminpc, off_bmaxpc, off_bstack, off_bindeg, off_pending;
   size_t tmpsz;
   XIRecScratch *scp;
   XIRecScratch sc;
@@ -955,6 +1261,7 @@ int lj_xi_jit_record_loop(jit_State *J)
   uint8_t *defkind, *defphi, *defused, *defexituse, *tabguarded;
   TRef *trefs, *rawtrefs, *slotnum, *slottab, *slotprim, *slotscalar;
   XICVal *cv;
+  XIPendingStore *pending;
   uint8_t *bmark, *bcond, *bbody, *breachL, *bcanE;
   uint32_t *bminpc, *bmaxpc, *bstack, *bindeg;
 
@@ -1023,7 +1330,8 @@ int lj_xi_jit_record_loop(jit_State *J)
   off_bmaxpc = (off_bminpc + (size_t)n * sizeof(uint32_t) + 3u) & ~(size_t)3u;
   off_bstack = (off_bmaxpc + (size_t)n * sizeof(uint32_t) + 3u) & ~(size_t)3u;
   off_bindeg = (off_bstack + (size_t)n * sizeof(uint32_t) + 3u) & ~(size_t)3u;
-  tmpsz = off_bindeg + (size_t)n * sizeof(uint32_t);
+  off_pending = (off_bindeg + (size_t)n * sizeof(uint32_t) + 7u) & ~(size_t)7u;
+  tmpsz = off_pending + (size_t)xi->ninsns * sizeof(XIPendingStore);
   if (tmpsz > (size_t)LJ_MAX_MEM)
     lj_trace_err(J, LJ_TRERR_BADTYPE);
   mem = lj_mem_new(J->L, (GCSize)tmpsz);
@@ -1056,6 +1364,7 @@ int lj_xi_jit_record_loop(jit_State *J)
   bmaxpc = (uint32_t *)((char *)mem + off_bmaxpc);
   bstack = (uint32_t *)((char *)mem + off_bstack);
   bindeg = (uint32_t *)((char *)mem + off_bindeg);
+  pending = (XIPendingStore *)((char *)mem + off_pending);
 
   memset(&sc, 0, sizeof(sc));
   sc.xi = xi;
@@ -1077,6 +1386,9 @@ int lj_xi_jit_record_loop(jit_State *J)
   sc.latch = latch;
   sc.entry_pc = entry_pc;
   sc.loop_pc = loop_pc;
+  sc.last_effect_pc = XI_NODEF;
+  sc.pending = pending;
+  sc.npending = 0;
   sc.trefs = trefs;
   sc.rawtrefs = rawtrefs;
   sc.cv = cv;
@@ -1297,6 +1609,8 @@ int lj_xi_jit_record_loop(jit_State *J)
       defkind[i] = XI_DK_BOOL;
     } else if (op >= XI_OP_TGETV && op <= XI_OP_TGETB) {
       defkind[i] = XI_DK_DYN;
+    } else if (op == XI_OP_TNEW || op == XI_OP_TDUP) {
+      defkind[i] = XI_DK_TAB;
     } else {
       defkind[i] = XI_DK_OTHER;
     }
@@ -1634,6 +1948,10 @@ int lj_xi_jit_record_loop(jit_State *J)
     xi_resolve_phis(J, scp, header, latch);
   }
 
+  /* Pending store forwarding is scoped to the traced body path; the header
+  ** condition path closes the loop backedge and cannot observe an aliasing
+  ** loop-carried loaded value under the accepted read contract. */
+  scp->npending = 0;
   /* Trace the header condition DAG path back to body entry. */
   {
     uint32_t cur = header, prev = XI_NODEF, steps = 0;

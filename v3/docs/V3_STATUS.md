@@ -30,6 +30,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 
 ## 0. 最新状态（x64-first 阶段，M5 独立验证 PASS）
 
+- **W2 M6 implementation candidate note**：W2 在 `v3/x64-m6` 上实现了 body-only raw table stores（outside-loop TNEW/TDUP/PARAM bases、TSETV/TSETS/TSETB、官方 `lj_record_idx` store/growth/barrier/metamethod 语义、pre-registered `table_store_loop` gate、guard/snapshot/clean-abort/no-replay contracts），当前实现候选树计数为 `test/v3` 61×2=122（xi 15；quick 59×2=118；ASan selector 62 文件×2=124）；M6 独立 W3 验证与 lead 最终验收留待后续阶段，本文件以下 M5 内容为历史已验证集成记录。
 - **当前集成头**：`v3-integ` `a66eb404`（M5 冻结候选 `0768bdbff64ea998c8b2867a04bd6d94f59ed1d3` 实现 + 独立 verifier
   commit `a66eb404edbbbbc0ff2d985434eb93ca1850eb1b`，verifier-only gate 输出一致性修复；
   之前快照 `09d0dbee` 保留在历史中）。M5 分支合并为 fast-forward；本阶段保持 x64-only。
@@ -651,9 +652,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   更新 `test/v3/xi_ssa_m3_diff.lua`（918 checks，移除 12 个旧 M3 message 期望）、
   新增 `v3/verify_m4/`（trace audit 1343 checks + source/docs audit 69 checks）
   与 `XI_SSA_M4_PROOF.md`；M4 集成树历史计数为 `test/v3` 58×2=116（xi 12；quick
-  56×2=112）、ASan selector 59 文件×2=118；当前 M5 候选 + verifier 合并树（含
-  `xi_ssa_m5.lua` 与 `xi_ssa_m5_diff.lua`）真实计数为 `test/v3` 60×2=120（xi 14；quick
-  58×2=116）、ASan selector 61 文件×2=122。
+  56×2=112）、ASan selector 59 文件×2=118；历史 M5 候选 + verifier 合并树（含 `xi_ssa_m5.lua` 与 `xi_ssa_m5_diff.lua`）真实计数为 `test/v3` 60×2=120（xi 14；quick 58×2=116）、ASan selector 61 文件×2=122；当前 W2 M6 候选树（新增 `xi_ssa_m6.lua`）为 `test/v3` 61×2=122（xi 15；quick 59×2=118）、ASan selector 62 文件×2=124。
 - **远程验证与边界**：required clean sync + clean build RC=0（0 warnings/errors，
   `LuaJIT 2.1.1798349186`，`src/luajit` SHA-256
   `e9804829b4d506bdb3b90db23d5af4b0c82f1e2738016de8f6b6eb33c939efd5`）；
@@ -995,7 +994,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 > `v3/seed/verify_m0b/verify_m0b.sh`（M0b 366 checks）、`v3/seed/verify_m0c/verify_m0c.sh`
 > （M0c 244 checks）及 `v3/seed/test_m0c_loader.sh`（M0c 外部程序文件 loader）；
 > M0a 历史验证器 `v3/seed/verify/verify_seed.sh`（144 checks）仅针对 base
-> `e6e9477` 的归档快照；当前 M5 候选 + verifier 合并树 `test/v3` 计数为 **60 脚本**（xi 14；M4 集成树历史计数为 58 脚本/xi 12；此前 verifier 分支单独为 59 脚本/xi 13）。
+> `e6e9477` 的归档快照；当前 W2 M6 候选树 `test/v3` 计数为 **61 脚本**（xi 15；历史 M5 候选 + verifier 合并树为 60 脚本/xi 14；M4 集成树历史计数为 58 脚本/xi 12；此前 verifier 分支单独为 59 脚本/xi 13）。
 
 ### 构建/运行环境
 - 各合并分支报告使用 Linux Docker builder（`make clean && make -j1 && make -j2`、
@@ -1006,23 +1005,21 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/logs/legacy_root/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：60 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 14：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+- **`test/v3/*.lua`：61 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 15：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
   `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
   `xi_ssa_preload_diff`、`xi_ssa_m3`、`xi_ssa_m3_diff`、`xi_ssa_m4`、
-  `xi_ssa_m4_diff`、`xi_ssa_m5`、`xi_ssa_m5_diff`（独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks；M5 实现自有测试 `xi_ssa_m5.lua` 与独立 `xi_ssa_m5_diff.lua`））。其中
+  `xi_ssa_m4_diff`、`xi_ssa_m5`、`xi_ssa_m5_diff`、`xi_ssa_m6`（M6 W2 实现自有测试；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 60×default/`-joff` = **120 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 58×2 = **116 次调用**。
+  `run_gc_tests.lua` 是包装器。默认 gate 运行 61×default/`-joff` = **122 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 59×2 = **118 次调用**。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
   基准。历史 Preload 合并树（`a21c347`）远程全量实测 **53×2=106 次调用 RC=0、
   0 FAIL**（当时七个 xi 测试）；M3 候选分支核心测试与全量验证记录见
   `coord/xi_m3_impl.md`；M3 集成树历史为 56×2=112（xi 10）；当前最终集成树
   含独立 verifier 接管的 `xi_ssa_m4_diff.lua`（2046 checks）与更新 M3 diff
   （918 checks），M4 集成树历史真实计数 58×2=116（xi 12；quick 56×2=112；ASan 59 文件
-  ×2=118）；当前 M5 候选 + verifier 合并树真实计数 60×2=120（xi 14；quick
-  58×2=116；ASan 61 文件×2=122），历史集成树 `run.sh` 116/116 PASS，M5 独立验证记录见
-  `XI_SSA_M5_PROOF.md`。matrix 当前树 60 PASS。
+  ×2=118）；当前 W2 M6 实现候选树真实计数 61×2=122（xi 15；quick 59×2=118；ASan 62 文件×2=124）；历史 M5 集成树计数 60×2=120（xi 14；quick 58×2=116；ASan 61 文件×2=122），M5 独立验证记录见 `XI_SSA_M5_PROOF.md`。matrix 历史树 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、
