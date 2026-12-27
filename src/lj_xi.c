@@ -117,7 +117,27 @@ static int xi_set_const(lua_State *L, TValue *o, const XIConst *k,
   case XI_C_NIL: setnilV(o); return 1;
   case XI_C_FALSE: setboolV(o, 0); return 1;
   case XI_C_TRUE: setboolV(o, 1); return 1;
-  case XI_C_NUM: setnumV(o, k->num); return 1;
+  case XI_C_NUM:
+#if LJ_DUALNUM
+    {
+      TValue tv;
+      int64_t i64;
+      int32_t iv;
+      setnumV(&tv, k->num);
+      /* The dual-number parser/proto normalizes every integral int32 numeric
+      ** constant to an integer TValue (and -0 is never a constant). Preserve
+      ** that subtype in XI so mixed integer/constant arithmetic and sign of
+      ** zero match the VM instead of promoting constants to doubles.
+      */
+      if (lj_num2int_check(k->num, i64, iv) && !tvismzero(&tv))
+	setintV(o, iv);
+      else
+	setnumV(o, k->num);
+      return 1;
+    }
+#else
+    setnumV(o, k->num); return 1;
+#endif
   case XI_C_STR: {
     GCobj *g;
     if (!pt || k->idx >= pt->sizekgc) return 0;

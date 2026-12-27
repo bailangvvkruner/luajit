@@ -412,4 +412,24 @@ do
   eq(st.executed > 0, true)
 end
 
+-- Dual-number mixed integer/constant arithmetic (ARM64 LJ_DUALNUM): proto
+-- numeric constants that fit int32 are integer TValues; preserving that
+-- subtype in XI keeps sign-of-zero and integer arithmetic identical to VM.
+do
+  local function c_mul_neg1(a) return a * -1 end
+  local function c_mul_zero(a) return a * 0 end
+  local function c_mod_neg1(a) return a % -1 end
+  local function c_unm(a) return -a end
+  local function c_add1(a) return a + 1 end
+  local function c_sub2(a) return a - 2 end
+  local fns = {c_mul_neg1, c_mul_zero, c_mod_neg1, c_unm, c_add1, c_sub2}
+  local vals = {0, 1, -1, 2147483647, -2147483648, -0.0, 0.5}
+  for _, fn in ipairs(fns) do
+    local w = assert(xi.compile(fn))
+    for _, v in ipairs(vals) do
+      call_same(fn, w, v)
+    end
+  end
+end
+
 print("PASS xi_ssa_m0")
