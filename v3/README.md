@@ -221,6 +221,7 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | Document | Contents |
 |---|---|
 | [`docs/V3_STATUS.md`](docs/V3_STATUS.md) | Full status report, branch/commit table, feature counts, validation provenance, #1092 gaps |
+| [`docs/ROUTE_REVIEW.md`](docs/ROUTE_REVIEW.md) | Route review and reference index: alignment with #1092, core gaps/risks, reviewability limits, papers/primary sources, prioritized next steps |
 | [`docs/XI_SSA_M0.md`](docs/XI_SSA_M0.md) / [`docs/XI_SSA_PROOF.md`](docs/XI_SSA_PROOF.md) | XI-SSA M0 executable unified IR slice: API, accepted subset, non-goals, independent proof/hypotheses |
 | [`docs/XI_SSA_M1.md`](docs/XI_SSA_M1.md) / [`docs/XI_SSA_M1_PROOF.md`](docs/XI_SSA_M1_PROOF.md) | XI-SSA M1 real values/strings/local tables/raw ops/guards/fallback contract, GC root/barrier argument, independent H11–H18 proof |
 | [`docs/XI_SSA_M2.md`](docs/XI_SSA_M2.md) / [`docs/XI_SSA_M2_PROOF.md`](docs/XI_SSA_M2_PROOF.md) | XI-SSA M2 read-only upvalues, strict nested calls/abort safety, fixed multiple returns, independent H19–H27 proof |

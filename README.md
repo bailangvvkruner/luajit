@@ -313,6 +313,7 @@ V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
 |---|---|
 | [`v3/README.md`](v3/README.md) | v3 实验树入口、文件/分支架构、特性矩阵、快速开始 |
 | [`v3/docs/V3_STATUS.md`](v3/docs/V3_STATUS.md) | 完整分支表、能力/验证结果、与 #1092 的差距与诚实边界 |
+| [`v3/docs/ROUTE_REVIEW.md`](v3/docs/ROUTE_REVIEW.md) | 路线审查与参考索引：#1092 对齐/核心差距、可审查性缺口、论文/一手资料与优先下一步 |
 | [`v3/docs/XI_SSA_M0.md`](v3/docs/XI_SSA_M0.md) / [`v3/docs/XI_SSA_PROOF.md`](v3/docs/XI_SSA_PROOF.md) | XI-SSA M0 可执行统一 IR API/子集/限制与独立可证伪验证协议 |
 | [`v3/docs/XI_SSA_M1.md`](v3/docs/XI_SSA_M1.md) / [`v3/docs/XI_SSA_M1_PROOF.md`](v3/docs/XI_SSA_M1_PROOF.md) | XI-SSA M1 真实 `TValue`/字符串/局部表/guard/回退契约、GC/写屏障论证与独立 H11–H18 验证报告 |
 | [`v3/docs/XI_SSA_M2.md`](v3/docs/XI_SSA_M2.md) / [`v3/docs/XI_SSA_M2_PROOF.md`](v3/docs/XI_SSA_M2_PROOF.md) | XI-SSA M2 只读 upvalue、严格嵌套调用、固定多返回、abort 效果安全论证与独立 H19–H27 验证 |

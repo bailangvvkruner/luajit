@@ -24,7 +24,8 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 构建/门禁/matrix/crossbuild/ASan 验证，结果见 §3 与 `coord/STATUS.md`）。
 
 入口索引与快速构建/兼容性说明见 [`../README.md`](../README.md)；设计边界见
-[`V3_DESIGN.md`](V3_DESIGN.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
+[`V3_DESIGN.md`](V3_DESIGN.md)；路线审查与参考索引见
+[`ROUTE_REVIEW.md`](ROUTE_REVIEW.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
 [`../scripts/README.md`](../scripts/README.md)。
 
 ## 1. 分支与提交
@@ -78,6 +79,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 | `v3/qemu-arm64-runtime` | 基于 `9990ca23`（代码/测试修复 `f6fbcfe1` + 文档/状态更新） | **ARM64 QEMU 运行期验证与修复**：远程 Docker `lj3-qemu-arm64` + `qemu-aarch64-static`/`aarch64-linux-gnu-gcc`；修复 extended normal opcode dispatch 范围、`vm_arm64.dasc` trace-exit hook `TMP1` 静态分派、dual-number FFI bitop `numberVnum`、XI dual-number ADD/SUB/MUL/MOD/UNM 整数语义、serializer/preload 测试 dual-number 期望；clean ARM64 cross build 0 warnings/errors（`LuaJIT 2.1.1798360813`，sha `058dc859…a5dd`），QEMU `test/v3/run.sh` **58×2=116 RC=0**，M0–M4/preload 13410/8442/5262/1131/918/2046 双模式 PASS，同树 x64 回归 clean build + **116/116 RC=0**；仅保留现有 provisional arm64 后端验证，不实现 arm64-crypto 新后端，RV64 仍未验证；详见 §2.18 与 `ARM64_QEMU_VALIDATION.md` |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
+[`ROUTE_REVIEW.md`](ROUTE_REVIEW.md)、
 `v3/selfhost/README.md`、`v3/ctfe/README.md`、`v3/serializer/README.md`、
 `v3/scripts/README.md`。所有提交与远端状态由集成者维护；本次 docs pass 仅本地
 提交，不操作其他 worktree/remote。
