@@ -464,3 +464,24 @@ prefers to target the already-measured active runtime fallback first, choose
 #2 helper-call effect/guard-deopt instead and apply the analogous gate to
 `call_helper_loop`. Do not promote to default before C2-C4 gates; no default
 behavior change is proposed here.
+
+## M6 follow-up gate result (2026-12-27)
+
+M6 (`src/lj_xi*` effect-safe raw table-store loop JIT; frozen candidate
+`8d9f006a`, independent verifier PASS `8c7693c0`, merged `17a87fff`) addresses
+the C1 #1 measured blocker on the isolated `table_store_loop` workload. On the
+merged tree, lead remote x64 QUICK functional run (`LUAJIT_CUR=./src/luajit`,
+binary `LuaJIT 2.1.1798371001` SHA-256
+`874eec82fd0ec8b3311115c69e13c0a27cc28e27e3d10fe946b4612fddcbbd71`) reported
+`runs=108 ok=42 skip=66 fail=0`; `table_store_loop` moved from M5 compile
+rejection (`SKIP XI IR is not eligible for M5 branch/PHI loop JIT`) to M6
+accepted XI JIT with `compile_rejections=0`, `trace_built=1`,
+`trace_aborts=0`, loop-linked trace, `trace_count=1`, and exact checksums
+`49906` (n=1000) / `9999864` (n=200000); `-joff` is accepted with no trace.
+`numeric_loop`, `table_read_loop`, `branch_phi_loop`, and
+`fallback_coercion` remain semantically exact; `mixed_workload` still rejects
+at the lowerer (`CAT`/`LEN`), and `table_alloc_loop`, `call_helper_loop`,
+`string_ops_loop` remain honest rejects. This is a measured blocker reduction
+for the store shape only; calls/deopt/coercion/allocation/string blockers and
+quiet-host timing/speedup claims remain open (no timing rerun in this
+follow-up; see `XI_SSA_M6_PROOF.md` for independent gate evidence).

@@ -39,8 +39,15 @@ follow-up branch `v3/qemu-arm64-runtime` (based on `9990ca23`, code/test fix
 provisional ARM64 backend: clean cross build 0 warnings/errors, QEMU
 `test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload differentials PASS, and same-tree
 x64 regression 116/116 (`ARM64_QEMU_VALIDATION.md`); this is not a new baseline
-backend and RV64 remains untested. Counts below are the real current combined M6 candidate + verifier tree counts (62 scripts / 16 xi /
-quick 60 / default 124 invocations / ASan 63 files x2 = 126; M6 verifier diff included). Lead integrated
+backend and RV64 remains untested. Counts below are the real current combined M6 verified tree counts (62 scripts / 16 xi /
+quick 60 / default 124 invocations / ASan 63 files x2 = 126; M6 implementation and verifier diff
+included). M6 frozen candidate `8d9f006a` independently PASS by verifier `8c7693c0` and merged as
+`17a87fff`; lead integrated validation on the merged tree: clean build `LuaJIT 2.1.1798371001`
+(binary SHA-256 `874eec82fd0ec8b3311115c69e13c0a27cc28e27e3d10fe946b4612fddcbbd71`, 0 warnings/errors),
+M6 diff `1359/0` both modes identical stdout SHA, trace audit `1739/0`, IR metadata `429/0`,
+source/docs `127/0`, full `run.sh` 62x2=124 PASS, gate (selfhost+docs) ALL PASS, policy `72/0`,
+seed PASS, `x64_perf.sh QUICK=1` `runs=108 ok=42 skip=66 fail=0`, ASan/UBSan verifier scope
+63x2=126 PASS (0 ASan/LSan; recover-mode UBSan tolerated). Historical lead integrated
 tree validation at `ce48013e` (`LuaJIT 2.1.1798359117`, binary SHA-256
 `77b9f53e…10b3`): clean build 0 warnings/errors, `run.sh` 116/116 RC=0,
 trace audit 1343/0, doc_check 0, policy 72/0, matrix 60/3/0, crossbuild 4/1/0,
