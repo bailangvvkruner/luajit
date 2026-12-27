@@ -509,6 +509,8 @@ do
   local bench = assert(loadfile("v3/bench/table_store_loop.lua"))()
   local omod = assert(loadfile("v3/bench/table_store_loop.lua"))()
   jitmod.off(omod.fn)
+  jitmod.off(omod.make_args); jitmod.off(omod.expected)
+  jitmod.off(bench.make_args); jitmod.off(bench.expected)
   xi.statsreset()
   xi.jit.statsreset()
   local cbase = ju.stats().compiled
@@ -594,10 +596,13 @@ do
     local mod = assert(loadfile("v3/bench/" .. modname .. ".lua"))()
     local omod = assert(loadfile("v3/bench/" .. modname .. ".lua"))()
     jitmod.off(omod.fn)
+    jitmod.off(omod.make_args); jitmod.off(omod.expected)
+    jitmod.off(mod.make_args); jitmod.off(mod.expected)
     local function mk(n)
       local a = mod.make_args(n)
       return arglist(unpack_fn(a, 1, #a))
     end
+    jitmod.off(mk)
     local tests = {}
     for i = 1, #n_values do
       local n = n_values[i]
@@ -688,7 +693,7 @@ do
     [[return function(t,n)
       local i=1 local s=0
       while i<=n do t.x=t.x+1 s=s+t.x i=i+1 end
-      return s,t.x
+      return s,t
     end]], rmw_x(1, 4),
     { rmw_x(1, 0), rmw_x(1, 4), rmw_x("3", 2), rmw_x(nil, 2) },
     { allow_clean = true, inspect_args = true })
@@ -701,7 +706,7 @@ do
     [[return function(t,n)
       local i=1 local s=0
       while i<=n do t[1]=t[1]+1 s=s+t[1] i=i+1 end
-      return s,t[1]
+      return s,t
     end]], rmw_b(1, 4),
     { rmw_b(1, 0), rmw_b(1, 4), rmw_b("3", 2), rmw_b(nil, 2) },
     { allow_clean = true, inspect_args = true })
@@ -932,6 +937,7 @@ do
       local function newindex(tt, k, v)
         cnt = cnt + 1
         if mode == "error" then error("newindex boom") end
+        if mode == "noop" then return end
         rawset(tt, k, v)
       end
       local t = {}
@@ -965,10 +971,11 @@ do
   end
   jitmod.off(meta_case)
 
-  meta_case("missing_fn_rawset", false, "fn", nil, 3)
+  meta_case("missing_fn_rawset", false, "fn", nil, 1)
   meta_case("existing_key_bypass", true, "fn", nil, 0)
   meta_case("missing_fn_error", false, "error", "newindex boom", 1)
-  meta_case("chain_newindex", false, "chain", nil, 3)
+  meta_case("missing_fn_noop", false, "noop", nil, 3)
+  meta_case("chain_newindex", false, "chain", nil, 1)
 
   -- Non-table parameter base: base type guard exits before store; pcall error
   -- and table/result match original bytecode exactly.
@@ -1427,7 +1434,7 @@ do
          " x=" .. tostring(t1.x))
   local t2 = { x = 5 }
   r2 = m2w(t2, 2)
-  verify(r2 == 12 and t2.x == 7,
+  verify(r2 == 13 and t2.x == 7,
          "transient M2 wrapper second call no replay got=" .. tostring(r2) ..
          " x=" .. tostring(t2.x))
   local m2w_a = m2_snapshot()
@@ -1558,7 +1565,8 @@ do
     while i<n do s=s+u[i] u=b i=i+1 end return s end]], M6_ERR)
   reject_src("store_base_tget_result", [[return function(t,n)
     local i=1 local u=t[1]
-    while i<=n do u[2]=i i=i+1 end return u end]], M6_ERR)
+    while i<=n do u[2]=i i=i+1 end return u end]],
+    "XI verify failed: table store base is not a local table")
   reject_src("store_base_loop_tnew", [[return function(n)
     local i=1
     while i<=n do local u={} u[1]=i i=i+1 end return i end]], M6_ERR)
@@ -1729,7 +1737,7 @@ do
             s=s+t.x
             i=i+1
           end
-          return s,t.x
+          return s,t
         end]])
     end
     local f = load_fresh(src)

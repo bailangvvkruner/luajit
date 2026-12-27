@@ -9,6 +9,7 @@ local jitmod = require("jit")
 local ju = require("jit.util")
 local bit = require("bit")
 local unpack_fn = unpack or table.unpack
+local jit_on = jitmod.status()
 
 local maininfo = debug.getinfo(1, "f")
 if maininfo and maininfo.func then jitmod.off(maininfo.func) end

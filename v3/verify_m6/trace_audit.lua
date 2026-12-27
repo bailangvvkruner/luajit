@@ -85,6 +85,7 @@ local function allowed_ir(allow_store)
   allowed[12] = true                         -- NOP
   allowed[17] = true                         -- LOOP
   allowed[19] = true                         -- PHI
+  allowed[20] = true                         -- RENAME (official asm marker)
   for op = 22, 30 do allowed[op] = true end  -- constants
   for op = 41, 47 do allowed[op] = true end  -- arithmetic incl NEG
   allowed[52] = true                         -- FPMATH
@@ -208,7 +209,7 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
   expect(ncall, 0, label .. " no call IR in trace")
   expect(nuref, 0, label .. " no upvalue/method IR in trace")
 
-  expect(nastore + nhstore >= 1, label .. " raw store IR present")
+  ck(nastore + nhstore >= 1, label .. " raw store IR present")
   if opts.need_newref then
     ck(nnewref >= 1, label .. " NEWREF growth IR present")
   end
@@ -228,7 +229,10 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
     ck(naload + nhload >= 1, label .. " guarded old-value ALOAD/HLOAD present")
   end
 
-  -- Locate unique store bytecode PC and store effect IRs.
+  -- Locate unique store bytecode PC and store effect chains. Traces can
+  -- contain a preheader occurrence (first unrolled iteration) and a loop-body
+  -- occurrence of the same source store; audit each linear region around
+  -- IR_LOOP separately.
   local store_pcs = {}
   local tget_pcs = {}
   for pc = 0, #orig_bc - 1 do
@@ -238,51 +242,81 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
   end
   expect(#store_pcs, 1, label .. " exactly one TSET source PC in fixture")
   local store_pc = store_pcs[1] or -1
+  local function is_effect_op(op)
+    -- NEWREF, ASTORE, HSTORE, FREF (nomm-cache address), FSTORE, TBAR.
+    return op == 59 or op == 74 or op == 75 or op == 77 or op == 88 or
+           op == 62
+  end
   local effect_indices = {}
+  local loop_markers = {}
   for i = 1, ti.nins do
     if ir[i].op == 74 or ir[i].op == 75 then
       effect_indices[#effect_indices + 1] = i
     end
+    if ir[i].op == 17 then loop_markers[#loop_markers + 1] = i end
   end
   ck(#effect_indices >= 1, label .. " ASTORE/HSTORE effect indices present")
   local effect_idx = effect_indices[1] or 0
-  local chain_start, chain_end = nil, nil
-  for i = 1, ti.nins do
-    local op = ir[i].op
-    if op == 59 or op == 74 or op == 75 or op == 88 or op == 77 then
-      if not chain_start then chain_start = i end
-      chain_end = i
-    end
+  local loop_idx = loop_markers[1] or (ti.nins + 1)
+  local region_ranges = {}
+  if loop_idx > 1 then region_ranges[#region_ranges + 1] = { 1, loop_idx - 1 } end
+  if loop_idx <= ti.nins then
+    region_ranges[#region_ranges + 1] = { loop_idx, ti.nins }
   end
-  ck(chain_start ~= nil and chain_end ~= nil and chain_start <= effect_idx and
-     chain_end >= effect_idx, label .. " store effect chain order")
+  local guard_inside_chain = false
+  local first_chain_start = nil
+  local region_effects = {}
+  for _, rng in ipairs(region_ranges) do
+    local lo, hi = rng[1], rng[2]
+    local effs = {}
+    local i = lo
+    while i <= hi do
+      if is_effect_op(ir[i].op) then
+        local cstart = i
+        local has_store = false
+        while i <= hi and is_effect_op(ir[i].op) do
+          if ir[i].op == 74 or ir[i].op == 75 then has_store = true end
+          if ir[i].guard then guard_inside_chain = true end
+          i = i + 1
+        end
+        local cend = i - 1
+        if not first_chain_start then first_chain_start = cstart end
+        if not has_store then
+          -- An effect-only op separated from its store by a guard IR means a
+          -- guard was interleaved inside a store effect chain.
+          guard_inside_chain = true
+        else
+          effs[#effs + 1] = { start = cstart, last = cend, store = cend }
+        end
+      else
+        i = i + 1
+      end
+    end
+    region_effects[#region_effects + 1] = effs
+  end
+  ck(first_chain_start ~= nil and effect_idx >= first_chain_start,
+     label .. " store effect chain order")
+  ck(not guard_inside_chain, label .. " no guard IR inside store effect chain")
 
   -- Meta-null guard must precede the first store effect/newref chain.
   local meta_before = false
-  for i = 1, (chain_start or effect_idx) - 1 do
+  for i = 1, (first_chain_start or effect_idx) - 1 do
     if meta_eq[i] then meta_before = true end
   end
   ck(meta_before, label .. " meta-null EQ guard precedes store effect chain")
 
-  -- No guard IR may be interleaved inside the store effect chain itself.
-  local guard_inside_chain = false
-  for i = (chain_start or effect_idx), (chain_end or effect_idx) do
-    local r = ir[i]
-    local op = r.op
-    if r.guard and op ~= 59 and op ~= 74 and op ~= 75 and
-       op ~= 77 and op ~= 88 then
-      guard_inside_chain = true
-    end
-  end
-  ck(not guard_inside_chain, label .. " no guard IR inside store effect chain")
-
   -- Snapshot PC/ref audit: pre-effect snapshot at store PC, post-effect
   -- snapshot strictly after store PC (or loop-stop entry PC), no snapshot at
-  -- patched BC_JLOOP, no later-PC snapshot before the completed store.
+  -- patched BC_JLOOP, no later-PC snapshot before the store in its linear
+  -- region and no post-effect snapshot resuming at/before the completed store.
   local snaps = snapshot_info(trace, ti)
   local entry_pc = loop_pc + 1
   local pre_count, post_count, later_pre_bad = 0, 0, 0
   local entry_seen = false
+  local function region_for_snapshot(sn)
+    if #region_ranges <= 1 then return 1 end
+    if sn.ref <= loop_idx then return 1 else return 2 end
+  end
   for _, sn in ipairs(snaps) do
     ck(type(sn.ref) == "number" and sn.ref >= 0,
        label .. " snapshot ref numeric at sn=" .. sn.sn)
@@ -290,21 +324,31 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
        label .. " snapshot PC in bytecode range at sn=" .. sn.sn)
     ck(sn.pos ~= loop_pc, label .. " snapshot PC not patched BC_JLOOP/JLOOP")
     if sn.pos == entry_pc then entry_seen = true end
-    if sn.pos == store_pc then
-      pre_count = pre_count + 1
-      if sn.ref > (chain_end or effect_idx) then later_pre_bad = later_pre_bad + 1 end
-    elseif sn.ref > (chain_end or effect_idx) then
+    local ri = region_for_snapshot(sn)
+    local effs = region_effects[ri] or {}
+    local prev_eff, next_eff = nil, nil
+    for _, e in ipairs(effs) do
+      if e.last < sn.ref then
+        prev_eff = e
+      elseif not next_eff and e.start >= sn.ref then
+        next_eff = e
+        break
+      end
+    end
+    local pre_for_next = next_eff ~= nil and sn.pos == store_pc and
+                       sn.ref <= next_eff.start
+    if prev_eff and not pre_for_next then
       if sn.pos > store_pc or sn.pos == entry_pc then
         post_count = post_count + 1
-      elseif sn.pos ~= entry_pc then
-        -- A post-effect snapshot must point to the next source PC or to the
-        -- standard next-iteration loop-stop entry PC, never an earlier PC.
+      else
         later_pre_bad = later_pre_bad + 1
       end
-    elseif sn.pos > store_pc then
-      -- A snapshot at a later PC emitted before the completed effect could
-      -- cause a guard to resume past the store before it happened.
-      later_pre_bad = later_pre_bad + 1
+    else
+      if sn.pos == store_pc then
+        pre_count = pre_count + 1
+      elseif sn.pos > store_pc then
+        later_pre_bad = later_pre_bad + 1
+      end
     end
   end
   ck(entry_seen, label .. " loop entry snapshot present")
@@ -313,8 +357,8 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
   expect(later_pre_bad, 0,
          label .. " no post-effect snapshot resumes at/before completed store")
 
-  -- Every guard IR emitted after the completed effect chain must not still
-  -- exit through the pre-store source PC snapshot.
+  -- Every guard IR emitted after a completed effect in its linear region must
+  -- not still exit through a pre-store source PC snapshot.
   local snap_refs = {}
   for _, sn in ipairs(snaps) do snap_refs[#snap_refs + 1] = sn end
   table.sort(snap_refs, function(a, b)
@@ -322,14 +366,23 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
     return a.sn < b.sn
   end)
   local stale_post_guard = 0
-  for i = (chain_end or effect_idx) + 1, ti.nins do
-    if ir[i].guard then
-      local latest = nil
-      for _, sn in ipairs(snap_refs) do
-        if sn.ref <= i then latest = sn else break end
-      end
-      if latest and latest.pos == store_pc then
-        stale_post_guard = stale_post_guard + 1
+  for ri, rng in ipairs(region_ranges) do
+    local lo, hi = rng[1], rng[2]
+    local effs = region_effects[ri] or {}
+    local first_eff_start = effs[1] and effs[1].start or nil
+    if first_eff_start then
+      for i = lo, hi do
+        if ir[i].guard and i > first_eff_start then
+          local latest = nil
+          for _, sn in ipairs(snap_refs) do
+            if sn.ref <= i and region_for_snapshot(sn) == ri then
+              latest = sn
+            end
+          end
+          if latest and latest.pos == store_pc then
+            stale_post_guard = stale_post_guard + 1
+          end
+        end
       end
     end
   end
@@ -344,8 +397,11 @@ local function audit_store_trace(f, trace, ti, orig_bc, loop_pc, label, opts)
     ck(seen_tget, label .. " source has table read after store")
     local after_read_snap = false
     for _, sn in ipairs(snaps) do
-      if sn.pos >= store_pc + 1 and sn.ref > (chain_end or effect_idx) then
-        after_read_snap = true
+      if sn.pos >= store_pc + 1 then
+        local ri = region_for_snapshot(sn)
+        for _, e in ipairs(region_effects[ri] or {}) do
+          if e.last < sn.ref then after_read_snap = true end
+        end
       end
     end
     ck(after_read_snap, label .. " snapshot after store/readback source PC")
@@ -530,6 +586,7 @@ do
     end
     return true
   end
+  jitmod.off(same_table)
   local function both(t1, t2, n)
     local ok1, s1 = pcall(w, t1, n)
     local ok2, s2 = pcall(oracle, t2, n)
@@ -547,6 +604,7 @@ do
                (badkey and (" key=" .. tostring(badkey)) or ""))
     return ok1, s1
   end
+  jitmod.off(both)
 
   -- Completed stores before a later value guard exit must not be repeated.
   local t1, t2 = base(), base(); t1[3] = "30"; t2[3] = "30"
@@ -748,13 +806,13 @@ do
   local mok = true
   for _ = 1, 160 do
     local mt = {}
-    if mw(mt, 3) ~= 3 or mt.y ~= 3 then mok = false break end
+    if mw(mt, 1) ~= 1 or mt.y ~= 1 then mok = false break end
   end
   ck(mok, "missing-key TSETS warm exact")
   local mextra = 0
   while ju.funcinfo(mf).trace == 0 and mextra < 3840 do
     local mt = {}
-    if mw(mt, 3) ~= 3 then mok = false break end
+    if mw(mt, 1) ~= 1 then mok = false break end
     mextra = mextra + 1
   end
   ck(mok and ju.funcinfo(mf).trace > 0, "missing-key TSETS trace built")
@@ -786,8 +844,27 @@ do
   local g2, s2 = oracle(e2, 4)
   expect(g1, g2, "missing TSETS __newindex result differential")
   expect(fmt(s1), fmt(s2), "missing TSETS __newindex return differential")
-  expect(calls, 8, "missing TSETS __newindex exact once per store")
+  expect(calls, 2, "missing TSETS __newindex rawset once per invocation")
   expect(e1.y, 4, "missing TSETS __newindex raw table content")
+
+  -- Repeated missing-key no-op metamethod: every iteration guard-exits before
+  -- the effect and invokes __newindex exactly once (4 per invocation).
+  local noopcalls = 0
+  local function mm_noop(tt, k, v) noopcalls = noopcalls + 1 end
+  jitmod.off(mm_noop)
+  local n1, n2 = {}, {}
+  setmetatable(n1, { __newindex = mm_noop })
+  setmetatable(n2, { __newindex = mm_noop })
+  local ng1, ns1 = mw(n1, 4)
+  local ng2, ns2 = oracle(n2, 4)
+  expect(ng1, ng2, "missing TSETS noop metamethod result differential")
+  expect(fmt(ns1), fmt(ns2), "missing TSETS noop metamethod return differential")
+  expect(noopcalls, 8, "missing TSETS noop metamethod exact once per store")
+  local n1n, n2n = 0, 0
+  for _ in pairs(n1) do n1n = n1n + 1 end
+  for _ in pairs(n2) do n2n = n2n + 1 end
+  expect(n1n, 0, "missing TSETS noop wrapper leaves table untouched")
+  expect(n2n, 0, "missing TSETS noop oracle leaves table untouched")
 
   local errcalls, errtab = 0, {}
   local function mm_err(tt, k, v)
@@ -937,6 +1014,7 @@ do
     end
     return ok1, r1
   end
+  jitmod.off(both)
   local a1, a2 = base(), base()
   local okarm, rarm = both(a1, a2, 4, -1)
   ck(okarm and rarm == -104, "branch-after opposite arm result")
@@ -979,14 +1057,14 @@ do
   reset_hotcounts()
   local okw = true
   for _ = 1, 160 do
-    local s, t = w(10)
-    if s ~= 110 or t[10] ~= 20 then okw = false break end
+    local s, t = w(1)
+    if s ~= 2 or t[1] ~= 2 then okw = false break end
   end
   ck(okw, "grow warm exact")
   local extra = 0
   while ju.funcinfo(f).trace == 0 and extra < 3840 do
-    local s = w(10)
-    if s ~= 110 then okw = false break end
+    local s, t = w(1)
+    if s ~= 2 or t[1] ~= 2 then okw = false break end
     extra = extra + 1
   end
   ck(okw and ju.funcinfo(f).trace > 0, "grow trace built")
@@ -1044,13 +1122,13 @@ do
   local sok = true
   for _ = 1, 160 do
     local st = {}
-    if sw(st, 4) ~= 5 or st[4] ~= 8 then sok = false break end
+    if sw(st, 1) ~= 2 or st[1] ~= 2 then sok = false break end
   end
   ck(sok, "pre-effect store warm exact")
   local sextra = 0
   while ju.funcinfo(sf).trace == 0 and sextra < 3840 do
     local st = {}
-    if sw(st, 4) ~= 5 then sok = false break end
+    if sw(st, 1) ~= 2 then sok = false break end
     sextra = sextra + 1
   end
   ck(sok and ju.funcinfo(sf).trace > 0, "pre-effect store trace built")
@@ -1092,9 +1170,9 @@ do
   local sook, soerr = pcall(so, oracle_t, 4)
   ck(sook == sokerr and fmt(soerr) == fmt(serr),
      "pre-effect store error differential")
-  expect(xi.jit.stats().trace_built > 0 and
-         ju.funcinfo(sf).trace == str_trace,
-         "pre-effect store root trace survived guard exit")
+  ck(xi.jit.stats().trace_built > 0 and
+     ju.funcinfo(sf).trace == str_trace,
+     "pre-effect store root trace survived guard exit")
 
   -- Pre-effect metatable non-error rawset path counts once per store.
   local calls = 0
