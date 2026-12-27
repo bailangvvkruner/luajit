@@ -211,7 +211,11 @@ Measured on the remote x64 remote build (branch `v3/core-xi-m4`, base
 - Required clean sync `OWBUILD_SYNC_OK`; clean build RC=0 with no warnings/
   errors, `LuaJIT 2.1.1798349186`, `src/luajit` SHA-256
   `e9804829b4d506bdb3b90db23d5af4b0c82f1e2738016de8f6b6eb33c939efd5`
-  (`48_final_clean_sync.log`, `49_final_build.log`).
+  (`48_final_clean_sync.log`, `49_final_build.log`). Final committed HEAD clean
+  build after docs-only commit (same source/tests and relver `1798349186`)
+  reproduced the same 0-warning build/version/SHA and M4/M3/M4-diff default/
+  `-joff` + doc_check smoke (`51_final_commit_sync.log`,
+  `52_final_commit_build.log`, `53_final_commit_smoke.log`).
 - `_verify_selftest() == true`; `xi_ssa_m0/m1/m2/preload/m3/m4/m4_diff`
   PASS default and `-joff`; pre-existing differential harnesses PASS both modes
   with identical stdout: `xi_ssa_diff` 13410, `xi_ssa_m1_diff` 8442,
