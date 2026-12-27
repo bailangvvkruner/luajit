@@ -231,10 +231,11 @@ local function check_api_stats(label)
 end
 jitmod.off(check_api_stats)
 
--- Compile one accepted source: exactly one attempt, zero rejection, no
--- trace/abort during compile, no M2 delta, bytecode/dump/XI-blob stable.
-local function check_compile_accept(f, label, j0, m2_0, bc0, dump0, blob0)
-  local w, err = xi.jit.compile(f)
+-- Verify one compile outcome: accepted compile has exactly one attempt, zero
+-- rejection, no trace/abort during compile, no M2 delta, bytecode/dump/XI-blob
+-- stable.
+local function check_compile_result(f, label, j0, m2_0, bc0, dump0, blob0,
+                                    w, err)
   verify(w ~= nil and type(w) == "function" and err == nil,
          label .. " compile accepted: " .. tostring(err))
   local j1 = jit_snapshot()
@@ -253,7 +254,11 @@ local function check_compile_accept(f, label, j0, m2_0, bc0, dump0, blob0)
   verify(xi.dump(f) == blob0, label .. " compile XI dump stable")
   return w
 end
-jitmod.off(check_compile_accept)
+local function check_compile_accept(f, label, j0, m2_0, bc0, dump0, blob0)
+  local w, err = xi.jit.compile(f)
+  return check_compile_result(f, label, j0, m2_0, bc0, dump0, blob0, w, err)
+end
+jitmod.off(check_compile_result); jitmod.off(check_compile_accept)
 
 -- Mode-balanced trace/patch/artifact checks. Expected number of verify()
 -- calls: 7 (five mode-paired booleans + two unconditional dump checks).
@@ -357,7 +362,51 @@ local function run_shape(label, src, warm_maker, tests, opts)
   local blob0 = assert(xi.dump(f))
   local m2_0 = m2_snapshot()
   local j0 = jit_snapshot()
-  local w = check_compile_accept(f, label, j0, m2_0, bc0, dump0, blob0)
+  local w
+  if opts.allow_compile_reject then
+    local cw, cerr = xi.jit.compile(f)
+    if not cw then
+      local rwant = opts.reject_err or M6_ERR
+      verify(cerr == rwant, label .. " clean compile reject exact: " ..
+                              tostring(cerr))
+      local j1 = jit_snapshot()
+      verify(j1.compile_attempts == j0.compile_attempts + 1,
+             label .. " reject attempts +1")
+      verify(j1.compile_rejections == j0.compile_rejections + 1,
+             label .. " reject count +1")
+      verify(j1.trace_built == j0.trace_built and
+             j1.trace_aborts == j0.trace_aborts,
+             label .. " reject builds no trace/abort")
+      local m2ok, m2why = m2_same(m2_snapshot(), m2_0)
+      verify(m2ok, label .. " reject leaves M2 stats untouched" ..
+                    (m2why and (" (" .. m2why .. ")") or ""))
+      verify(bc_same(bc_list(f), bc0), label .. " reject bytecode stable")
+      verify(dump_bytes(f) == dump0, label .. " reject string.dump stable")
+      verify(xi.dump(f) == blob0, label .. " reject XI dump stable")
+      local got_warm = invoke_capture(f, warm_maker, inspect_args)
+      local want_warm = invoke_capture(oracle, warm_maker, inspect_args)
+      verify(got_warm == want_warm, label .. " reject original-oracle warmup")
+      for _ = 1, 120 do
+        invoke_capture(f, warm_maker, inspect_args)
+      end
+      local j2 = jit_snapshot()
+      verify(j2.trace_built == j1.trace_built and
+             j2.trace_aborts == j1.trace_aborts and
+             j2.compile_attempts == j1.compile_attempts,
+             label .. " reject hot calls build no XI trace")
+      local m2ok2, m2why2 = m2_same(m2_snapshot(), m2_0)
+      verify(m2ok2, label .. " reject hot calls M2 isolated" ..
+                     (m2why2 and (" (" .. m2why2 .. ")") or ""))
+      verify(bc_same(bc_list(f), bc0), label .. " reject bytecode stable after calls")
+      verify(dump_bytes(f) == dump0, label .. " reject dump stable after calls")
+      print("CLEAN_COMPILE_REJECT\t" .. label .. "\t" .. tostring(cerr))
+      return nil
+    end
+    w = check_compile_result(f, label, j0, m2_0, bc0, dump0, blob0,
+                             cw, cerr)
+  else
+    w = check_compile_accept(f, label, j0, m2_0, bc0, dump0, blob0)
+  end
   if not w then return nil end
   local c0 = ju.stats().compiled
   local want_warm = invoke_capture(oracle, warm_maker, inspect_args)
@@ -695,18 +744,20 @@ do
     { arm(1, 4), arm(0, 4), arm(-1, 4), arm(1, 0) },
     { allow_clean = true })
 
-  -- Header short-circuit condition plus body store.
+  -- Header short-circuit condition plus body store (preincrement-free key so
+  -- the shape is within accepted key forms if the candidate accepts it; W2's
+  -- explicit compound short-circuit fixture below is tested as a clean reject).
   local function sc(n, lim)
     return function() return arglist(n, lim) end
   end
-  run_shape("header_short_circuit_store",
+  run_shape("header_short_circuit_store_phi_key",
     [[return function(n,lim)
       local t={} local i=1
       while i<n and lim>i do t[i]=i i=i+1 end
       return i,t
     end]], sc(4, 10),
     { sc(4, 10), sc(4, 2), sc(0, 5), sc(3, 3) },
-    { allow_clean = true })
+    { allow_clean = true, allow_compile_reject = true })
 
   -- Out-of-range numeric keys starting at 1000 -> hash growth/rehash.
   local function lim(x) return function() return arglist(x) end end
@@ -801,6 +852,32 @@ do
     { pre_tbl(0), pre_tbl(1), pre_tbl(4), pre_mixed(2), pre_nil(2) },
     { allow_clean = true, inspect_args = true })
 
+  -- Exotic runtime parameter-key preinitialized RMW (candidate deterministic
+  -- matrix omitted this shape): must be exact if traced, or clean no-trace/
+  -- compile reject, never silently miscompiled.
+  local function dyn_kv(k, v, n)
+    return function()
+      local t = {}
+      if k ~= nil and k == k then t[k] = v else t[1] = v end
+      return arglist(t, n, k)
+    end
+  end
+  run_shape("param_dynamic_key_preinit_rmw",
+    [[return function(t,n,k)
+      local i=1 local s=0
+      while i<=n do
+        local old=t[k]
+        t[k]=old+1
+        s=s+t[k]
+        i=i+1
+      end
+      return s,t
+    end]], dyn_kv(1, 2, 4),
+    { dyn_kv(1, 2, 0), dyn_kv(1, 2, 4), dyn_kv(1, 2, 2),
+      dyn_kv(2, 5, 3), dyn_kv("x", 7, 2), dyn_kv(nil, 1, 1),
+      dyn_kv(0/0, 1, 1) },
+    { allow_clean = true, inspect_args = true })
+
   -- Unread store (only table return exposes contents).
   run_shape("store_unread_different_key",
     [[return function(n)
@@ -847,7 +924,7 @@ do
   local js0, st0 = jit_snapshot(), ju.stats()
   local trace0 = ju.funcinfo(f).trace
 
-  local function meta_case(label, existing, mode, want_err)
+  local function meta_case(label, existing, mode, want_err, want_calls)
     -- mode: "fn" rawset metamethod, "error" metamethod error, "chain" table chain
     local function make_pair()
       local cnt = 0
@@ -881,17 +958,17 @@ do
     if want_err then
       verify(got:find(want_err, 1, true) ~= nil,
              label .. " expected metamethod error")
-    else
-      verify(nw == 3, label .. " missing-key __newindex once per store")
     end
+    verify(nw == want_calls, label .. " __newindex call count exact want=" ..
+                               tostring(want_calls))
     print("META\t" .. label .. "\t" .. got .. "\tcalls=" .. nw)
   end
   jitmod.off(meta_case)
 
-  meta_case("missing_fn_rawset", false, "fn", nil)
-  meta_case("existing_key_bypass", true, "fn", nil)
-  meta_case("missing_fn_error", false, "error", "newindex boom")
-  meta_case("chain_newindex", false, "chain", nil)
+  meta_case("missing_fn_rawset", false, "fn", nil, 3)
+  meta_case("existing_key_bypass", true, "fn", nil, 0)
+  meta_case("missing_fn_error", false, "error", "newindex boom", 1)
+  meta_case("chain_newindex", false, "chain", nil, 3)
 
   -- Non-table parameter base: base type guard exits before store; pcall error
   -- and table/result match original bytecode exactly.
@@ -1317,7 +1394,102 @@ do
 end
 
 -- ---------------------------------------------------------------------------
--- 10. Rejected shape matrix: exact M6/lowerer messages, attempts/rejections,
+-- 10. Transient XI_F_M6_PARAM_STORE contract: never serialized, M2 wrapper
+-- entry-fallbacks before any effect (no replay), exact table behavior,
+-- recomputed on preload.
+-- ---------------------------------------------------------------------------
+do
+  local PS = [[return function(t,n)
+    local i=1 local s=0
+    while i<=n do
+      t.x=t.x+1
+      s=s+t.x
+      i=i+1
+    end
+    return s
+  end]]
+  local function vec()
+    return function() return arglist({ x = 0 }, 3) end
+  end
+  local blob0 = assert(xi.dump(load_fresh(PS)))
+  local f = load_fresh(PS)
+  local bc0, dump0 = bc_list(f), dump_bytes(f)
+  local m2w = assert(xi.compile(f))
+  verify(bc_same(bc_list(f), bc0), "transient M2 compile bytecode stable")
+  verify(dump_bytes(f) == dump0, "transient M2 compile dump stable")
+  verify(xi.dump(f) == blob0, "transient M2 compile blob flags-zero stable")
+  xi.statsreset()
+  local m2w_s = m2_snapshot()
+  local t1 = { x = 0 }
+  local r1, r2 = m2w(t1, 3), nil
+  verify(r1 == 6 and t1.x == 3,
+         "transient M2 wrapper first call exact got=" .. tostring(r1) ..
+         " x=" .. tostring(t1.x))
+  local t2 = { x = 5 }
+  r2 = m2w(t2, 2)
+  verify(r2 == 12 and t2.x == 7,
+         "transient M2 wrapper second call no replay got=" .. tostring(r2) ..
+         " x=" .. tostring(t2.x))
+  local m2w_a = m2_snapshot()
+  verify(m2w_a.fallbacks == m2w_s.fallbacks + 2,
+         "transient M2 wrapper entry-fallback once per call")
+  verify(m2w_a.executed == m2w_s.executed,
+         "transient M2 wrapper never executes M2 IR")
+  verify(m2w_a.midfallbacks == m2w_s.midfallbacks and
+         m2w_a.deopts == m2w_s.deopts,
+         "transient M2 wrapper no mid-run fallback/deopt")
+  verify(m2w_a.compiled == m2w_s.compiled and
+         m2w_a.rejected == m2w_s.rejected and
+         m2w_a.reused == m2w_s.reused and
+         m2w_a.xi_insns == m2w_s.xi_insns,
+         "transient M2 wrapper stats unchanged across calls")
+
+  local j0 = jit_snapshot()
+  local jw = assert(xi.jit.compile(f))
+  local j1 = jit_snapshot()
+  verify(j1.compile_attempts == j0.compile_attempts + 1 and
+         j1.compile_rejections == j0.compile_rejections,
+         "transient JIT compile accepted one attempt")
+  verify(xi.dump(f) == blob0, "transient JIT compile blob flags-zero stable")
+  local t3 = { x = 0 }
+  local r3 = jw(t3, 3)
+  verify(r3 == 6 and t3.x == 3, "transient JIT wrapper exact")
+  local m2w_b = m2_snapshot()
+  verify(m2w_b.executed == m2w_a.executed and
+         m2w_b.midfallbacks == m2w_a.midfallbacks and
+         m2w_b.deopts == m2w_a.deopts,
+         "transient JIT wrapper leaves M2 execution untouched")
+  local t4 = { x = 2 }
+  local r4 = m2w(t4, 2)
+  verify(r4 == 7 and t4.x == 4,
+         "transient M2 wrapper after JIT compile exact got=" .. tostring(r4) ..
+         " x=" .. tostring(t4.x))
+  local m2w_c = m2_snapshot()
+  verify(m2w_c.fallbacks == m2w_b.fallbacks + 1 and
+         m2w_c.executed == m2w_b.executed,
+         "transient M2 wrapper after JIT compile still entry-fallback")
+
+  local g = load_fresh(PS)
+  verify(xi.preload(g, blob0) == true, "transient preload accepted")
+  verify(xi.dump(g) == blob0, "transient preload canonical flags-zero dump")
+  local gm2 = assert(xi.compile(g))
+  local gm_s = m2_snapshot()
+  local gt = { x = 0 }
+  local gr = gm2(gt, 2)
+  verify(gr == 3 and gt.x == 2,
+         "transient preloaded M2 wrapper exact got=" .. tostring(gr) ..
+         " x=" .. tostring(gt.x))
+  local gm_a = m2_snapshot()
+  verify(gm_a.fallbacks == gm_s.fallbacks + 1 and
+         gm_a.executed == gm_s.executed and
+         gm_a.midfallbacks == gm_s.midfallbacks,
+         "transient preload recomputes param-store flag for M2 fallback")
+  print("TRANSIENT\tXI_F_M6_PARAM_STORE\tm2_entry_fallback=ok\t" ..
+        "replay=none\tflags_serialized=0\tpreload_recompute=ok")
+end
+
+-- ---------------------------------------------------------------------------
+-- 11. Rejected shape matrix: exact M6/lowerer messages, attempts/rejections,
 -- no trace/abort, no M2 delta, bytecode/dump/XI-blob stable
 -- ---------------------------------------------------------------------------
 do
@@ -1450,6 +1622,16 @@ do
     local function inner() return n end
     local i=1 local s=0 while i<=n do s=s+i i=i+1 end return s end]],
     PROTO_ERR)
+
+  reject_src("header_short_circuit_store", [[return function(n, lim)
+    local t = {} local i = 0 local acc = 0
+    while i < n and i < lim do
+      i = i + 1
+      t[i] = i * 3
+      acc = acc + t[i]
+    end
+    return acc, i, t
+  end]], M6_ERR)
 
   local mixed = assert(loadfile("v3/bench/mixed_workload.lua"))()
   reject_fn("mixed_workload", mixed.fn, "unsupported bytecode opcode")

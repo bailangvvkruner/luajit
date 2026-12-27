@@ -1,9 +1,10 @@
 #!/bin/bash
 # Verifier-only source + documentation honesty audit for frozen XI-SSA M6
-# candidate. Read-only: does not build or modify any file. Run inside the
-# remote verifier workspace after syncing the frozen candidate and verifier
-# artifacts. Exact candidate hashes live in frozen_candidate.sha256 and are
-# filled by W3 when the lead freezes the W2 candidate SHA.
+# candidate (lead-frozen W2 commit 8d9f006a4365eedaa07d0b7314f9560e1e7aafd1).
+# Read-only: does not build or modify any file. Run inside the remote verifier
+# workspace after syncing the frozen candidate and verifier artifacts. Exact
+# candidate hashes live in frozen_candidate.sha256 and fail closed on missing,
+# malformed, pending, unexpected or mismatched entries.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -63,7 +64,7 @@ else
       continue
     fi
     case "$path" in
-      src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/lj_xi_ser.c|src/lj_xi_jit.c|src/lj_record.c|src/lj_trace.c|src/lj_jit.h|src/Makefile.dep|test/v3/xi_ssa_m0.lua|test/v3/xi_ssa_m1.lua|test/v3/xi_ssa_m2.lua|test/v3/xi_ssa_preload.lua|test/v3/xi_ssa_m3.lua|test/v3/xi_ssa_m4.lua|test/v3/xi_ssa_m5.lua|test/v3/xi_ssa_m6.lua|v3/docs/XI_SSA_M6.md|v3/README.md|v3/docs/CI_GATE.md|v3/scripts/README.md|v3/docs/V3_DESIGN.md|v3/docs/V3_STATUS.md|README.md)
+      src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/lj_xi_ser.c|src/lj_xi_jit.c|src/lj_record.c|src/lj_trace.c|src/lj_jit.h|src/Makefile.dep|test/v3/xi_ssa_m0.lua|test/v3/xi_ssa_m1.lua|test/v3/xi_ssa_m2.lua|test/v3/xi_ssa_preload.lua|test/v3/xi_ssa_m3.lua|test/v3/xi_ssa_m4.lua|test/v3/xi_ssa_m5.lua|test/v3/xi_ssa_m6.lua|v3/docs/XI_SSA_M3.md|v3/docs/XI_SSA_M4.md|v3/docs/XI_SSA_M5.md|v3/docs/XI_SSA_M6.md|v3/scripts/doc_check.sh|v3/README.md|v3/docs/CI_GATE.md|v3/scripts/README.md|v3/docs/V3_DESIGN.md|v3/docs/V3_STATUS.md|README.md)
         ;;
       *)
         fail=$((fail + 1))
@@ -83,7 +84,10 @@ else
   done < "$HASHFILE"
   for req in src/lj_xi.h src/lj_xi.c src/lj_xi_lower.c src/lj_xi_ser.c \
              src/lj_xi_jit.c src/lj_record.c src/lj_trace.c src/lj_jit.h \
-             src/Makefile.dep test/v3/xi_ssa_m6.lua v3/docs/XI_SSA_M6.md; do
+             src/Makefile.dep test/v3/xi_ssa_m3.lua test/v3/xi_ssa_m4.lua \
+             test/v3/xi_ssa_m5.lua test/v3/xi_ssa_m6.lua \
+             v3/docs/XI_SSA_M3.md v3/docs/XI_SSA_M4.md v3/docs/XI_SSA_M5.md \
+             v3/docs/XI_SSA_M6.md v3/scripts/doc_check.sh; do
     checks=$((checks + 1))
     if [ -z "${seen[$req]:-}" ]; then
       fail=$((fail + 1))
@@ -109,6 +113,11 @@ ckeq "only historical XI_LOOP flags in header" \
 ckgrep "XI_LOOP_SIMPLE remains 1u" src/lj_xi.h '#define XI_LOOP_SIMPLE[[:space:]]+1u'
 ckgrep "XI_LOOP_BODY_CFG remains 2u" src/lj_xi.h '#define XI_LOOP_BODY_CFG[[:space:]]+2u'
 ckgrep "XI_F_JIT_ELIGIBLE still defined" src/lj_xi.h 'XI_F_JIT_ELIGIBLE'
+ckgrep "transient XI_F_M6_PARAM_STORE defined as 2u" src/lj_xi.h '#define XI_F_M6_PARAM_STORE[[:space:]]+2u'
+cknogrep "serializer never references transient M6 param-store flag" src/lj_xi_ser.c 'XI_F_M6_PARAM_STORE'
+ckgrep "M2 runtime rejects transient flags before execution" src/lj_xi.c 'flags[[:space:]]*&[[:space:]]*~XI_F_JIT_ELIGIBLE'
+ckgrep "lowerer computes parameter-table store usage" src/lj_xi_lower.c 'xi_uses_param_store\('
+ckgrep "lowerer sets transient param-store flag" src/lj_xi_lower.c 'flags[[:space:]]*\|=[[:space:]]*XI_F_M6_PARAM_STORE'
 ckgrep "serializer keeps XIB1 format 2" src/lj_xi_ser.c 'XI_SER_MAGIC[[:space:]]+0x31424958u'
 
 # --- 2. Official root/side hooks only, no fake trace/mcode path ---
@@ -129,6 +138,10 @@ ckgrep "official raw table recorder used by builder" src/lj_xi_jit.c 'lj_record_
 ckgrep "raw table recorder idxchain disabled" src/lj_xi_jit.c 'ix\.idxchain = 0'
 ckgrep "builder meta-null FLOAD guard" src/lj_xi_jit.c 'IR_FLOAD, IRT_TAB\), .*IRFL_TAB_META|IRFL_TAB_META'
 ckgrep "builder meta-null EQ guard" src/lj_xi_jit.c 'IRTG\(IR_EQ, IRT_TAB\)'
+ckgrep "builder tracks last completed store source PC" src/lj_xi_jit.c 'last_effect_pc'
+ckgrep "builder enforces post-effect guard source PC ordering" src/lj_xi_jit.c 'xi_check_post_effect_guard_pc'
+ckgrep "builder emits exact source-PC snapshot for stores" src/lj_xi_jit.c 'xi_snap_at\(J, sc, in->srcpc\)'
+ckgrep "builder rejects table-bump build for M6 store ordering" src/lj_xi_lower.c '#ifdef LUAJIT_ENABLE_TABLE_BUMP'
 ckgrep "builder handles TSETV/TSETS/TSETB" src/lj_xi_jit.c 'XI_OP_TSETV|XI_OP_TSETS|XI_OP_TSETB'
 ckgrep "builder uses typed numeric/table SLOAD paths" src/lj_xi_jit.c 'IRCONV_NUM_INT|IR_CONV, IRT_NUM|IRT_NUM|IRT_TAB'
 ckgrep "builder uses real source PC snapshots" src/lj_xi_jit.c 'J->pc = bc \+ src_pc|src_pc|lj_snap_add\(J\)'

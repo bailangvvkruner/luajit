@@ -1,9 +1,9 @@
 # Frozen candidate manifest path policy for XI-SSA M6 W3 verification.
-# One path per line (comments allowed). The hash manifest must include at
-# least required_core + candidate test/doc; changed candidate-only files that
-# W3 will not edit may be included as optional, while shared count docs
-# updated by W3 for the combined tree are audited from the frozen W2 candidate
-# commit diff instead of the post-merge hash manifest. No verifier-owned files.
+# One path per line (comments allowed). The hash manifest includes all 12
+# frozen candidate-owned paths unchanged by W3 (tests/doc/doc_check) plus the
+# 6 unchanged core files (9 core total), while shared count docs updated by W3
+# for the combined tree are audited from the frozen W2 candidate commit diff
+# instead of the post-merge hash manifest. No verifier-owned files.
 [required_core]
 src/lj_xi.h
 src/lj_xi.c
@@ -27,6 +27,10 @@ test/v3/xi_ssa_preload.lua
 test/v3/xi_ssa_m3.lua
 test/v3/xi_ssa_m4.lua
 test/v3/xi_ssa_m5.lua
+v3/docs/XI_SSA_M3.md
+v3/docs/XI_SSA_M4.md
+v3/docs/XI_SSA_M5.md
+v3/scripts/doc_check.sh
 v3/README.md
 v3/docs/CI_GATE.md
 v3/docs/V3_DESIGN.md

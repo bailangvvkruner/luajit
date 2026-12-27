@@ -1,21 +1,29 @@
-# Placeholder frozen candidate manifest for XI-SSA M6 W3 verification.
-# W3 fills exact SHA-256 values from the lead-frozen W2 candidate commit before
-# any remote verification. Do not run source_docs_audit.sh until every
-# PENDING_FREEZE line is replaced; the audit intentionally fails closed.
-# Required paths (9 implementation core + candidate test/doc) below. W3 fills
-# exact hashes from the lead-frozen W2 candidate for these files and any
-# synchronized candidate-only M0..M5 tests that W3 will not edit; shared
-# count docs updated by W3 for the combined tree are audited from the frozen
-# candidate diff and omitted here so post-merge verifier count edits do not
-# invalidate frozen-candidate hashes. Verifier-owned files are forbidden.
-<PENDING_FREEZE>  src/lj_xi.h
-<PENDING_FREEZE>  src/lj_xi.c
-<PENDING_FREEZE>  src/lj_xi_lower.c
-<PENDING_FREEZE>  src/lj_xi_ser.c
-<PENDING_FREEZE>  src/lj_xi_jit.c
-<PENDING_FREEZE>  src/lj_record.c
-<PENDING_FREEZE>  src/lj_trace.c
-<PENDING_FREEZE>  src/lj_jit.h
-<PENDING_FREEZE>  src/Makefile.dep
-<PENDING_FREEZE>  test/v3/xi_ssa_m6.lua
-<PENDING_FREEZE>  v3/docs/XI_SSA_M6.md
+# Frozen candidate identity manifest for XI-SSA M6 W3 verification.
+# Filled from lead-frozen W2 candidate commit
+# 8d9f006a4365eedaa07d0b7314f9560e1e7aafd1 (base 44839d58d8d644355ab3d70155ec5b1a0aa6fd6a).
+# Required/validated frozen candidate paths: 9 implementation core files + 4
+# candidate tests (including updated M3/M4/M5 sibling tests) + 4 candidate docs
+# (including new XI_SSA_M6.md) + frozen doc_check.sh = 18 exact SHA-256 entries.
+# Shared count docs updated by W3 for the combined tree are audited from the
+# frozen candidate commit diff and intentionally omitted here so post-merge
+# verifier count edits do not alter frozen-candidate hashes. Verifier-owned
+# files are forbidden. Missing or mismatched entries fail closed in
+# source_docs_audit.sh.
+1a6ce40be51c695b64a2449ac97bfab9097ddecdb635396c70d89355f8488bfa  src/lj_xi.h
+648a8184443e2e3dd1a7644ec832ed575b6dbe5c0efbeada0ed3417d503d892f  src/lj_xi.c
+c1b7d3d923a7bda3a4717dfb48d128184cf6107fd8c577febd561f82a2dfe86b  src/lj_xi_lower.c
+72f0de945c23fc295fb712e25dd20b186e4dca70c54a1ce0ea08fbe0d1c5a43a  src/lj_xi_ser.c
+5e752472de5bfa0daadc5095b7dda27d026497425558098ad25eeecf02cc374f  src/lj_xi_jit.c
+dedfd6900cee0f9d6c031665c31b594e7734252ace563bed1afe9aaf586db5e8  src/lj_record.c
+6115ce9e1c686db6aa6d30024274200b4e3d54a3c7b4d719ac405d5b4eab5530  src/lj_trace.c
+9194b66b1c2ab3abaf1b851d96c033c76233778853212acde44b063568f18200  src/lj_jit.h
+f530bd75a36351809a906866ac10982fddcef80cd7488fd1cf4a43cb4ec62454  src/Makefile.dep
+756127a294556121b6c8cac553d56dc29d55c7e8304a9a533f9d2cc5545aaea7  test/v3/xi_ssa_m6.lua
+ac609af347079d6bef91c82b4279bc791edc2737f1bade24e342d28ad53fdb48  v3/docs/XI_SSA_M6.md
+0e038bfa0cf607247bcc8b831a4156fc3d1ff6fca0cf803e914d7bddd90cb8c7  test/v3/xi_ssa_m3.lua
+e9938a022ed220c6bcebcea1a63f771837a67e7895bf549433079be21b597f7a  test/v3/xi_ssa_m4.lua
+24d68e4d5f311c7d21e4e4da61884b833e1d1264fcdc868ca01551d697581629  test/v3/xi_ssa_m5.lua
+86aa1460a613c2542afc9ebc13c715ea107314f454c122b5e06088dbc251191d  v3/docs/XI_SSA_M3.md
+f8663de1d2296e056f6c60aaa457b33fe298ef787f869a824de674fa6629925c  v3/docs/XI_SSA_M4.md
+1c2bd3808f4d2784a55f4e9dddb9154996cfef7b487107b3afbfe31f7da99a8b  v3/docs/XI_SSA_M5.md
+e77f6387b8d5816cbc6d2a3f30def0f22c9385876a775458def665c47afebb98  v3/scripts/doc_check.sh
