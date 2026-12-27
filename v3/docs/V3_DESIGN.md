@@ -61,11 +61,11 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
 - 正确性门禁：`gate.sh` 串行、每进程/外层 timeout、输出校验；外部 arena
   `luajit3_test` 11/11、`luajit2_test` 508（报告值，按 `V3_CHECK_LJ2=1`）、
   `lua5.1_test` 既有 baseline `gc.lua` 失败，非本次回归。
-- 当前树文件计数（combined M6 candidate + verifier 合并树；含 `xi_ssa_m6.lua`、`xi_ssa_m6_diff.lua`，M4/M5/M6 独立 verifier 差分已接管；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`）：
-  `test/v3/*.lua` **62** 个（默认门禁 62×default/`-joff` =
-  124 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 60×2 = 120；
-  其中 `run_gc_tests.lua` 为包装器；含 16 个 XI 测试；
-  ASan selector 63 文件×2=126）。`v3/tests/jit_*.lua` **9** 个×默认/`-joff`；selfhost **19** 个测试文件
+- 计划完整 M7 树文件计数（W3 prep 预设全树；候选 `xi_ssa_m7.lua` 尚未冻结/合并；含 verifier `xi_ssa_m7_diff.lua`，M4/M5/M6/M7 独立 verifier 差分接管；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`，M7 proof 为 prep scaffold `XI_SSA_M7_PROOF.md`）：
+  `test/v3/*.lua` **64** 个（默认门禁 64×default/`-joff` =
+  128 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 62×2 = 124；
+  其中 `run_gc_tests.lua` 为包装器；含 18 个 XI 测试；
+  ASan selector 65 文件×2=130；历史已验 M6 树计数为 62/16/60/124/63×2=126）。`v3/tests/jit_*.lua` **9** 个×默认/`-joff`；selfhost **19** 个测试文件
   （16 guest + 3 host-only，含 `19_stack_tco.lua`）。确定性测试比较 default 与 `-joff` 输出，排除
   `pattern_redos.lua` 与两个计时基准。
 - benchmark：`test/v3/pattern_bench.lua`、`global_plus_microbench.lua` 与外部

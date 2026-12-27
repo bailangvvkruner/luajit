@@ -6,10 +6,11 @@
 -- from the same source string: wrapper via xi.jit.compile, oracle via jit.off.
 -- Output is deterministic and identical under default JIT and -joff.
 --
--- M6 lift: verifier-owned active API message constants are updated to the
--- M6 contract (coord/x64/m6_plan.md sections 2/5). Old M5 reject entries now
--- accepted by M6 are exercised positively below with M6-lift coverage; all
--- remaining M5 rejection/differential coverage is preserved.
+-- M7 lift: verifier-owned active API message constants are updated to the
+-- M7 contract (coord/x64/m7_plan.md sections 2/5/6). Old M5/M6 widened shapes
+-- remain exercised positively below; all remaining rejection/differential
+-- coverage is preserved, with the initial loaded-string arithmetic outcome
+-- lifted to the pre-registered M7 accepted-trace gate.
 
 local xi = require("jit.xi")
 local jitmod = require("jit")
@@ -20,8 +21,8 @@ local unpack_fn = unpack or table.unpack
 if debug.getinfo(1, "f").func then jitmod.off(debug.getinfo(1, "f").func) end
 local jit_on = jitmod.status()
 
-local M5_ERR = "XI IR is not eligible for M6 table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M6 JIT"
+local M5_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
 
 local checks, failures = 0, 0
 local printed_fail = 0
@@ -1344,17 +1345,18 @@ do
          "initial nonnumeric arm interpreter result")
   local js1 = jit_snapshot()
   if jit_on then
-    verify(js1.trace_aborts > js0.trace_aborts,
-           "initial nonnumeric arm abort counted")
-    same(js1.trace_built, js0.trace_built,
-         "initial nonnumeric arm no trace built")
-    same(ju.funcinfo(sf).trace, 0, "initial nonnumeric arm no trace attached")
+    verify(js1.trace_built > js0.trace_built,
+           "M7 lift initial arm string coercion trace built")
+    same(js1.trace_aborts, js0.trace_aborts,
+         "M7 lift initial arm string coercion no abort")
+    verify(ju.funcinfo(sf).trace > 0,
+           "M7 lift initial arm string coercion trace attached")
   else
     same(js1.trace_aborts, js0.trace_aborts,
-         "-joff initial nonnumeric arm no abort")
+         "-joff initial arm string coercion no abort")
     same(js1.trace_built, js0.trace_built,
-         "-joff initial nonnumeric arm no build")
-    same(ju.funcinfo(sf).trace, 0, "-joff initial nonnumeric arm no trace")
+         "-joff initial arm string coercion no build")
+    same(ju.funcinfo(sf).trace, 0, "-joff initial arm string coercion no trace")
   end
   local iso = load_fresh(init_src); jitmod.off(iso)
   same(invoke_capture(sw, arglist({ a = "2", b = 3, [1] = 2 }, 3, 1)),
@@ -1551,7 +1553,7 @@ do
   local j0 = jit_snapshot()
   local w, err = xi.jit.compile(f)
   verify(w == nil, "M2 nonloop JIT reject nil")
-  same(err, M5_ERR, "M2 nonloop JIT reject exact M6 message")
+  same(err, M5_ERR, "M2 nonloop JIT reject exact M7 message")
   verify(bc_same(bc_list(f), bc0), "M2 nonloop reject bytecode stable")
   same(dump_bytes(f), dump0, "M2 nonloop reject dump stable")
   same(mw(2, 3), 5, "M2 wrapper survives JIT rejection")

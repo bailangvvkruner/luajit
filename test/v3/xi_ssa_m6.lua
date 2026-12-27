@@ -11,8 +11,8 @@ local xi = require("jit.xi")
 local ju = require("jit.util")
 local bitm = require("bit")
 
-local M6_ERR = "XI IR is not eligible for M6 table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M6 JIT"
+local M6_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
 local unpack_fn = unpack or table.unpack
 
 local fails = {}

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Verifier-only remote auxiliary validation: policy, doc checks, seed, full
+# default/-joff test/v3 suite. M7_RELVER must be pinned after candidate freeze.
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT" || exit 1
+RELVER="${M7_RELVER:-1798372001}"
+case "$RELVER" in ''|'<PENDING_FREEZE>'|*[!0-9]*)
+  echo "FAIL M7_RELVER not pinned to frozen numeric candidate relver: $RELVER"
+  exit 2;;
+esac
+printf '%s\n' "$RELVER" > "$ROOT/.relver"
+rc=0
+echo "=== doc_check ==="
+timeout 420 bash v3/scripts/doc_check.sh
+r=$?; echo "DOC_CHECK_RC=$r"; [ "$r" -eq 0 ] || rc=1
+echo "=== test_platform_policy ==="
+timeout 420 bash v3/scripts/test_platform_policy.sh
+r=$?; echo "PLATFORM_RC=$r"; [ "$r" -eq 0 ] || rc=1
+echo "=== seed_check ==="
+timeout 720 bash v3/scripts/seed_check.sh
+r=$?; echo "SEED_CHECK_RC=$r"; [ "$r" -eq 0 ] || rc=1
+echo "=== full run.sh ==="
+timeout 2400 sh test/v3/run.sh
+r=$?; echo "RUNSH_RC=$r"; [ "$r" -eq 0 ] || rc=1
+exit "$rc"

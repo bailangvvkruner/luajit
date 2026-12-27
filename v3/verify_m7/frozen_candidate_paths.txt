@@ -1,0 +1,46 @@
+# LuaJIT v3 XI-SSA M7 frozen candidate manifest path policy.
+# Frozen W2 candidate commit: defa2d9364094cf50c0a7b5aeb469e6a6fc5b7bc
+# (branch v3/x64-m7; base 1f36f4b8d54a211dedb398782cb76da4386d40b4).
+# Manifest entries are limited to frozen candidate-owned paths below.
+# Shared combined-tree count docs and v3/scripts/doc_check.sh are updated by
+# W3/reconciled on the verifier branch and MUST NOT appear in the candidate
+# manifest. Any verifier-owned historical harness/proof/verify_m7 path is
+# forbidden.
+
+[required_core]
+src/lj_xi.h
+src/lj_xi.c
+src/lj_xi_lower.c
+src/lj_xi_ser.c
+src/lj_xi_jit.c
+src/lj_record.c
+src/lj_trace.c
+src/lj_jit.h
+src/Makefile.dep
+
+[required_candidate]
+test/v3/xi_ssa_m3.lua
+test/v3/xi_ssa_m4.lua
+test/v3/xi_ssa_m5.lua
+test/v3/xi_ssa_m6.lua
+test/v3/xi_ssa_m7.lua
+v3/docs/XI_SSA_M3.md
+v3/docs/XI_SSA_M4.md
+v3/docs/XI_SSA_M5.md
+v3/docs/XI_SSA_M6.md
+v3/docs/XI_SSA_M7.md
+
+[allowed_optional_candidate]
+test/v3/xi_ssa_m0.lua
+test/v3/xi_ssa_m1.lua
+test/v3/xi_ssa_m2.lua
+test/v3/xi_ssa_preload.lua
+
+[forbidden_verifier_owned]
+test/v3/xi_ssa_m3_diff.lua
+test/v3/xi_ssa_m4_diff.lua
+test/v3/xi_ssa_m5_diff.lua
+test/v3/xi_ssa_m6_diff.lua
+test/v3/xi_ssa_m7_diff.lua
+v3/verify_m7/
+v3/docs/XI_SSA_M7_PROOF.md

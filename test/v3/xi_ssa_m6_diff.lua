@@ -5,10 +5,12 @@
 -- from the same source string: wrapper via xi.jit.compile, oracle via jit.off.
 -- Output is deterministic and byte-identical under default JIT and -joff.
 --
--- Verifier-owned M6 rejection wording is contract-derived from
--- coord/x64/m6_plan.md sections 2/3/5/6. M6 checks are mode-balanced: every
--- verify() call site executes exactly once in default and -joff modes, so
--- stdout checks count and output must match byte-for-byte across modes.
+-- M7 lift: verifier-owned rejection wording is lifted to the active M7
+-- contract (coord/x64/m7_plan.md sections 2/3/5/6); M6 store differential/
+-- regression coverage is preserved and fallback_coercion's outcome is lifted
+-- from clean abort to the pre-registered strict accepted-trace gate. Checks
+-- remain mode-balanced: every verify() call site executes exactly once in
+-- default and -joff modes, so stdout checks count and output match.
 
 local xi = require("jit.xi")
 local jitmod = require("jit")
@@ -19,8 +21,8 @@ local unpack_fn = unpack or table.unpack
 if debug.getinfo(1, "f").func then jitmod.off(debug.getinfo(1, "f").func) end
 local jit_on = jitmod.status()
 
-local M6_ERR = "XI IR is not eligible for M6 table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M6 JIT"
+local M7_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
 local M3_ERR = "XI IR is not eligible for M3 branch/PHI loop JIT"
 local M4_ERR = "XI IR is not eligible for M4 branch/PHI loop JIT"
 local M5_ERR = "XI IR is not eligible for M5 branch/PHI loop JIT"
@@ -28,9 +30,11 @@ local STALE_ERRS = {
   "XI IR is not eligible for M3 branch/PHI loop JIT",
   "XI IR is not eligible for M4 branch/PHI loop JIT",
   "XI IR is not eligible for M5 branch/PHI loop JIT",
+  "XI IR is not eligible for M6 table-store loop JIT",
   "prototype has unsupported flags for M3 JIT",
   "prototype has unsupported flags for M4 JIT",
-  "prototype has unsupported flags for M5 JIT"
+  "prototype has unsupported flags for M5 JIT",
+  "prototype has unsupported flags for M6 JIT"
 }
 
 local checks, failures = 0, 0
@@ -366,7 +370,7 @@ local function run_shape(label, src, warm_maker, tests, opts)
   if opts.allow_compile_reject then
     local cw, cerr = xi.jit.compile(f)
     if not cw then
-      local rwant = opts.reject_err or M6_ERR
+      local rwant = opts.reject_err or M7_ERR
       verify(cerr == rwant, label .. " clean compile reject exact: " ..
                               tostring(cerr))
       local j1 = jit_snapshot()
@@ -606,8 +610,8 @@ end
 
 -- ---------------------------------------------------------------------------
 -- 3. Existing accepted M5 workload regressions under M6 active contract
--- (numeric/read/branch keep traces; fallback_coercion keeps exact semantics
--- with clean no-trace/abort allowed)
+-- (numeric/read/branch keep traces; fallback_coercion now reaches the
+-- pre-registered M7 strict accepted trace with exact semantics)
 -- ---------------------------------------------------------------------------
 do
   local function reg(modname, label, n_values, warm_n, strict, clean)
@@ -645,7 +649,7 @@ do
   reg("branch_phi_loop", "reg_branch_phi_loop", { 0, 1, 10, 100 }, 5,
       true, false)
   reg("fallback_coercion", "reg_fallback_coercion", { 0, 1, 5, 25 }, 5,
-      false, true)
+      true, false)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1583,7 +1587,7 @@ do
       same(err, want, "reject " .. label .. " exact message")
     else
       verify(not has_stale_message(err),
-             "reject " .. label .. " no stale M3/M4/M5 message")
+             "reject " .. label .. " no stale M3/M4/M5/M6 message")
     end
     same(j1.compile_attempts, j0.compile_attempts + 1,
          "reject " .. label .. " attempts")
@@ -1619,55 +1623,55 @@ do
   jitmod.off(reject_src)
 
   reject_src("value_table_param", [[return function(t,n,u)
-    local i=1 while i<=n do t[i]=u i=i+1 end return t end]], M6_ERR)
+    local i=1 while i<=n do t[i]=u i=i+1 end return t end]], M7_ERR)
   reject_src("value_string_const", [[return function(t,n)
     local i=1 local s="x"
-    while i<=n do t[i]=s i=i+1 end return t end]], M6_ERR)
+    while i<=n do t[i]=s i=i+1 end return t end]], M7_ERR)
   reject_src("value_function_param", [[return function(t,n,f)
-    local i=1 while i<=n do t[i]=f i=i+1 end return t end]], M6_ERR)
+    local i=1 while i<=n do t[i]=f i=i+1 end return t end]], M7_ERR)
   reject_src("value_local_table", [[return function(n)
     local t={} local u={} local i=1
-    while i<=n do t[i]=u i=i+1 end return t end]], M6_ERR)
+    while i<=n do t[i]=u i=i+1 end return t end]], M7_ERR)
   reject_src("table_phi_read", [[return function(a,b,n)
     local u=a local i=1 local s=0
-    while i<n do s=s+u[i] u=b i=i+1 end return s end]], M6_ERR)
+    while i<n do s=s+u[i] u=b i=i+1 end return s end]], M7_ERR)
   reject_src("store_base_tget_result", [[return function(t,n)
     local i=1 local u=t[1]
     while i<=n do u[2]=i i=i+1 end return u end]],
     "XI verify failed: table store base is not a local table")
   reject_src("store_base_loop_tnew", [[return function(n)
     local i=1
-    while i<=n do local u={} u[1]=i i=i+1 end return i end]], M6_ERR)
+    while i<=n do local u={} u[1]=i i=i+1 end return i end]], M7_ERR)
   reject_src("dynamic_key_expr_store", [[return function(t,n)
-    local i=1 while i<=n do t[i+1]=i i=i+1 end return t end]], M6_ERR)
+    local i=1 while i<=n do t[i+1]=i i=i+1 end return t end]], M7_ERR)
   reject_src("load_result_key_store", [=[return function(t,n)
-    local i=1 while i<=n do t[t[1]]=i i=i+1 end return t end]=], M6_ERR)
+    local i=1 while i<=n do t[t[1]]=i i=i+1 end return t end]=], M7_ERR)
   reject_src("string_variable_key_store", [[return function(t,n)
     local k="x" local i=1
-    while i<=n do t[k]=i i=i+1 end return t end]], M6_ERR)
+    while i<=n do t[k]=i i=i+1 end return t end]], M7_ERR)
   reject_src("boolean_key_store", [[return function(t,n)
-    local i=1 while i<=n do t[true]=i i=i+1 end return t end]], M6_ERR)
+    local i=1 while i<=n do t[true]=i i=i+1 end return t end]], M7_ERR)
   reject_src("nil_key_store", [[return function(t,n)
-    local i=1 while i<=n do t[nil]=i i=i+1 end return t end]], M6_ERR)
+    local i=1 while i<=n do t[nil]=i i=i+1 end return t end]], M7_ERR)
   reject_src("alloc_inside_loop", [[return function(n)
-    local i=1 while i<=n do local u={} i=i+1 end return i end]], M6_ERR)
+    local i=1 while i<=n do local u={} i=i+1 end return i end]], M7_ERR)
   reject_src("call_inside_loop", [[local function id(x) return x end
     return function(n) local i=1 local s=0
-    while i<=n do s=s+id(i) i=i+1 end return s end]], M6_ERR)
+    while i<=n do s=s+id(i) i=i+1 end return s end]], M7_ERR)
   reject_src("nested_loop", [[return function(n)
     local i=1 local s=0
     while i<n do local j=1 while j<2 do s=s+j j=j+1 end i=i+1 end
-    return s end]], M6_ERR)
+    return s end]], M7_ERR)
   reject_src("two_loops", [[return function(n)
     local i=1 local s=0 while i<n do s=s+i i=i+1 end
-    local j=1 while j<n do s=s+j j=j+1 end return s end]], M6_ERR)
+    local j=1 while j<n do s=s+j j=j+1 end return s end]], M7_ERR)
   reject_src("return_in_loop", [[return function(n)
     local i=1 local s=0
     while i<n do if i==2 then return s end s=s+i i=i+1 end
-    return s end]], M6_ERR)
+    return s end]], M7_ERR)
   reject_src("upvalue_read", [[local u=1 return function(n)
     local i=1 local s=0 while i<=n do s=s+u i=i+1 end return s end]],
-    M6_ERR)
+    M7_ERR)
   reject_src("upvalue_store", [[local u=0 return function(n)
     local i=1 while i<=n do u=i i=i+1 end return u end]],
     "unsupported bytecode opcode")
@@ -1707,7 +1711,7 @@ do
       acc = acc + t[i]
     end
     return acc, i, t
-  end]], M6_ERR)
+  end]], M7_ERR)
 
   local mixed = assert(loadfile("v3/bench/mixed_workload.lua"))()
   reject_fn("mixed_workload", mixed.fn, "unsupported bytecode opcode")
@@ -1719,7 +1723,7 @@ do
   local j0 = jit_snapshot()
   local w, err = xi.jit.compile(mf)
   verify(w == nil, "M2 nonloop JIT reject nil")
-  same(err, M6_ERR, "M2 nonloop JIT reject exact M6 message")
+  same(err, M7_ERR, "M2 nonloop JIT reject exact M7 message")
   verify(bc_same(bc_list(mf), bc0),
          "M2 nonloop reject bytecode stable")
   same(dump_bytes(mf), dump0, "M2 nonloop reject dump stable")

@@ -2626,6 +2626,16 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	  if (s >= n) goto done;
 	  if (minpc[s] <= p) goto done;
 	  if (!body[s]) continue;
+	  {
+	    /* Every instruction reachable after the store in the body,
+	    ** including arithmetic that may emit a numeric-string conversion
+	    ** guard in M7, must have a strictly later source PC. */
+	    uint32_t wi;
+	    for (wi = 0; wi < blocks[s].ninsns; wi++) {
+	      if (insns[blocks[s].first_insn + wi].srcpc <= p)
+		goto done;
+	    }
+	  }
 	  if (!effseen[s]) {
 	    if (top >= n) goto done;
 	    effseen[s] = 1;
@@ -3309,6 +3319,24 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	if (kind[in->def] != XIK_DYN) goto done;
 	if (op == XI_OP_TGETV &&
 	    (kind[in->b] == XIK_DYN || kind[in->b] == XIK_TAB)) goto done;
+      }
+    }
+  }
+
+  /* M7: arithmetic with a dynamic table-load operand may emit the official
+  ** numeric-string conversion guard at its own source PC. In a body block that
+  ** PC must lie in the body region; exact post-store ordering is already
+  ** enforced by the source-PC forward-order check for stores above. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (!body[i] || !mark[i]) continue;
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      if (in->op >= XI_OP_ADD && in->op <= XI_OP_MOD) {
+	if (in->a >= ndefs || in->b >= ndefs) goto done;
+	if ((kind[in->a] == XIK_DYN || kind[in->b] == XIK_DYN) &&
+	    (in->srcpc < entry_pc || in->srcpc >= xi->proto_sizebc))
+	  goto done;
       }
     }
   }
