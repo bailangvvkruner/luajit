@@ -14,14 +14,17 @@
 #include "kabi.h"
 #include "vm_engine.h"
 #include "vm_guest.h"
+#include "vm_loader.h"
 
 extern const VmProgram lj3_seed_program;
 
 static void usage(FILE *out)
 {
   fprintf(out,
-          "usage: lj3_seed [--stress] [--repeat N] [--gc-stats] <n>\n"
-          "       lj3_seed --dump-ir\n");
+          "usage: lj3_seed [--stress] [--repeat N] [--gc-stats] "
+          "[--program FILE] <n>\n"
+          "       lj3_seed --dump-ir [--program FILE]\n"
+          "       --load-program is accepted as an alias for --program\n");
 }
 
 static int valid_decimal(const char *s)
@@ -183,6 +186,9 @@ int main(int argc, char **argv)
   int have_repeat = 0;
   uint64_t repeats = 1;
   double n = 0.0;
+  const char *program_path = NULL;
+  const VmProgram *prog = &lj3_seed_program;
+  VmLoadedProgram loaded;
   KState *ks;
   KVal in[1];
   KVal out[64];
@@ -193,6 +199,7 @@ int main(int argc, char **argv)
   int i;
   VmStats total_vm;
 
+  memset(&loaded, 0, sizeof(loaded));
   for (i = 1; i < argc; i++) {
     const char *a = argv[i];
     if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
@@ -215,6 +222,18 @@ int main(int argc, char **argv)
         return 2;
       }
       have_repeat = 1;
+    } else if (strcmp(a, "--program") == 0 ||
+               strcmp(a, "--load-program") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "lj3_seed: %s requires a file path\n", a);
+        return 2;
+      }
+      i++;
+      if (argv[i][0] == '\0') {
+        fprintf(stderr, "lj3_seed: %s requires a non-empty file path\n", a);
+        return 2;
+      }
+      program_path = argv[i];
     } else if (a[0] == '-' && a[1] == '-') {
       fprintf(stderr, "lj3_seed: unknown option: %s\n", a);
       usage(stderr);
@@ -234,8 +253,21 @@ int main(int argc, char **argv)
 
   if (dump_ir) {
     if (have_n || stress || gc_stats || have_repeat) {
-      fprintf(stderr, "lj3_seed: --dump-ir must be used alone\n");
+      fprintf(stderr,
+              "lj3_seed: --dump-ir cannot be combined with run options\n");
       return 2;
+    }
+    if (program_path != NULL) {
+      char lerr[256];
+      if (lj3_seed_vm_program_load(program_path, &loaded, lerr,
+                                   sizeof(lerr)) != 0) {
+        fprintf(stderr, "lj3_seed: program error: %s\n",
+                lerr[0] != '\0' ? lerr : "invalid program");
+        return 2;
+      }
+      lj3_seed_vm_dump(stdout, &loaded.program);
+      lj3_seed_vm_program_free(&loaded);
+      return 0;
     }
     lj3_seed_vm_dump(stdout, &lj3_seed_program);
     return 0;
@@ -245,6 +277,16 @@ int main(int argc, char **argv)
     usage(stderr);
     return 2;
   }
+  if (program_path != NULL) {
+    char lerr[256];
+    if (lj3_seed_vm_program_load(program_path, &loaded, lerr,
+                                 sizeof(lerr)) != 0) {
+      fprintf(stderr, "lj3_seed: program error: %s\n",
+              lerr[0] != '\0' ? lerr : "invalid program");
+      return 2;
+    }
+    prog = &loaded.program;
+  }
   if (stress && !have_repeat)
     repeats = 16;
 
@@ -253,6 +295,7 @@ int main(int argc, char **argv)
   ks = k_state_new();
   if (ks == NULL) {
     fprintf(stderr, "lj3_seed: cannot allocate kernel state\n");
+    lj3_seed_vm_program_free(&loaded);
     return 2;
   }
   if (stress)
@@ -270,7 +313,7 @@ int main(int argc, char **argv)
     memset(&verr, 0, sizeof(verr));
     memset(&line, 0, sizeof(line));
     out_count = 0;
-    if (lj3_seed_vm_run(ks, &lj3_seed_program, in, 1u,
+    if (lj3_seed_vm_run(ks, prog, in, 1u,
                         out, 64u, &out_count, &one_vm, &verr) != 0) {
       fprintf(stderr, "lj3_seed: runtime error: %s\n",
               verr.msg[0] != '\0' ? verr.msg : "unknown VM error");
@@ -383,5 +426,6 @@ int main(int argc, char **argv)
 
   free(first_line.data);
   k_state_free(ks);
+  lj3_seed_vm_program_free(&loaded);
   return rc;
 }
