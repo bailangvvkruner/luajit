@@ -112,7 +112,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 56 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 57 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -147,16 +147,16 @@ sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 Test counts at the current integration tree (measured from the tree; runtime pass
 results from implementation/independent verification and lead remote validation):
 
-- `test/v3/*.lua`: **58 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 12 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+- `test/v3/*.lua`: **59 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 13 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
-  `xi_ssa_m4_diff` [implementation-owned; the independent verifier branch
-  replaces/owns it plus proof on the verify branch]). Two are internal
+  `xi_ssa_m4_diff`, `xi_ssa_m5_diff` [verifier-owned M5 branch harness; see
+  `XI_SSA_M5_PROOF.md`]). Two are internal
   benchmarks (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate
-  runs all 58 x default/`-joff` (116 invocations), quick/
-  `V3_CHECK_INTERNAL_BENCH=0` runs 56 x2 (112) and skips the benchmarks; ASan
-  selector 59 files x2 = 118.
+  runs all 59 x default/`-joff` (118 invocations), quick/
+  `V3_CHECK_INTERNAL_BENCH=0` runs 57 x2 (114) and skips the benchmarks; ASan
+  selector 60 files x2 = 120.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
