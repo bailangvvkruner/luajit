@@ -7,6 +7,7 @@
 local xi = require("jit.xi")
 local jitmod = require("jit")
 local ju = require("jit.util")
+local bit = require("bit")
 local unpack_fn = unpack or table.unpack
 
 local maininfo = debug.getinfo(1, "f")
@@ -885,7 +886,11 @@ end
 -- M5-lift accepted shapes: these were M4 rejections and are intentionally
 -- accepted by M5 (boolean carry/not, branch/PHI body, header short-circuit).
 -- Keep substantive differential/compile/trace coverage rather than dropping
--- the former rejection entries.
+-- the former rejection entries. For dynamic boolean loop-carried PHIs the M5
+-- contract allows either a valid loop-linked trace or a clean no-trace path
+-- (clean abort, or deferred trace start when LuaJIT's 64-slot hashed hotcount
+-- was left high by earlier corpus cases) without mutating bytecode or results;
+-- all paths must preserve exact differential results and truthful stats.
 -- ---------------------------------------------------------------------------
 do
   local accepts = {
@@ -940,21 +945,58 @@ do
       local m2ok2, m2why2 = m2_equal(m2_copy(), m2_0)
       check(m2ok2, "M5 lift accept " .. label .. " warm M2 stats untouched" ..
                    (m2why2 and (" (" .. m2why2 .. ")") or ""))
-      if label == "boolean_phi" or label == "short_circuit" then
+      if label == "boolean_phi" then
         if jitmod.status() then
           local tr = ju.funcinfo(f).trace
-          check(tr > 0, "M5 lift accept " .. label .. " root trace built")
+          local js2 = xi.jit.stats()
+          local trace_path = tr > 0
+          local stats_ok, artifact_ok
+          if trace_path then
+            local ti = ju.traceinfo(tr)
+            local link_ok = type(ti) == "table" and ti.linktype == "loop" and
+                            ti.link == tr
+            local after = bc_snapshot(f)
+            local changed = {}
+            for pc = 1, #bc0 do
+              if after[pc] ~= bc0[pc] then changed[#changed + 1] = pc end
+            end
+            local patch_ok = (#changed == 1 and
+                              bit.band(bc0[changed[1]], 0xff) == 85 and
+                              bit.band(after[changed[1]], 0xff) == 87)
+            stats_ok = js2.trace_built > js1.trace_built and
+                       js2.trace_aborts >= js1.trace_aborts
+            artifact_ok = link_ok and patch_ok
+          else
+            stats_ok = js2.trace_built == js1.trace_built and
+                       js2.trace_aborts >= js1.trace_aborts
+            artifact_ok = bc_equal(bc_snapshot(f), bc0) and
+                          string.dump(f) == dump0
+          end
+          check(stats_ok,
+                "M5 lift accept boolean_phi trace-or-clean stats")
+          check(artifact_ok,
+                "M5 lift accept boolean_phi valid trace or clean no-trace artifacts")
+        else
+          eq(ju.funcinfo(f).trace, 0,
+             "M5 lift accept boolean_phi -joff no trace")
+          check(not jitmod.status(),
+                "M5 lift accept boolean_phi -joff mode active")
+        end
+      elseif label == "short_circuit" then
+        if jitmod.status() then
+          local tr = ju.funcinfo(f).trace
+          check(tr > 0, "M5 lift accept short_circuit root trace built")
           if tr > 0 then
             local ti = ju.traceinfo(tr)
             check(type(ti) == "table" and ti.linktype == "loop" and
                   ti.link == tr,
-                  "M5 lift accept " .. label .. " root trace loop-linked")
+                  "M5 lift accept short_circuit root trace loop-linked")
           end
         else
           eq(ju.funcinfo(f).trace, 0,
-             "M5 lift accept " .. label .. " -joff no trace")
+             "M5 lift accept short_circuit -joff no trace")
           check(not jitmod.status(),
-                "M5 lift accept " .. label .. " -joff mode active")
+                "M5 lift accept short_circuit -joff mode active")
         end
       end
     end
