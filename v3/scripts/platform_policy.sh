@@ -24,6 +24,104 @@ if [ ! -f "$MANIFEST" ]; then
   exit 2
 fi
 
+validate_manifest() {
+  awk -F '\t' '
+    function err(msg) {
+      print "platform_policy: invalid manifest line " NR ": " msg > "/dev/stderr"
+      errors++
+    }
+    BEGIN {
+      expected_header = "#   id\tarch_token\tpolicy_status\timplemented\tbackend\trequired_features\tnotes\tcapability_id\tcapability_status\tcapability_implemented\tprobe"
+      header_found = 0
+      data_rows = 0
+    }
+    {
+      raw = $0
+      trimmed = raw
+      sub(/^[ \t]+/, "", trimmed)
+      if (trimmed == "") next
+      if (trimmed ~ /^#/) {
+        if (raw == expected_header) header_found = 1
+        next
+      }
+      data_rows++
+      if (NF != 11) {
+        err("expected 11 tab-separated fields, got " NF)
+        next
+      }
+      if ($1 == "") err("empty id")
+      if ($2 == "") err("empty arch_token")
+      if ($3 !~ /^(baseline_planned|baseline_provisional|baseline_active|deprecated_by_policy)$/)
+        err("invalid policy_status \"" $3 "\"")
+      if ($4 !~ /^[0-9]+$/) err("invalid implemented value \"" $4 "\"")
+      if ($10 !~ /^[0-9]+$/) err("invalid capability_implemented value \"" $10 "\"")
+      if ($8 == "") err("empty capability_id")
+      if ($9 !~ /^(planned_unimplemented|not_applicable|implemented)$/)
+        err("invalid capability_status \"" $9 "\"")
+      if ($11 == "") err("empty probe")
+      if ($1 != "") {
+        if ($1 in seen_id) err("duplicate id \"" $1 "\"")
+        else seen_id[$1] = 1
+      }
+      if ($2 != "") {
+        if ($2 in seen_arch) err("duplicate arch_token \"" $2 "\"")
+        else seen_arch[$2] = 1
+      }
+      if ($8 != "" && $8 != "-") {
+        if ($8 in seen_cid) err("duplicate capability_id \"" $8 "\"")
+        else seen_cid[$8] = 1
+      }
+      if ($3 ~ /^baseline_/) {
+        if ($8 == "-") err("baseline row must define capability_id")
+        if ($9 == "not_applicable") err("baseline row cannot have capability_status=not_applicable")
+        if ($11 == "none") err("baseline row must define probe")
+        if (($3 == "baseline_planned" || $3 == "baseline_provisional") && $4 != "0")
+          err("policy_status " $3 " requires implemented=0, got " $4)
+      }
+      if ($3 == "deprecated_by_policy") {
+        if ($8 != "-") err("obsolete row capability_id must be \"-\"")
+        if ($9 != "not_applicable") err("obsolete row capability_status must be not_applicable")
+        if ($10 != "0") err("obsolete row capability_implemented must be 0")
+        if ($4 != "0") err("obsolete row implemented must be 0")
+        if ($11 != "none") err("obsolete row probe must be none")
+      }
+      if ($9 == "planned_unimplemented") {
+        if ($8 == "-") err("planned_unimplemented row must define capability_id")
+        if ($4 != "0") err("planned_unimplemented requires implemented=0, got " $4)
+        if ($10 != "0") err("planned_unimplemented requires capability_implemented=0, got " $10)
+      }
+      if ($9 == "not_applicable") {
+        if ($8 != "-") err("capability_status=not_applicable requires capability_id \"-\"")
+        if ($10 != "0") err("capability_status=not_applicable requires capability_implemented=0")
+      }
+      if ($9 == "implemented") {
+        if ($8 == "-") err("capability_status=implemented requires capability_id")
+        if ($10 == "0") err("capability_status=implemented requires capability_implemented!=0")
+        if ($4 == "0") err("capability_status=implemented requires implemented!=0")
+      }
+    }
+    END {
+      if (!header_found) {
+        print "platform_policy: invalid manifest: missing or malformed 11-field header" > "/dev/stderr"
+        errors++
+      }
+      if (data_rows == 0) {
+        print "platform_policy: invalid manifest: no data rows" > "/dev/stderr"
+        errors++
+      }
+      if (errors > 0) {
+        print "platform_policy: manifest schema validation failed (" errors " error(s)): " FILENAME > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' "$MANIFEST" || {
+    echo "platform_policy: refusing to use malformed manifest: $MANIFEST" >&2
+    exit 2
+  }
+}
+
+validate_manifest
+
 field() { # line index(1-based)
   printf '%s\n' "$1" | cut -f"$2"
 }

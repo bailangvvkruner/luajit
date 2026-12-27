@@ -94,6 +94,79 @@ case "$CAP" in
 esac
 if "$POLICY" list | grep -q '^x64-v3'; then pass "list shows x64-v3"; else fail "list missing x64-v3"; fi
 
+# 2b. Manifest schema validation: malformed/tampered/duplicate manifests must
+# fail closed in isolated copies (never mutate the real manifest).
+BADROOT="$TMP/badmanifest"
+mkdir -p "$BADROOT/v3/scripts" "$BADROOT/v3"
+cp "$POLICY" "$BADROOT/v3/scripts/platform_policy.sh"
+BADPOLICY="$BADROOT/v3/scripts/platform_policy.sh"
+BADMAN="$BADROOT/v3/platform_baseline.tsv"
+
+# Truncated row (7 fields instead of 11).
+awk -F '\t' 'BEGIN{OFS="\t"} /^x64-v3/{print $1,$2,$3,$4,$5,$6,$7; next} {print}' "$MANIFEST" > "$BADMAN"
+CAPOUT="$("$BADPOLICY" capabilities 2>&1)"; CAPRC=$?
+LISTOUT="$("$BADPOLICY" list 2>&1)"; LISTRC=$?
+if [ "$CAPRC" -ne 0 ] && [ "$LISTRC" -ne 0 ] &&
+   printf '%s\n' "$CAPOUT" | grep -q 'invalid manifest'; then
+  pass "malformed/truncated manifest rejected by capabilities and list"
+else
+  fail "malformed/truncated manifest was not rejected (capabilities rc=$CAPRC list rc=$LISTRC)"
+  printf '%s\n' "$CAPOUT" | tail -5 | sed 's/^/  /'
+fi
+
+# Comment-only/headerless manifest.
+printf '# comment only\n' > "$BADMAN"
+CAPOUT="$("$BADPOLICY" capabilities 2>&1)"; CAPRC=$?
+if [ "$CAPRC" -ne 0 ] && printf '%s\n' "$CAPOUT" | grep -q 'invalid manifest'; then
+  pass "comment-only manifest rejected by capabilities"
+else
+  fail "comment-only manifest was not rejected (rc=$CAPRC)"
+  printf '%s\n' "$CAPOUT" | tail -5 | sed 's/^/  /'
+fi
+
+# Tampered baseline row: implemented=1 and capability_implemented=1 while
+# capability_status remains planned_unimplemented.
+awk -F '\t' 'BEGIN{OFS="\t"} /^x64-v3/{$4=1; $10=1} {print}' "$MANIFEST" > "$BADMAN"
+CAPOUT="$("$BADPOLICY" capabilities 2>&1)"; CAPRC=$?
+C1OUT="$("$BADPOLICY" capability x64_v3 2>&1)"; C1RC=$?
+if [ "$CAPRC" -ne 0 ] && [ "$C1RC" -ne 0 ] &&
+   ! printf '%s\n%s\n' "$CAPOUT" "$C1OUT" | grep -Eq 'implemented=1|target_implemented=1'; then
+  pass "tampered implemented=1/capability_implemented=1 manifest rejected"
+else
+  fail "tampered implemented=1 manifest was not rejected (rc=$CAPRC/$C1RC)"
+  printf '%s\n' "$CAPOUT" | tail -5 | sed 's/^/  /'
+fi
+
+# Tampered target implemented=1 only.
+awk -F '\t' 'BEGIN{OFS="\t"} /^x64-v3/{$4=1} {print}' "$MANIFEST" > "$BADMAN"
+C1OUT="$("$BADPOLICY" capability x64_v3 2>&1)"; C1RC=$?
+if [ "$C1RC" -ne 0 ] && ! printf '%s\n' "$C1OUT" | grep -Eq 'implemented=1|target_implemented=1'; then
+  pass "tampered target implemented=1 rejected"
+else
+  fail "tampered target implemented=1 was not rejected (rc=$C1RC)"
+  printf '%s\n' "$C1OUT" | tail -5 | sed 's/^/  /'
+fi
+
+# Tampered capability_implemented=1 only.
+awk -F '\t' 'BEGIN{OFS="\t"} /^x64-v3/{$10=1} {print}' "$MANIFEST" > "$BADMAN"
+C1OUT="$("$BADPOLICY" capability x64_v3 2>&1)"; C1RC=$?
+if [ "$C1RC" -ne 0 ] && ! printf '%s\n' "$C1OUT" | grep -Eq 'implemented=1|target_implemented=1'; then
+  pass "tampered capability_implemented=1 rejected"
+else
+  fail "tampered capability_implemented=1 was not rejected (rc=$C1RC)"
+  printf '%s\n' "$C1OUT" | tail -5 | sed 's/^/  /'
+fi
+
+# Duplicate row (duplicate id/arch/capability_id).
+{ cat "$MANIFEST"; awk -F '\t' '/^arm64-crypto/{print}' "$MANIFEST"; } > "$BADMAN"
+CAPOUT="$("$BADPOLICY" capabilities 2>&1)"; CAPRC=$?
+if [ "$CAPRC" -ne 0 ] && printf '%s\n' "$CAPOUT" | grep -q 'duplicate'; then
+  pass "duplicate manifest row rejected"
+else
+  fail "duplicate manifest row was not rejected (rc=$CAPRC)"
+  printf '%s\n' "$CAPOUT" | tail -5 | sed 's/^/  /'
+fi
+
 # 3. Build-time rejection and override behavior in an isolated copy.
 mkdir -p "$TMP/copy"
 cp -R "$ROOT/src" "$ROOT/dynasm" "$ROOT/Makefile" "$TMP/copy/" || { echo "FAIL copy tree"; exit 2; }
