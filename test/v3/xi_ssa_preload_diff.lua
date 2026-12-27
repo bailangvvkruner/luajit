@@ -6,13 +6,13 @@
 -- default and -joff modes.
 --
 -- Protocol/evidence: v3/docs/XI_SSA_PRELOAD_PROOF.md.
--- Known candidate defects exposed by this harness (D1/D2 in proof):
---   D1: template-table fingerprint hashes internal asize/hmask/physical node
---       order instead of canonical contents -> valid-blob false rejection
---       after string.dump/load and content-preserving capacity changes.
---   D2: verifier accepts unaccounted payload instructions (no block-range
---       coverage check) when counts/layout/CRC are adjusted.
--- The harness fails nonzero when any check fails (including D1/D2).
+-- Regression checks for the initial candidate defects D1/D2 (see proof):
+--   D1: template-table fingerprint must hash canonical contents, independent
+--       of internal asize/hmask/physical node layout (string.dump/load and
+--       content-preserving capacity changes).
+--   D2: verifier must reject unaccounted payload instructions (block-range
+--       coverage required) when counts/layout/CRC are adjusted.
+-- The harness fails nonzero when any check fails, including D1/D2 regressions.
 
 local unpack_fn = unpack or table.unpack
 local loadstring_fn = loadstring or function(s, n) return load(s, n) end
