@@ -690,8 +690,17 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   3. `src/lj_meta.c`：ARM64 `LJ_DUALNUM=1` 下 FFI bitop 的 Lua number 操作数
      改用 `numberVnum()`，修复 `uint64_t` shift 等错误结果。
   4. `src/lj_xi.c`：`#if LJ_DUALNUM` 下 XI ADD/SUB/MUL/MOD 保留整数快路径
-     （含 `lj_vm_modi` 同语义 floor mod、int32 溢出回退 double）与 UNM 特例，
-     修复 `0 * -1` 的 `-0.0` 与双数模式差异；x64 单数模式不变。
+     （含 `lj_vm_modi` 同语义 floor mod、int32 溢出回退 double）与 UNM 特例；
+     后续只读审计发现 integral `XI_C_NUM` 常量仍被统一物化为 double，导致
+     整数变量与整型常量混合运算（如 `a * -1`）符号零/子类型与 VM 不一致，
+     已由 follow-up `978b810b` 在 dual-number 下按 parser/proto 归一化规则
+     将 int32 常量物化为 int TValue（排除 `+-0`），并在
+     `test/v3/xi_ssa_m0.lua` 增加整数/常量混合差分测试；ARM64 QEMU 在
+     epoch `1798368240` 重新 clean build（0 warnings/errors、`LuaJIT
+     2.1.1798368240`、sha `94fbf6be…3e46`）+ `run.sh` 116/116 RC=0、M0/M1/
+     M2/preload/M3/M4 差分 13410/8442/5262/1131/918/2046 双模式 PASS
+     （`qemu_arm64_91_audit_fix_build.log`/`92_audit_fix_runsh.log`）；x64
+     单数模式不变。
   5. `test/v3/serializer_buffer.lua`/`test/v3/xi_ssa_preload_diff.lua`：按
      `jit.arch == "arm64"` 适配 dual-number `SER_TAG_INT` 与原型指纹 tag 3/int32
      期望；生产 serializer/format 未改。
@@ -705,6 +714,19 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   PASS）。日志 `qemu_arm64_88_x64_final_checks.log`/`qemu_arm64_89_verifyb_x64.log`；
   该复核为 lead 使用 verifier harness 执行，历史独立 integrated 证明仍见
   `PLATFORM_B_PROOF.md` §8。
+- **后续只读审计修复（`v3/qemu-arm64-audit-fix`，`978b810b` + docs/scripts）**：
+  修复 XI dual-number 整型常量物化（见上 item 4）；修正 `ARM64_QEMU_VALIDATION.md`
+  中 dispatch layout 变更表述与 `verify_platform_b.sh` epoch 覆盖说明；`doc_check.sh`
+  新增 `ARM64_QEMU_VALIDATION.md`/`ROUTE_REVIEW.md` 必需文档检查及非 proof 文档
+  的过期“无 ARM64/RV64 runtime validation”声明扫描。该 follow-up 树（源码/测试
+  `978b810b`）以 `.relver=1798368240`/`SOURCE_DATE_EPOCH=1798368240`/
+  `V3_VERIFY_EXPECT_EPOCH=1798368240` 在干净一次性 base 容器复跑 verifier harness
+  **pass=167 fail=0**（clean x64 build 0 warnings/errors、`LuaJIT 2.1.1798368240`、
+  binary sha `2cbe3c1b…295d`、`run.sh` 116/116、policy 72/0、matrix 60/3/0、
+  crossbuild 4/1/0、doc_check 0、gate PASS；`qemu_arm64_93_audit_fix_verifyb_x64.log`；
+  `lj3-qemu-arm64-fix` 已清理，`qemu_arm64_94_audit_fix_cleanup.log`）。历史独立
+  integrated 证明（`PLATFORM_B_PROOF.md` §8）保持原记录；harness 默认 epoch
+  `1798360141` 仍对应 `06c69c17` 快照。
 - **诚实限制**：QEMU user-mode 非物理 ARM64 硬件；ARM64 QEMU 未跑 ASan/UBSan；
   `LUAJIT_ENABLE_CHECKHOOK`/strict zero-UB 未测；仅现有 provisional arm64 后端，
   `arm64-crypto` 仍 `implemented=0` 且无 CPU feature detection/codegen；RV64 未构建/

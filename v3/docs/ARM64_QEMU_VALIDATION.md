@@ -14,11 +14,16 @@ hardware validation.
 
 The work was done on branch `v3/qemu-arm64-runtime` (based on `v3-integ`
 `9990ca23`), code/test fix commit `f6fbcfe1`, plus this document and the
-related status updates. All builds/tests ran inside a remote Docker container
-created from `owbuild-builder:bookworm` with workspace
-`/data/openwrt-build/workspaces/luajit3_qemu_arm64`; no local compilation was
-performed and all remote commands were wrapped in serial `flock` with
-`timeout` applied inside the remote shell.
+related status updates. A post-QEMU audit follow-up on branch
+`v3/qemu-arm64-audit-fix` (based on `v3-integ` `267875c6`) added code/test
+commit `978b810b` for dual-number XI constant materialization (details below;
+validated on the fresh ARM64 QEMU build with epoch `1798368240`). All
+builds/tests ran inside remote Docker containers created from
+`owbuild-builder:bookworm` with workspaces
+`/data/openwrt-build/workspaces/luajit3_qemu_arm64` (initial) and
+`/data/openwrt-build/workspaces/luajit3_qemu_arm64_fix` (follow-up); no local
+compilation was performed and all remote commands were wrapped in serial
+`flock` with `timeout` applied inside the remote shell.
 
 ## Environment and build
 
@@ -81,6 +86,26 @@ exec qemu-aarch64-static -L /usr/aarch64-linux-gnu /workspace/src/luajit "$@"
   `a0b86bc515d8589616c24b06b16a407a5452d9b455b690e749f69cae57b08035`); the
   committed candidate audit script is unchanged and retains its historical
   candidate-pinned hashes, as documented by the integrated M4 re-verification.
+- **Post-QEMU audit follow-up (`978b810b`, branch `v3/qemu-arm64-audit-fix`)**:
+  a read-only audit found that XI lowering stores all numeric constants as
+  `XI_C_NUM` doubles and `xi_set_const()` always materialized them with
+  `setnumV()`. On dual-number ARM64, integral int32 proto constants are
+  integer TValues, so expressions with an integer variable and an integral
+  constant (for example `a * -1` with `a = 0`) differed in subtype/sign of
+  zero even though both-int operands worked. `978b810b` materializes
+  `XI_C_NUM` constants as int32 TValues under `#if LJ_DUALNUM` when they pass
+  `lj_num2int_check` and are not `+-0` (matching the dual-number parser/proto
+  normalization), and adds mixed integer/constant differential coverage to
+  `test/v3/xi_ssa_m0.lua`. Fresh ARM64 QEMU validation at epoch `1798368240`:
+  clean cross build RC=0, 0 warnings/0 errors, `LuaJIT 2.1.1798368240`,
+  AArch64 ELF SHA-256
+  `94fbf6beb98ee83fd048b034c096d670d67f04abd2ee5759039c5137c8903e46`;
+  `test/v3/xi_ssa_m0.lua` PASS in JIT and `-joff` modes; full
+  `test/v3/run.sh` **58 scripts ×2 = 116 calls RC=0 / 0 FAIL** with the same
+  differential counts (M0 `13410`, M1 `8442`, M2 `5262`, preload `1131`,
+  M3 `918`, M4 `2046`). Logs:
+  `qemu_arm64_91_audit_fix_build.log`,
+  `qemu_arm64_92_audit_fix_runsh.log`.
 
 ## Final integrated-tree checks (lead re-check)
 
@@ -100,20 +125,37 @@ following final checks were run on the synced tree:
   QEMU evidence plus remaining RV64/arm64-crypto non-claims; technical build,
   runtime, policy, matrix, crossbuild and gate checks were not relaxed) was
   run in a clean one-off `owbuild-builder:bookworm` container (no cross
-  compiler/QEMU installed) on the final synced tree with the same epoch:
+  compiler/QEMU installed) on the final synced tree with epoch `1798365774`
+  (`.relver`, `SOURCE_DATE_EPOCH` and `V3_VERIFY_EXPECT_EPOCH` overridden):
   **pass=167 fail=0**, including clean build 0 warnings/errors, `run.sh` 116
   calls, matrix 60/3/0, crossbuild default 4/1/0 (arm64 static only without
   toolchain), `doc_check.sh` 0 failures and full `gate.sh` (selfhost + v3 JIT +
   test/v3 + docs) PASS. This is a lead re-run using the verifier harness; the
   historical independent integrated verification remains recorded in
   `PLATFORM_B_PROOF.md` §8. The isolated one-off container exited and was
-  removed.
+  removed. The harness default expected epoch remains the historical
+  integrated snapshot `1798360141`; running it on this later tree requires
+  materializing `.relver` and setting `SOURCE_DATE_EPOCH` plus
+  `V3_VERIFY_EXPECT_EPOCH` to the tree's epoch (for the 1798365774 re-run and
+  the follow-up fix run below, the epoch override was passed explicitly; the
+  harness header documents this).
+- The follow-up audit-fix tree (docs/scripts updated, source/test at
+  `978b810b`) was re-checked with the same harness in a clean one-off
+  `owbuild-builder:bookworm` container using `.relver=1798368240`,
+  `SOURCE_DATE_EPOCH=1798368240` and
+  `V3_VERIFY_EXPECT_EPOCH=1798368240`: **pass=167 fail=0**, with clean x64
+  build 0 warnings/errors, `LuaJIT 2.1.1798368240`, binary SHA-256
+  `2cbe3c1b65bb32cc1a200a298d6f9807a697117632510beefcb07f2c369b295d`,
+  `run.sh` 58×2=116 RC=0, policy 72/0, matrix 60/3/0, crossbuild default
+  4/1/0, `doc_check.sh` 0 failures and gate PASS (log
+  `qemu_arm64_93_audit_fix_verifyb_x64.log`).
 - Logs: `/workspace/luajit3/coord/qemu_arm64_88_x64_final_checks.log`,
   `/workspace/luajit3/coord/qemu_arm64_89_verifyb_x64.log`.
 
 ## Defects found and fixed on ARM64
 
-All fixes are confined to `f6fbcfe1` (plus docs/count/status updates):
+All fixes are confined to `f6fbcfe1` and the post-QEMU audit follow-up
+`978b810b` (plus docs/script/status updates):
 
 1. **Appended extended normal opcode dispatch ranges** (`src/lj_dispatch.c`,
    `src/lj_dispatch.h`). Stage B/earlier non-x64 work appended
@@ -125,8 +167,11 @@ All fixes are confined to `f6fbcfe1` (plus docs/count/status updates):
    crashed or returned a wrong result). Fixed by making the static dispatch
    window cover `BC__MAX` normal slots and splitting call-hook updates into
    `[BC_FUNCF, BC_IDIV)` function/header fast-function slots and
-   `[BC__MAX, GG_LEN_DDISP)` ASM fast-function pseudo-opcodes. No dispatch
-   layout or bytecode format change was introduced.
+   `[BC__MAX, GG_LEN_DDISP)` ASM fast-function pseudo-opcodes. Bytecode
+   format/opcode numbers were unchanged, but `GG_LEN_SDISP`/`GG_LEN_DISP` (and
+   therefore the dispatch table size / `GG_State` layout after the dispatch
+   arrays) increased by three entries; this intentional dispatch-layout change
+   matches the x64 VM's existing `BC_FUNCF`/`BC_IDIV`/`BC__MAX` handling.
 2. **ARM64 trace-exit hook dispatch stale `TMP1`** (`src/vm_arm64.dasc`,
    `vm_exit_interp` hotcall/ins-hook block). After normal trace exit while a
    debug hook was active, the ARM64 block jumped to the normal dispatch path
@@ -143,15 +188,20 @@ All fixes are confined to `f6fbcfe1` (plus docs/count/status updates):
    << 4` and related bit operations produced wrong values on ARM64. Fixed by
    reading operands with `numberVnum()` (which handles both integer and
    double TValues) before converting to `uint64_t`.
-4. **XI-SSA dual-number arithmetic/unm** (`src/lj_xi.c`, under
-   `#if LJ_DUALNUM`). The XI interpreter folded numeric ops to doubles and
-   stored `setnumV`, whereas the dual-number VM preserves integer results for
-   int operands (including `0 * -1` producing integer `0` rather than `-0.0`,
-   and floor-mod integer semantics via `lj_vm_modi`). Added guarded integer
-   fast paths for ADD/SUB/MUL/MOD and int32-safety overflow fallback, plus UNM
+4. **XI-SSA dual-number arithmetic/unm and constant subtype** (`src/lj_xi.c`,
+   under `#if LJ_DUALNUM`; completed by audit follow-up `978b810b`). The XI
+   interpreter originally folded numeric ops to doubles and stored `setnumV`,
+   whereas the dual-number VM preserves integer results for int operands
+   (including integer `+0` from `a * -1`/`a * 0` cases rather than `-0.0`, and
+   floor-mod integer semantics via `lj_vm_modi`). `f6fbcfe1` added guarded
+   integer fast paths for ADD/SUB/MUL/MOD, int32 overflow fallback, and UNM
    special cases (`0` -> `-0.0`, `INT32_MIN` -> `2147483648.0`, otherwise int
-   negation). DIV remains floating-point as in the VM; single-number x64 is
-   unchanged by the `#if`.
+   negation). The audit then found mixed integer/constant cases still differed
+   because `XI_C_NUM` constants were always materialized as doubles;
+   `978b810b` now preserves int32 constant subtype on dual-number builds via
+   `lj_num2int_check` (excluding `+-0`), matching parser/proto normalization.
+   DIV remains floating-point as in the VM; `xi_ssa_m0.lua` has mixed
+   integer/constant tests; single-number x64 is unchanged by the `#if`.
 5. **Dual-number test expectations** (`test/v3/serializer_buffer.lua`,
    `test/v3/xi_ssa_preload_diff.lua`). The C serializer writes
    `SER_TAG_INT` for integer TValues on dual-number builds, and canonical
@@ -189,10 +239,16 @@ Raw logs are kept outside the repository under
 `qemu_arm64_86_final_clean_runsh.log`,
 `qemu_arm64_87_x64_regression.log`,
 `qemu_arm64_88_x64_final_checks.log`,
-`qemu_arm64_89_verifyb_x64.log`, `qemu_arm64_90_cleanup.log`). After final
-validation the container `lj3-qemu-arm64` was removed; the remote `docker ps
--a` showed only pre-existing unrelated exited containers, the host `/proc`
-scan reported `HOST_PROC_MATCHES=0`, and no `src/luajit`/QEMU processes were
-left running. When running any remote validation, put `timeout` inside the
-remote command and wrap the invocation with the shared serial lock so local
-client timeout cannot leave an orphan container consuming CPU.
+`qemu_arm64_89_verifyb_x64.log`, `qemu_arm64_90_cleanup.log`,
+`qemu_arm64_91_audit_fix_build.log`,
+`qemu_arm64_92_audit_fix_runsh.log`,
+`qemu_arm64_93_audit_fix_verifyb_x64.log`,
+`qemu_arm64_94_audit_fix_cleanup.log`,
+`qemu_arm64_95_audit_fix_proc_check.log`). After final validation the containers
+`lj3-qemu-arm64` and `lj3-qemu-arm64-fix` were removed; the post-cleanup host
+`/proc` scan (`qemu_arm64_95_audit_fix_proc_check.log`) reported
+`HOST_PROC_MATCHES=0` and `DOCKER_PS_RELATED=0`, and no `src/luajit`/QEMU
+processes were left running (unrelated host builds from other workspaces were
+not touched). When running any remote validation, put `timeout`
+inside the remote command and wrap the invocation with the shared serial lock
+so local client timeout cannot leave an orphan container consuming CPU.

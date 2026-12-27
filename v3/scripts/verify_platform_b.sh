@@ -10,10 +10,18 @@
 #   provisional ARM64 QEMU runtime validation; the documentation honesty
 #   checks below were updated to require truthful ARM64 QEMU evidence and
 #   retained RV64/arm64-crypto non-claims instead of stale "no ARM64/RV64
-#   runtime validation" wording.
+#   runtime validation" wording. The later v3/qemu-arm64-audit-fix branch
+#   (on 267875c6) adds code/test fix 978b810b (XI dual-number constant
+#   subtype) and docs/script updates.
 #   Base dab1c711 on v3-integ. Historical candidate PASS (164 checks) is
-#   preserved in v3/docs/PLATFORM_B_PROOF.md; this harness default targets the
-#   integrated tree while retaining V3_VERIFY_EXPECT_EPOCH override for history.
+#   preserved in v3/docs/PLATFORM_B_PROOF.md; this harness default expected
+#   epoch 1798360141 targets the historical integrated 06c69c17 snapshot.
+#   Later trees (including the ARM64/QEMU follow-ups) must pass the epoch
+#   override explicitly, e.g. for source epoch 1798368240:
+#     printf '%s\n' 1798368240 > .relver
+#     SOURCE_DATE_EPOCH=1798368240 V3_VERIFY_EXPECT_EPOCH=1798368240 \
+#       V3_JOBS=8 bash v3/scripts/verify_platform_b.sh
+#   The override is also retained for historical a0032a3f/760fba53 trees.
 #
 # This harness is verifier-owned. It does not modify implementation-owned
 # sources, manifest, policy scripts, docs or tests. It builds in the current
@@ -22,8 +30,13 @@
 # It prints PASS/FAIL per check and exits nonzero on any failed check.
 #
 # Typical remote use (exclusive workspace, numeric .relver materialized):
+#   Historical integrated 06c69c17 snapshot (default epoch):
 #   printf '%s\n' 1798360141 > .relver
 #   SOURCE_DATE_EPOCH=1798360141 V3_JOBS=8 bash v3/scripts/verify_platform_b.sh
+#   Current ARM64/QEMU follow-up tree (explicit epoch override):
+#   printf '%s\n' 1798368240 > .relver
+#   SOURCE_DATE_EPOCH=1798368240 V3_VERIFY_EXPECT_EPOCH=1798368240 V3_JOBS=8 \
+#     bash v3/scripts/verify_platform_b.sh
 #
 # Optional env:
 #   V3_JOBS=8                  make jobs (default 8)

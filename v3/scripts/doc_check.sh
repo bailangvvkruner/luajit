@@ -42,6 +42,8 @@ v3/docs/XI_SSA_PRELOAD_PROOF.md
 v3/docs/XI_SSA_M3.md
 v3/docs/XI_SSA_M3_PROOF.md
 v3/docs/XI_SSA_M4.md
+v3/docs/ARM64_QEMU_VALIDATION.md
+v3/docs/ROUTE_REVIEW.md
 v3/docs/SELFHOST_SEED_M0.md
 v3/docs/SELFHOST_SEED_M0_PROOF.md
 v3/docs/SELFHOST_SEED_M0B.md
@@ -130,6 +132,19 @@ if grep -q 'x86-32 multilib 运行验证' "$ROOT/README.md" 2>/dev/null; then
   fail_line "stale removed-backend claim (root README x86-32 multilib runtime validation)"
 else
   echo "PASS no stale claim: root README unqualified obsolete-backend runtime validation"
+fi
+stale_arm64_runtime="$(grep -RInE --include='*.md' --exclude='*_PROOF.md' -- \
+  'no ARM64/RV64 runtime (or QEMU )?validation|无 ARM64/RV64 运行期验证' \
+  "$ROOT/v3" "$ROOT/README.md" 2>/dev/null || true)"
+if [ -n "$stale_arm64_runtime" ]; then
+  stale_arm64_runtime="$(printf '%s\n' "$stale_arm64_runtime" | \
+    grep -vE 'Stage B itself|its own|当时|后续|历史|historical|previously' || true)"
+fi
+if [ -n "$stale_arm64_runtime" ]; then
+  fail_line "stale claim (unqualified no ARM64/RV64 runtime validation; non-proof docs):"
+  printf '%s\n' "$stale_arm64_runtime" | sed "s|^$ROOT/||" | sed 's/^/  /'
+else
+  echo "PASS no stale claim: unqualified no ARM64/RV64 runtime validation (non-proof docs)"
 fi
 scan_regex "stale M3-only JIT rejection message" 'XI IR is not eligible for M3 numeric-loop JIT|prototype has unsupported flags for M3 JIT'
 scan_regex "stale M3 independent-verification pending claim" 'M3 independent verification pending|independent verification pending at merge time|独立验证进行中|独立验证待完成|合并时独立验证待完成|独立验证进行中/完成后'
