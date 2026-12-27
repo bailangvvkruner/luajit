@@ -1,8 +1,11 @@
 # XI-SSA M4 independent verification proof
 
-Verifier branch: `v3/core-xi-m4-verify` (local; no remote publication).
-Verifier worktree: `/workspace/luajit3/wt_xi_m4_verify`.
-Exclusive remote workspace: `luajit3_verify_xi_m4`.
+Candidate verification branch: `v3/core-xi-m4-verify` (local; no remote
+publication), worktree `/workspace/luajit3/wt_xi_m4_verify`, exclusive remote
+workspace `luajit3_verify_xi_m4`.
+Integrated-tree verification branch: `v3/core-xi-m4-verify-integ` (local; no
+remote publication), worktree `/workspace/luajit3/wt_xi_m4_verify_integ`,
+exclusive remote workspace `luajit3_verify_xi_m4_integ`.
 Logs: `/workspace/luajit3/coord/xi_m4_verify_logs/`.
 
 ## Verdict
@@ -27,9 +30,11 @@ remote x64 Linux.**
   production defect. The verifier branch updated that harness truthfully to
   M4 messages while preserving all substantive M3 checks; it now passes both
   modes with identical stdout.
-- **Integrated-tree rerun:** not performed in this verification slice; the
-  integrated `v3-integ` tree remains unverified for M4 and is explicitly
-  pending.
+- **Integrated-tree rerun PASS:** integrated base commit
+  `ce48013e1eaf53cce7438d8a7a67c4a3eb74ff50` (epoch `1798359117`) PASS on
+  remote x64 for the closed M4 slice; see the integrated-tree section below.
+  The lead's later `06c69c17` commit is docs-only on top of `ce48013e` and was
+  not part of this worktree base.
 - **Remaining limits:** remote x64 Linux only; arm64/rv64 runtime behavior is
   unverified. No performance, zero-warmup, zero-bytecode or full LuaJIT 3.0
   claim is verified or made. ASan/UBSan run had 0 ASan/LSan findings and
@@ -209,7 +214,7 @@ inside the container.
 | `doc_check.sh` | `failures=0`, `DOC CHECK PASSED`; 58 scripts, xi 12, quick 56, ASan 59×2=118 | `18_aux_platform_doc_seed.log`, `23_final_doc_check.log` |
 | `seed_check.sh` | all seed checks passed, RC=0 | `18_aux_platform_doc_seed.log` |
 | ASan/UBSan selector | 59 files×2=118, `ASAN/UBSAN CHECKS PASSED`, 0 ASan/LSan, 2143 pre-existing recoverable UBSan lines; selfhost skipped by contract | `19_asan_ubsan.log` |
-| Integrated-tree (`v3-integ`) rerun | **PENDING** (not requested/performed in this slice) | — |
+| Integrated-tree (`v3-integ`) rerun | **PASS** at base `ce48013e`; see integrated-tree section (build 0 warnings, M4 2046, M3 918, trace 1343, source/docs 69, run.sh 116/0, doc_check 0) | `24`, `25`, `26`, `27`, `28` |
 
 ### H44 honest limits audit
 
@@ -242,6 +247,115 @@ inside the container.
   M3 diff update and independent M4 harness forward, and update candidate
   validation-record prose to describe the verifier branch's 116/0 run rather
   than the candidate-tree stale-M3-diff caveat. No production fix is requested.
-- **Remaining risks:** integrated-tree behavior unverified until a `v3-integ`
-  rerun; arm64/rv64 runtime unverified; performance/warmup/bytecode-execution
-  properties unclaimed; recover-mode UBSan tolerated by existing policy.
+- **Remaining risks:** integrated-tree behavior is re-verified PASS at base
+  `ce48013e` in the section below; arm64/rv64 runtime unverified;
+  performance/warmup/bytecode-execution properties unclaimed; recover-mode
+  UBSan tolerated by existing policy.
+
+
+---
+
+## Integrated-tree (`v3-integ`) re-verification
+
+**Verification base used:**
+`ce48013e1eaf53cce7438d8a7a67c4a3eb74ff50` (`fix(v3): close audit
+dependency/parse findings and add Stage B stale-doc guards`), commit epoch
+`1798359117`. Branch `v3/core-xi-m4-verify-integ`, worktree
+`/workspace/luajit3/wt_xi_m4_verify_integ`, exclusive remote workspace
+`luajit3_verify_xi_m4_integ`. Numeric `.relver=1798359117` was materialized
+inside the container. All remote build/test commands used `owbuild.py` under
+`timeout N flock /workspace/luajit3/run.lock -c ...`, serially; sync excluded
+`.git`, `*.o`, `src/luajit`, `*.a`.
+
+The lead announced `06c69c17` as a docs-only commit on top of `ce48013e` after
+this worktree had been created; this integrated verification snapshot remains
+based on `ce48013e` and did not verify `06c69c17`.
+
+### Integrated-tree verdict
+
+**Integrated tree `ce48013e` PASS on remote x64 Linux for the closed M4
+read-only table-load JIT slice; confirmed production defects: none.**
+
+### Integrated clean build and source identity
+
+- Clean remote sync/build: RC=0, 0 warning lines, 0 error lines, 0 rollback
+  lines; `LuaJIT 2.1.1798359117`; `src/luajit` SHA-256
+  `77b9f53e3fc8074dff78aa89316a14f30cfd5141840a38e20f4b67b4214b10b3`
+  (`24_integ_sync_build.log`, `25_integ_core.log`).
+- M4/M2 frozen files remain at their candidate hashes: `src/lj_xi.h`
+  `80a6dcd6d7536457cb467f18c8fdb776279de98fcac193d56882d422d06e91f7`,
+  `src/lj_xi.c`
+  `73db889a4d784c27532467dd54cdf50de7f3c067310b55333085d4c931d3cde6`,
+  `src/lj_xi_lower.c`
+  `4fccef2dae3f707235ffd70afa84390efd07031afd4145e9cc2df23a23b7ab86`,
+  `src/lj_xi_ser.c`
+  `72f0de945c23fc295fb712e25dd20b186e4dca70c54a1ce0ea08fbe0d1c5a43a`,
+  `src/lj_record.c`
+  `dedfd6900cee0f9d6c031665c31b594e7734252ace563bed1afe9aaf586db5e8`;
+  `LXIR_VERSION=4` unchanged.
+- Integrated changed files: `src/lj_xi_jit.c`
+  `8f8c3ce1db22097165f8c05943806636d73cfe7e5bc629c650c8637cc37c4a66` (diff
+  from candidate `7b0264f5` is only the no-JIT `UNUSED(pt);` line),
+  `src/lj_trace.c`
+  `6115ce9e1c686db6aa6d30024274200b4e3d54a3c7b4d719ac405d5b4eab5530`,
+  `src/lj_jit.h`
+  `9194b66b1c2ab3abaf1b851d96c033c76233778853212acde44b063568f18200`,
+  `src/Makefile.dep`
+  `f530bd75a36351809a906866ac10982fddcef80cd7488fd1cf4a43cb4ec62454`.
+
+### Integrated M4 scope and audit-fix integrity
+
+- M4 scope intact: `lj_xi.h`/`lj_xi_lower.c`/`lj_record.c` match candidate
+  hashes; `lj_xi_jit.c` has only the no-JIT `UNUSED(pt);` addition; M4
+  record/trace hooks (`lj_xi_jit_record_loop(J)`, `lj_xi_jit_root_blocked(J)`,
+  `lj_xi_jit_side_blocked(J)`, `lj_xi_jit_trace_stopped(J)`,
+  `lj_xi_jit_trace_aborted(J)`) are present after Stage B removal
+  (`M4_HOOKS_OK` in `27_integ_doc_audit.log`).
+- Audit dependency fix verified: `lj_xi.o` now depends on `lj_trace.h`,
+  `lj_jit.h`, `lj_dispatch.h`, `lj_traceerr.h`; `ljamalg.o` includes
+  `lj_xi_ser.c` (`MAKEFILE_DEP_XI_OK`, `MAKEFILE_DEP_AMALG_OK`).
+- Audit no-JIT fix verified: exactly one `UNUSED(pt);` at line 93 inside the
+  `#if !LJ_HASJIT` block (`UNUSED_PT_LINES=1`).
+- Audit doc guards verified: fail-closed `awk` requirement and Stage B stale
+  removed-backend scan strings are present (`DOC_CHECK_GUARDS_OK`), and
+  `doc_check.sh` passes with `failures=0` on the integrated tree.
+
+### Integrated-tree check results
+
+| Check | Result | Log |
+|---|---|---|
+| Clean sync/build | RC=0; 0 warning/error/rollback; `LuaJIT 2.1.1798359117`; binary SHA `77b9f53e...b10b3` | `24_integ_sync_build.log`, `25_integ_core.log` |
+| `_verify_selftest()` | `true`, RC=0 | `25_integ_core.log` |
+| Updated M3 differential | 918 checks, 0 failures both modes; identical stdout SHA `d2d0fe56987a10b4991e59e8bdb5e89a0e178e702b0caaf98a669f0043203deb` | `25_integ_core.log` |
+| Independent M4 differential | 2046 checks, 0 failures both modes; identical stdout SHA `0c76a3c71e04c975396921fca2bc1a182bc3c4f9b9b5a44837a38cfed141c0fc`; 350 lines each | `25_integ_core.log` |
+| Independent trace audit | 1343 checks, 0 failures | `25_integ_core.log` |
+| Independent source/docs audit | 69 checks, 0 failures | `27_integ_doc_audit.log`, `28_integ_final_doc_check.log` |
+| Full `sh test/v3/run.sh` | 58 JIT + 58 `-joff` = 116 invocations, RC=0, 0 failures | `26_integ_runsh.log` |
+| `bash v3/scripts/doc_check.sh` | `failures=0`, `DOC CHECK PASSED`; tree counts 58 scripts / xi 12 / ASan 59×2=118 | `27_integ_doc_audit.log`, `28_integ_final_doc_check.log` |
+| Integrated scope/audit-fix checks | M4 hooks, dependency entries, `UNUSED(pt)`, doc guards all PASS | `27_integ_doc_audit.log` |
+
+The committed `v3/verify_m4/source_docs_audit.sh` still contains candidate
+hash pins; because this integrated phase permits only verifier proof/track/log
+edits, the 69-check audit was run on the integrated tree with those four
+changed-file hash expectations supplied to a temporary remote copy (the
+committed script was not modified). All other 65 checks and the same 69-check
+count remained unchanged.
+
+Not rerun on the integrated tree (minimal integrated scope requested; historical
+candidate logs remain unchanged): 50-cycle repeat loops, ASan/UBSan selector,
+`matrix.sh`, `test_platform_policy.sh`, and `seed_check.sh`. No new arm64/rv64
+runtime, strict zero-UBSan, performance, zero-warmup, zero-bytecode or full
+LuaJIT 3.0 claim is made.
+
+### Integrated defects and limits
+
+- **Confirmed production defects:** none in the exercised integrated M4 slice.
+- **Non-blocking observation:** if the team wants the committed source/docs
+  audit script to pass directly on `v3-integ`, refresh its four candidate hash
+  pins to the integrated hashes recorded above; the verifier did not commit
+  that change because this phase restricted edits to proof/track/logs.
+- **Limits:** remote x64 Linux only; arm64/rv64 runtime untested; repeat,
+  matrix, platform-policy, seed and ASan/UBSan checks were not rerun on the
+  integrated tree; strict zero-UBSan, performance, zero-warmup, zero-bytecode
+  and full LuaJIT 3.0 are unclaimed. The later docs-only `06c69c17` commit was
+  not part of this worktree base.
