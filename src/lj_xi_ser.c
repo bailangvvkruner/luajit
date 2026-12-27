@@ -645,7 +645,8 @@ int lj_xi_ir_equal(const LXIR *a, const LXIR *b)
       a->nblocks != b->nblocks || a->ninsns != b->ninsns ||
       a->nphis != b->nphis || a->nphiargs != b->nphiargs ||
       a->npreds != b->npreds || a->nconsts != b->nconsts ||
-      a->ndefs != b->ndefs || a->nopargs != b->nopargs)
+      a->ndefs != b->ndefs || a->nopargs != b->nopargs ||
+      a->ndefslots != b->ndefslots || a->nloops != b->nloops)
     return 0;
   ab = xi_blocks(a); bb = xi_blocks(b);
   for (i = 0; i < a->nblocks; i++) {
@@ -694,6 +695,22 @@ int lj_xi_ir_equal(const LXIR *a, const LXIR *b)
   if (a->numparams &&
       memcmp(xi_paramreq(a), xi_paramreq(b), (size_t)a->numparams) != 0)
     return 0;
+  {
+    const XIDefSlot *ad = xi_defslots(a), *bd = xi_defslots(b);
+    for (i = 0; i < a->ndefslots; i++) {
+      if (ad[i].slot != bd[i].slot || ad[i].nslots != bd[i].nslots)
+	return 0;
+    }
+  }
+  {
+    const XILoop *al = xi_loops(a), *bl = xi_loops(b);
+    for (i = 0; i < a->nloops; i++) {
+      if (al[i].header != bl[i].header || al[i].latch != bl[i].latch ||
+	  al[i].loop_pc != bl[i].loop_pc ||
+	  al[i].entry_pc != bl[i].entry_pc || al[i].flags != bl[i].flags)
+	return 0;
+    }
+  }
   return 1;
 }
 

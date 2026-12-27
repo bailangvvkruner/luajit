@@ -913,7 +913,7 @@ do
     pm(co, 16, c[4] + 1, "count nphiargs mismatch", "layout")
     pm(co, 20, c[5] + 1, "count npreds mismatch", "layout")
     pm(co, 24, c[6] + 1, "count nconsts mismatch", "layout")
-    pm(co, 28, c[7] + 1, "count ndefs +1", "SSA")
+    pm(co, 28, c[7] + 1, "count ndefs +1", nil)
     pm(co, 28, 0, "count ndefs zero", nil)
     pm(co, 32, c[8] + 1, "count nopargs mismatch", "layout")
 
