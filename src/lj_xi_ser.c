@@ -22,7 +22,7 @@
 #include "lj_xi.h"
 
 #define XI_SER_MAGIC		0x31424958u	/* "XIB1" */
-#define XI_SER_FORMAT		1u
+#define XI_SER_FORMAT		2u
 #define XI_SER_HEADER_SIZE	48u
 
 static void xserr(char *err, size_t errsz, const char *msg)
@@ -477,7 +477,7 @@ static uint64_t rd_u64(XIRd *r)
 
 static uint32_t xi_ser_payload_size(const LXIR *xi, uint64_t *out)
 {
-  uint64_t pos = 9u * 4u;
+  uint64_t pos = 11u * 4u;
   pos += (uint64_t)xi->nblocks * 11u * 4u;
   pos += (uint64_t)xi->ninsns * 7u * 4u;
   pos += (uint64_t)xi->nphis * 4u * 4u;
@@ -486,6 +486,8 @@ static uint32_t xi_ser_payload_size(const LXIR *xi, uint64_t *out)
   pos += (uint64_t)xi->nconsts * 16u;
   pos += (uint64_t)xi->nopargs * 4u;
   pos += (uint64_t)xi->numparams;
+  pos += (uint64_t)xi->ndefslots * 8u;
+  pos += (uint64_t)xi->nloops * 20u;
   if (pos > (uint64_t)0xffffffffu || pos > (uint64_t)LJ_MAX_MEM)
     return 0;
   *out = pos;
@@ -500,6 +502,8 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   const XIPhi *phis;
   const uint32_t *phiargs, *preds, *opargs;
   const XIConst *consts;
+  const XIDefSlot *defslots;
+  const XILoop *loops;
   uint64_t payload64, total64;
   uint32_t payload_len, i, j;
   uint8_t *buf = NULL;
@@ -541,7 +545,9 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   preds = xi_preds(xi);
   consts = xi_consts(xi);
   opargs = xi_opargs(xi);
-  /* Payload: counts, arrays, constants, param guards. */
+  defslots = xi_defslots(xi);
+  loops = xi_loops(xi);
+  /* Payload: counts, arrays, constants, param guards, v4 metadata. */
   wr_u32(&w, xi->entry);
   wr_u32(&w, xi->nblocks);
   wr_u32(&w, xi->ninsns);
@@ -551,6 +557,8 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   wr_u32(&w, xi->nconsts);
   wr_u32(&w, xi->ndefs);
   wr_u32(&w, xi->nopargs);
+  wr_u32(&w, xi->ndefslots);
+  wr_u32(&w, xi->nloops);
   for (i = 0; i < xi->nblocks; i++) {
     const XIBlock *b = &blocks[i];
     wr_u32(&w, b->first_insn);
@@ -598,6 +606,18 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
     if (!w.ok || w.pos + 1 > w.len) { w.ok = 0; break; }
     w.p[w.pos++] = xi_paramreq(xi)[j];
   }
+  for (i = 0; i < xi->ndefslots; i++) {
+    wr_u32(&w, defslots[i].slot);
+    wr_u32(&w, defslots[i].nslots);
+  }
+  for (i = 0; i < xi->nloops; i++) {
+    const XILoop *lp = &loops[i];
+    wr_u32(&w, lp->header);
+    wr_u32(&w, lp->latch);
+    wr_u32(&w, lp->loop_pc);
+    wr_u32(&w, lp->entry_pc);
+    wr_u32(&w, lp->flags);
+  }
   if (!w.ok || w.pos != w.len) {
     lj_mem_free(G(L), buf, (size_t)total64);
     xserr(err, errsz, "XI serialization layout overflow");
@@ -620,7 +640,7 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
     wr_u32(&hw, xi->proto_sizekgc);
     wr_u32(&hw, xi->numparams);
     wr_u32(&hw, xi->framesize);
-    wr_u32(&hw, xi->flags);
+    wr_u32(&hw, 0u);  /* LXIR flags are transient and never serialized. */
     wr_u64(&hw, proto_hash);
     if (!hw.ok || hw.pos != XI_SER_HEADER_SIZE) {
       lj_mem_free(G(L), buf, (size_t)total64);
@@ -714,16 +734,18 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   uint32_t proto_sizebc, proto_sizekgc, numparams, framesize, lxflags;
   uint64_t proto_hash, stored_hash, expected64, total64;
   uint32_t entry, nblocks, ninsns, nphis, nphiargs, npreds;
-  uint32_t nconsts, ndefs, nopargs, i;
+  uint32_t nconsts, ndefs, nopargs, ndefslots, nloops, i;
   size_t pos;
   uint32_t off_blocks, off_insns, off_phis, off_phiargs, off_preds;
-  uint32_t off_consts, off_opargs, off_paramreq;
+  uint32_t off_consts, off_opargs, off_paramreq, off_defslots, off_loops;
   LXIR *xi = NULL;
   XIBlock *xb;
   XIInsn *xins;
   XIPhi *xph;
   uint32_t *xpa, *xpr, *xoa;
   XIConst *xco;
+  XIDefSlot *xds;
+  XILoop *xlp;
   if (out) *out = NULL;
   if (!pt || !data || size < XI_SER_HEADER_SIZE) {
     xserr(err, errsz, "truncated XI serialized blob");
@@ -765,7 +787,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     xserr(err, errsz, "XI blob payload length mismatch");
     return 0;
   }
-  if (payload_len < 9u * 4u) {
+  if (payload_len < 11u * 4u) {
     xserr(err, errsz, "truncated XI blob payload");
     return 0;
   }
@@ -798,18 +820,22 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   nconsts = rd_u32(&r);
   ndefs = rd_u32(&r);
   nopargs = rd_u32(&r);
+  ndefslots = rd_u32(&r);
+  nloops = rd_u32(&r);
   if (!r.ok ||
       nblocks < 1 || nblocks > LXIR_MAX_BLOCKS ||
       ninsns > LXIR_MAX_INSNS || nphis > LXIR_MAX_PHIS ||
       nphiargs > LXIR_MAX_PHIARGS || npreds > LXIR_MAX_PREDS ||
       nconsts > LXIR_MAX_CONSTS || ndefs > LXIR_MAX_DEFS ||
       nopargs > LXIR_MAX_OPARGS ||
+      ndefslots != ndefs ||
+      nloops > LXIR_MAX_LOOPS || nloops > nblocks * 2u ||
       npreds > nblocks * 2u ||
       framesize > 255u || numparams > framesize) {
     xserr(err, errsz, "XI blob count/layout out of limits");
     return 0;
   }
-  expected64 = 9u * 4u;
+  expected64 = 11u * 4u;
   expected64 += (uint64_t)nblocks * 11u * 4u;
   expected64 += (uint64_t)ninsns * 7u * 4u;
   expected64 += (uint64_t)nphis * 4u * 4u;
@@ -818,6 +844,8 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   expected64 += (uint64_t)nconsts * 16u;
   expected64 += (uint64_t)nopargs * 4u;
   expected64 += (uint64_t)numparams;
+  expected64 += (uint64_t)ndefslots * 8u;
+  expected64 += (uint64_t)nloops * 20u;
   if (expected64 != (uint64_t)payload_len) {
     xserr(err, errsz, "XI blob payload layout mismatch");
     return 0;
@@ -847,6 +875,12 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   pos = (pos + 7u) & ~(size_t)7u;
   off_paramreq = (uint32_t)pos;
   pos += (size_t)numparams;
+  pos = (pos + 7u) & ~(size_t)7u;
+  off_defslots = (uint32_t)pos;
+  pos += (size_t)ndefslots * sizeof(XIDefSlot);
+  pos = (pos + 7u) & ~(size_t)7u;
+  off_loops = (uint32_t)pos;
+  pos += (size_t)nloops * sizeof(XILoop);
   if (pos > (size_t)0xffffffffu || pos > (size_t)LJ_MAX_MEM) {
     xserr(err, errsz, "XI blob allocation too large");
     return 0;
@@ -871,6 +905,8 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   xi->nconsts = nconsts;
   xi->ndefs = ndefs;
   xi->nopargs = nopargs;
+  xi->ndefslots = ndefslots;
+  xi->nloops = nloops;
   xi->off_blocks = off_blocks;
   xi->off_insns = off_insns;
   xi->off_phis = off_phis;
@@ -879,6 +915,8 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   xi->off_consts = off_consts;
   xi->off_opargs = off_opargs;
   xi->off_paramreq = off_paramreq;
+  xi->off_defslots = off_defslots;
+  xi->off_loops = off_loops;
   xb = (XIBlock *)((char *)xi + off_blocks);
   xins = (XIInsn *)((char *)xi + off_insns);
   xph = (XIPhi *)((char *)xi + off_phis);
@@ -886,6 +924,8 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   xpr = (uint32_t *)((char *)xi + off_preds);
   xco = (XIConst *)((char *)xi + off_consts);
   xoa = (uint32_t *)((char *)xi + off_opargs);
+  xds = (XIDefSlot *)((char *)xi + off_defslots);
+  xlp = (XILoop *)((char *)xi + off_loops);
   for (i = 0; i < nblocks; i++) {
     XIBlock *b = &xb[i];
     b->first_insn = rd_u32(&r);
@@ -947,6 +987,23 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     }
     xi_paramreq_mut(xi)[i] = r.p[r.pos++];
   }
+  for (i = 0; i < ndefslots; i++) {
+    xds[i].slot = rd_u32(&r);
+    xds[i].nslots = rd_u32(&r);
+  }
+  for (i = 0; i < nloops; i++) {
+    XILoop *lp = &xlp[i];
+    lp->header = rd_u32(&r);
+    lp->latch = rd_u32(&r);
+    lp->loop_pc = rd_u32(&r);
+    lp->entry_pc = rd_u32(&r);
+    lp->flags = rd_u32(&r);
+  }
+  if (!r.ok) {
+    lj_mem_free(G(L), xi, (size_t)total64);
+    xserr(err, errsz, "truncated XI blob v4 metadata");
+    return 0;
+  }
   if (r.pos != payload_len) {
     lj_mem_free(G(L), xi, (size_t)total64);
     xserr(err, errsz, "XI blob trailing payload bytes");
@@ -956,6 +1013,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     lj_mem_free(G(L), xi, (size_t)total64);
     return 0;
   }
+  lj_xi_update_flags(L, pt, xi);
   *out = xi;
   return 1;
 }

@@ -16,12 +16,12 @@ coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
 Current code base for this document is `v3-integ` after the XI preload
-fix/harness, selfhost seed M0c, and platform baseline Stage A+C merges (with
-Stage C schema/capability fix `v3/platform-baseline-probe-fix`; docs/cleanup
-afterward). Counts below were measured directly from the current tree; runtime
-pass results are marked as reported by implementation/independent verification
-runs or the lead remote validation (historical snapshots are labeled with
-their commits).
+fix/harness, selfhost seed M0c, platform baseline Stage A+C merges (with Stage C
+schema/capability fix `v3/platform-baseline-probe-fix`), and the XI-SSA M3
+candidate merge (independent verification pending at merge time). Counts below
+were measured directly from the current tree; runtime pass results are marked as
+reported by implementation/independent verification runs or the lead remote
+validation (historical snapshots are labeled with their commits).
 
 Concurrency/lock/timeout expectations: the scripts are strictly serial
 internally and do not acquire a lock themselves. On a shared builder or CI
@@ -110,19 +110,20 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The current tree has **54 scripts**:
+`pattern_redos.lua`). The current tree has **56 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 + `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
 `global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
-`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 8
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 10
 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`,
-`xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`).
+`xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`,
+`xi_ssa_m3_diff`).
 The two internal benchmarks are `pattern_bench.lua` and
-`global_plus_microbench.lua`; default gate runs all 54 in both modes
-(108 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 52 in both
-modes (104 invocations) and prints `SKIP` lines for the two benchmarks.
+`global_plus_microbench.lua`; default gate runs all 56 in both modes
+(112 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 54 in both
+modes (108 invocations) and prints `SKIP` lines for the two benchmarks.
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
 default and `-joff` modes; mismatches fail the gate. `v3/tests/jit_*.lua` has
 **9 tests** at base (see section 2 order 5): they run in default and `-joff`
@@ -174,7 +175,7 @@ Modes:
 - Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
   `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
   `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
-  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 52 non-benchmark
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 54 non-benchmark
   `test/v3/*.lua` scripts in default + `-joff` (internal benchmarks print
   `SKIP`).
 
@@ -213,8 +214,8 @@ Notes:
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 55 files x 2 modes (110 invocations/
-  PASS expected on the current tree; including the eight `xi_ssa_*.lua` files).
+  the slow ~469s suite). This resolves to 57 files x 2 modes (114 invocations/
+  PASS expected on the current tree; including the ten `xi_ssa_*.lua` files).
   `ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and
   `dump_compat.lua` are covered by the normal gate only and are not selected by
   `asan.sh`.

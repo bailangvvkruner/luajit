@@ -62,14 +62,16 @@ coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 (see below).
 
 Current code tree for this README is `v3-integ` after the Preload fix/harness,
-selfhost seed M0c, and platform baseline Stage A+C merges (with Stage C
-schema/capability fix `v3/platform-baseline-probe-fix`; docs/cleanup afterward):
-`test/v3/` has **54 scripts** (52 correctness/wrapper scripts + 2
+selfhost seed M0c, platform baseline Stage A+C merges (with Stage C
+schema/capability fix `v3/platform-baseline-probe-fix`), and the XI-SSA M3
+candidate merge (independent verification pending at merge time):
+`test/v3/` has **56 scripts** (54 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
-`xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`), `v3/tests/jit_*.lua` has 9 JIT tests, and
+`xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`),
+`v3/tests/jit_*.lua` has 9 JIT tests, and
 `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
-`19_stack_tco.lua`; full suite ~469s). Default gate runs all 54 scripts in both modes (108 invocations) plus
-9 JIT tests in both modes; quick mode skips the two benchmarks (52 x 2 = 104) and
+`19_stack_tco.lua`; full suite ~469s). Default gate runs all 56 scripts in both modes (112 invocations) plus
+9 JIT tests in both modes; quick mode skips the two benchmarks (54 x 2 = 108) and
 selfhost by default. Arena `luajit3_test` is 11 tests and `luajit2_test` is
 reported as 508 passed when enabled.
 
@@ -205,9 +207,9 @@ executable binary the gate exits 2; test failures exit 1.
 `test/v3/*.lua` runs in default and `-joff` modes; deterministic tests require
 identical output across modes. Timing-based `pattern_redos.lua` and the two
 internal benchmarks are excluded from stdio equality (benchmarks are also
-skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 54-script breakdown is:
+skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 56-script breakdown is:
 syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
-ctfe 2, xi 8). `v3/tests/jit_*.lua` (9 files) run default and `-joff` with rc
+ctfe 2, xi 10). `v3/tests/jit_*.lua` (9 files) run default and `-joff` with rc
 checking only because several print mode-specific summaries.
 Wrappers/children launched by `global_plus_*`, `fix_global_plus.lua`, and
 `instr_assertdump.lua` propagate `V3_JIT_MODE`/`-joff`, use
@@ -388,13 +390,13 @@ captures recover-mode UBSan stderr would contaminate), instrumentation
 syntax `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
-host-only tests). On the current tree the selector resolves to 55 files x 2 modes
-(110 invocations / PASS expected; static selector count, seed M0b/M0c have
+host-only tests). On the current tree the selector resolves to 57 files x 2 modes
+(114 invocations / PASS expected; static selector count, seed M0b/M0c have
 separate H-T1–H-T8 and M0c loader checks). `ctfe_memory.lua`,
 `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`, and `dump_compat.lua` are
-covered by the normal gate only and are not selected by `asan.sh`; the eight
-`xi_ssa_*.lua` files (including `xi_ssa_preload_diff.lua`) are selected and
-included in the 55. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
+covered by the normal gate only and are not selected by `asan.sh`; the ten
+`xi_ssa_*.lua` files (including `xi_ssa_preload_diff.lua` and M3 tests) are
+selected and included in the 57. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
 `ASAN_DETECT_LEAKS=1` makes leak findings fail. UBSan recover-mode
 diagnostics are counted and tolerated unless `V3_ASAN_STRICT_UB=1`.
 
@@ -449,11 +451,11 @@ no secrets/caches are used. CI relies on apt/network access for toolchains.
   C harness against the copied build's `src/libluajit.a`, honoring
   `V3_TEST_CC`/`V3_TEST_CFLAGS` (set by `asan.sh`) and `TMPDIR`.
 - `gate.sh` runs `test/v3` and `v3/tests` whenever present; at final head
-  full gate keeps all 54 `test/v3` scripts including the 2 internal benchmarks
+  full gate keeps all 56 `test/v3` scripts including the 2 internal benchmarks
   and `run_gc_tests` wrapper, plus 9 `v3/tests/jit_*.lua` and 19 selfhost test
   files (16 guest + 3 host-only; full suite ~469s, gate defaults 300/900s). Quick mode
   (`ci.sh --quick`/`V3_QUICK=1` or `V3_CHECK_INTERNAL_BENCH=0`) skips the two
-  internal benchmarks with clear SKIP lines (52 scripts x 2 modes = 104).
+  internal benchmarks with clear SKIP lines (54 scripts x 2 modes = 108).
 - `doc_check.sh` passes on the final tree after `v3/docs-final-sync`; keep it enabled in
   the gate. Use `V3_CHECK_DOCS=0` only for focused local code runs.
 - `Makefile.dep` is manually maintained; `make depend` is not run by these

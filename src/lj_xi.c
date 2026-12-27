@@ -32,6 +32,9 @@
 #include "lj_tab.h"
 #include "lj_str.h"
 #include "lj_xi.h"
+#if LJ_HASJIT
+#include "lj_trace.h"
+#endif
 
 /* -- Statistics ---------------------------------------------------------- */
 
@@ -197,7 +200,7 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
   if (!xi || !pt || !orig || nargs < 0 || !isluafunc(orig))
     return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
   if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
-      xi->flags != 0 || xi->size < sizeof(LXIR) ||
+      (xi->flags & ~XI_F_JIT_ELIGIBLE) != 0 || xi->size < sizeof(LXIR) ||
       xi->ndefs > LXIR_MAX_DEFS)
     return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
   if (!xi_entry_ok(pt, xi, L->top - nargs, nargs))
@@ -579,11 +582,10 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
 
 /* -- Fallback and C wrapper ---------------------------------------------- */
 
-static int xi_fallback(lua_State *L, int nargs)
+int lj_xi_call_original(lua_State *L, int nargs)
 {
   ptrdiff_t oldoff;
   int i;
-  xi_stats.fallbacks++;
   if (!lua_checkstack(L, nargs + 3))
     return luaL_error(L, "XI stack overflow");
   oldoff = savestack(L, L->top);
@@ -595,6 +597,12 @@ static int xi_fallback(lua_State *L, int nargs)
     TValue *resbase = restorestack(L, oldoff);
     return (int)(L->top - resbase);
   }
+}
+
+static int xi_fallback(lua_State *L, int nargs)
+{
+  xi_stats.fallbacks++;
+  return lj_xi_call_original(L, nargs);
 }
 
 static int xi_call(lua_State *L)
@@ -844,6 +852,7 @@ LUALIB_API int luaopen_jit_xi(lua_State *L)
   lua_setfield(L, -2, "statsreset");
   lua_pushcfunction(L, xi_selftest_lua);
   lua_setfield(L, -2, "_verify_selftest");
+  lj_xi_jit_reg(L);
   return 1;
 }
 

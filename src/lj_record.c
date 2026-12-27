@@ -35,6 +35,7 @@
 #include "lj_dispatch.h"
 #include "lj_vm.h"
 #include "lj_prng.h"
+#include "lj_xi.h"
 
 /* Some local macros to save typing. Undef'd at the end. */
 #define IR(ref)			(&J->cur.ir[(ref)])
@@ -3027,6 +3028,7 @@ static const BCIns *rec_setup_root(jit_State *J)
 void lj_record_setup(jit_State *J)
 {
   uint32_t i;
+  int xi_handled = 0;
 
   /* Initialize state related to current trace. */
   memset(J->slot, 0, sizeof(J->slot));
@@ -3102,19 +3104,25 @@ void lj_record_setup(jit_State *J)
     ** at the start! So snapshot #0 needs to point to the *next* instruction.
     ** The one exception is BC_ITERN, which sets LJ_TRACE_RECORD_1ST.
     */
-    lj_snap_add(J);
-    if (bc_op(J->cur.startins) == BC_FORL)
-      rec_for_loop(J, J->pc-1, &J->scev, 1);
-    else if (bc_op(J->cur.startins) == BC_ITERC)
-      J->startpc = NULL;
-    if (1 + J->pt->framesize >= LJ_MAX_JSLOTS)
-      lj_trace_err(J, LJ_TRERR_STACKOV);
+    if (bc_op(J->cur.startins) == BC_LOOP &&
+	lj_xi_jit_record_loop(J)) {
+      xi_handled = 1;  /* XI builder already added snapshots and stopped. */
+    } else {
+      lj_snap_add(J);
+      if (bc_op(J->cur.startins) == BC_FORL)
+	rec_for_loop(J, J->pc-1, &J->scev, 1);
+      else if (bc_op(J->cur.startins) == BC_ITERC)
+	J->startpc = NULL;
+      if (1 + J->pt->framesize >= LJ_MAX_JSLOTS)
+	lj_trace_err(J, LJ_TRERR_STACKOV);
+    }
   }
 #if LJ_HASPROFILE
   J->prev_pt = NULL;
   J->prev_line = -1;
 #endif
 #ifdef LUAJIT_ENABLE_CHECKHOOK
+  if (!xi_handled) {
   /* Regularly check for instruction/line hooks from compiled code and
   ** exit to the interpreter if the hooks are set.
   **
@@ -3134,7 +3142,9 @@ void lj_record_setup(jit_State *J)
     tr = emitir(IRTI(IR_BAND), tr, lj_ir_kint(J, (LUA_MASKLINE|LUA_MASKCOUNT)));
     emitir(IRTGI(IR_EQ), tr, lj_ir_kint(J, 0));
   }
+  }
 #endif
+  (void)xi_handled;
 }
 
 #undef IR

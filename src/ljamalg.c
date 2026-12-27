@@ -59,6 +59,7 @@
 #include "lj_cparse.c"
 #include "lj_lib.c"
 #include "lj_xi.c"
+#include "lj_xi_jit.c"
 #include "lj_ir.c"
 #include "lj_opt_mem.c"
 #include "lj_opt_fold.c"

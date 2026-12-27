@@ -31,6 +31,7 @@
 #include "lj_vmevent.h"
 #include "lj_target.h"
 #include "lj_prng.h"
+#include "lj_xi.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -396,6 +397,9 @@ void lj_trace_initstate(global_State *g)
 {
   jit_State *J = G2J(g);
   TValue *tv;
+  J->xi_trace = 0;
+  J->xi_tmp = NULL;
+  J->xi_tmpsz = 0;
 
   /* Initialize aligned SIMD constants. */
   tv = LJ_KSIMD(J, LJ_KSIMD_ABS);
@@ -569,6 +573,19 @@ static void trace_start(jit_State *J)
     return;
   }
 
+  /* M3: side traces are disabled for marked protos; root traces on marked
+  ** protos are only allowed at the verified XI loop's BC_LOOP entry.
+  */
+  if (J->parent) {
+    if (lj_xi_jit_side_blocked(J)) {
+      J->state = LJ_TRACE_IDLE;
+      return;
+    }
+  } else if (lj_xi_jit_root_blocked(J)) {
+    J->state = LJ_TRACE_IDLE;
+    return;
+  }
+
   /* Get a new trace number. */
   traceno = trace_findfree(J);
   if (LJ_UNLIKELY(traceno == 0)) {  /* No free trace? */
@@ -591,6 +608,9 @@ static void trace_start(jit_State *J)
   J->mergesnap = 0;
   J->needsnap = 0;
   J->bcskip = 0;
+  J->xi_trace = 0;
+  J->xi_tmp = NULL;
+  J->xi_tmpsz = 0;
   J->guardemit.irt = 0;
   J->postproc = LJ_POST_NONE;
   lj_resetsplit(J);
@@ -693,6 +713,7 @@ static void trace_stop(jit_State *J)
   lj_mcode_commit(J, J->cur.mcode);
   J->postproc = LJ_POST_NONE;
   trace_save(J, T);
+  lj_xi_jit_trace_stopped(J);
 
   lj_vmevent_send(J2G(J), TRACE,
     setstrV(V, V->top++, lj_str_newlit(V, "stop"));
@@ -738,6 +759,7 @@ static int trace_abort(jit_State *J)
     J->state = LJ_TRACE_ASM;
     return 1;  /* Retry ASM with new MCode area. */
   }
+  lj_xi_jit_trace_aborted(J);
   {
     JitStats *st = lj_jit_stats(J2G(J));
     st->aborted++;

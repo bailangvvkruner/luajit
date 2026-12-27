@@ -39,6 +39,7 @@ v3/docs/XI_SSA_M2.md
 v3/docs/XI_SSA_M2_PROOF.md
 v3/docs/XI_SSA_PRELOAD.md
 v3/docs/XI_SSA_PRELOAD_PROOF.md
+v3/docs/XI_SSA_M3.md
 v3/docs/SELFHOST_SEED_M0.md
 v3/docs/SELFHOST_SEED_M0_PROOF.md
 v3/docs/SELFHOST_SEED_M0B.md
@@ -80,7 +81,7 @@ scan_regex() { # label extended-regex
 scan_regex "old base commit 626c3ea" '626c3ea'
 scan_regex "unpushed/no-push claim" '未[[:space:]]*push|不[[:space:]]*push|no push was made|not pushed to'
 scan_regex "old selfhost dump size 253,443" '253,443|253443'
-scan_regex "old selfhost test count 10" '10[[:space:]]*(tests|个|测试)'
+scan_regex "old selfhost test count 10" '10[[:space:]]*(tests|个[[:space:]]*(测试|guest))'
 scan_regex "old selfhost output line count 112" '112[[:space:]]*行'
 scan_regex "old unmerged/before-merge claim" '未合并|before merging|not yet merged|尚未合并'
 scan_regex "old missing chunk:line prefix claim" '不模拟[^。]*chunk:line|无[^。]*chunk:line[^。]*前缀'

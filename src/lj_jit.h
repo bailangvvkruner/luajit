@@ -495,6 +495,9 @@ typedef struct jit_State {
   uint8_t needsplit;	/* Need SPLIT pass. */
 #endif
   uint8_t retryrec;	/* Retry recording. */
+  uint8_t xi_trace;	/* Current trace is an XI-built trace. */
+  void *xi_tmp;		/* Scratch allocation for XI trace builder. */
+  size_t xi_tmpsz;	/* Size of XI trace builder scratch. */
 
   GCRef *trace;		/* Array of traces. */
   TraceNo freetrace;	/* Start of scan for next free trace. */

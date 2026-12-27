@@ -132,8 +132,8 @@ do
   eq(type(b1), "string")
   eq(b1:sub(1, 4), "XIB1", "blob magic")
   eq(#b1 >= 48, true, "blob header size")
-  eq(get_u32(b1, 4), 1, "blob format")
-  eq(get_u32(b1, 8), 3, "blob LXIR version")
+  eq(get_u32(b1, 4), 2, "blob format")
+  eq(get_u32(b1, 8), 4, "blob LXIR version")
   eq(get_u32(b1, 36), 0, "blob flags")
   local b2 = assert(xi.dump(f2))
   eq(b1, b2, "deterministic blob across fresh protos")
@@ -389,7 +389,8 @@ do
   expect_reject_contains(f, blob:sub(1, #blob-1), "length", "truncated payload")
   expect_reject_contains(f, blob .. "\0", "length", "trailing byte")
   expect_reject_contains(f, "\0" .. blob:sub(2), "magic", "bad magic")
-  expect_reject_contains(f, put_u32(blob, 4, 2), "format", "bad format")
+  expect_reject_contains(f, put_u32(blob, 4, 1), "format", "bad format")
+  expect_reject_contains(f, put_u32(blob, 4, 3), "format", "bad format 3")
   expect_reject_contains(f, put_u32(blob, 8, 99), "version", "bad version")
   expect_reject_contains(f, put_u32(blob, 12, get_u32(blob, 12)+1),
                          "length", "bad payload length")
@@ -429,7 +430,7 @@ do
   local npr = get_u32(blob, 48+20)
   local nc = get_u32(blob, 48+24)
   eq(nc >= 1, true, "expected at least one constant")
-  local coff = 36 + nb*44 + ni*28 + np*16 + na*4 + npr*4
+  local coff = 44 + nb*44 + ni*28 + np*16 + na*4 + npr*4
   local badconst = put_u32(blob, 48 + coff, 99)
   expect_reject_contains(f, fix_crc(badconst), "constant", "bad constant tag")
 

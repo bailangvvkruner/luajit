@@ -167,6 +167,7 @@ typedef struct LowerCtx {
   uint32_t npreds;
   XIVec consts;		/* XIConst */
   XIVec opargs;		/* uint32_t CALL/RETN operand defs */
+  XIVec defslots;	/* XIDefSlot, one per SSA def */
   XIVec undo;		/* TUndo */
   TBlockOut *out;
 
@@ -196,11 +197,28 @@ static int32_t xi_debug_line(GCproto *pt, uint32_t pc)
 
 static uint32_t xi_new_def(LowerCtx *c)
 {
+  XIDefSlot *ds;
   if (c->ndefs >= LXIR_MAX_DEFS) {
     lower_seterr(c, "XI def limit exceeded");
     return XI_NODEF;
   }
+  ds = (XIDefSlot *)xivec_push(c->L, &c->defslots, LXIR_MAX_DEFS,
+			       c->err, c->errsz);
+  if (!ds) { c->failed = 1; return XI_NODEF; }
+  ds->slot = XI_NOSLOT;
+  ds->nslots = 0;
   return c->ndefs++;
+}
+
+static void xi_set_defslot(LowerCtx *c, uint32_t def, uint32_t slot,
+			   uint32_t nslots)
+{
+  if (def >= c->defslots.n) {
+    lower_seterr(c, "internal defslot index error");
+    return;
+  }
+  ((XIDefSlot *)c->defslots.p)[def].slot = slot;
+  ((XIDefSlot *)c->defslots.p)[def].nslots = nslots;
 }
 
 static int xi_emit(LowerCtx *c, uint32_t b, uint32_t op, uint32_t def,
@@ -626,6 +644,7 @@ static void xi_emit_const_insn(LowerCtx *c, uint32_t pc, uint32_t b,
       c->failed = 1;
     }
   }
+  if (!c->failed) xi_set_defslot(c, def, a, 1);
   if (!c->failed && !xi_set_slot(c, a, def)) return;
   if (cond_out) *cond_out = def;
 }
@@ -644,16 +663,19 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
     def = xi_new_def(c);
     if (!xi_emit(c, b, XI_OP_MOV, def, c->current_def[df], XI_NODEF,
 		 0, pc)) return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_NOT:
     def = xi_new_def(c);
     if (!xi_emit(c, b, XI_OP_NOT, def, c->current_def[df], XI_NODEF,
 		 0, pc)) return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_UNM:
     def = xi_new_def(c);
     if (!xi_emit(c, b, XI_OP_UNM, def, c->current_def[df], XI_NODEF,
 		 0, pc)) return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_KSHORT: case BC_KPRI: case BC_KNUM:
     xi_emit_const_insn(c, pc, b, NULL);
@@ -661,12 +683,14 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
   case BC_KSTR:
     def = xi_emit_const_str(c, b, df, pc);
     if (def == XI_NODEF) return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_UGET:
     def = xi_new_def(c);
     if (def == XI_NODEF) return 0;
     if (!xi_emit(c, b, XI_OP_GETUPVAL, def, XI_NODEF, XI_NODEF,
 		 df, pc)) return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_CALL: {
     uint32_t nb = bc_b(ins), nc = bc_c(ins);
@@ -683,6 +707,7 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
       if (def == XI_NODEF) return 0;
       if (!xi_emit(c, b, XI_OP_CALL, def, callee, first, nargs, pc))
 	return 0;
+      xi_set_defslot(c, def, a, 1);
       return xi_set_slot(c, a, def);
     }
     return xi_emit(c, b, XI_OP_CALL, XI_NODEF, callee, first, nargs, pc);
@@ -691,26 +716,31 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
     def = xi_new_def(c);
     if (!xi_emit(c, b, XI_OP_TNEW, def, XI_NODEF, XI_NODEF, df, pc))
       return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_TDUP:
     def = xi_new_def(c);
     if (!xi_emit(c, b, XI_OP_TDUP, def, XI_NODEF, XI_NODEF, df, pc))
       return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_TGETV:
     def = xi_new_def(c);
     if (!xi_emit(c, b, XI_OP_TGETV, def, c->current_def[bf],
 		 c->current_def[cf], 0, pc)) return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_TGETS:
     def = xi_new_def(c);
     if (!xi_emit(c, b, XI_OP_TGETS, def, c->current_def[bf],
 		 XI_NODEF, cf, pc)) return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_TGETB:
     def = xi_new_def(c);
     if (!xi_emit(c, b, XI_OP_TGETB, def, c->current_def[bf],
 		 XI_NODEF, cf, pc)) return 0;
+    xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
   case BC_TSETV:
     return xi_emit(c, b, XI_OP_TSETV, XI_NODEF,
@@ -726,6 +756,7 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
     uint32_t s;
     def = xi_emit_const(c, b, XI_C_NIL, (lua_Number)0, pc);
     if (def == XI_NODEF) return 0;
+    xi_set_defslot(c, def, a, df - a + 1);
     for (s = a; s <= df; s++) {
       if (!xi_set_slot(c, s, def)) return 0;
       if (s == 0xffffffffu) break;
@@ -768,6 +799,7 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
   if (c->failed) return 0;
   def = xi_new_def(c);
   if (!xi_emit(c, b, (uint32_t)xop, def, left, right, 0, pc)) return 0;
+  xi_set_defslot(c, def, a, 1);
   return xi_set_slot(c, a, def);
 }
 
@@ -828,11 +860,13 @@ static int xi_emit_params(LowerCtx *c, uint32_t b)
     if (def == XI_NODEF) return 0;
     if (!xi_emit(c, b, XI_OP_PARAM, def, XI_NODEF, XI_NODEF, s, 0))
       return 0;
+    xi_set_defslot(c, def, s, 1);
     if (!xi_set_slot(c, s, def)) return 0;
   }
   if (c->nslots > c->nparams) {
     def = xi_emit_const(c, b, XI_C_NIL, (lua_Number)0, 0);
     if (def == XI_NODEF) return 0;
+    xi_set_defslot(c, def, c->nparams, c->nslots - c->nparams);
     for (s = c->nparams; s < c->nslots; s++) {
       if (!xi_set_slot(c, s, def)) return 0;
     }
@@ -857,6 +891,7 @@ static int xi_lower_block(LowerCtx *c, uint32_t b)
     if (def == XI_NODEF) return 0;
     if (!xi_emit(c, b, XI_OP_MOV, def, c->current_def[fb->copy_src],
 		 XI_NODEF, 0, fb->copy_pc)) return 0;
+    xi_set_defslot(c, def, fb->copy_dst, 1);
     if (!xi_set_slot(c, fb->copy_dst, def)) return 0;
   } else {
     for (pc = fb->start_pc; pc < fb->end_pc; pc++) {
@@ -1187,6 +1222,569 @@ done:
   return ok;
 }
 
+/* -- v4 loop metadata and JIT eligibility analysis ---------------------- */
+
+static int xi_dom_by_idom(const uint32_t *idom, uint32_t n,
+			  uint32_t a, uint32_t b)
+{
+  uint32_t x = b, guard = 0;
+  for (;;) {
+    if (x == a) return 1;
+    if (x >= n || idom[x] == x) return 0;
+    x = idom[x];
+    if (++guard > n) return 0;
+  }
+}
+
+/* Independently recompute natural loops from CFG + bytecode. The lowerer
+** and verifier both call this; it does not trust packed loop metadata.
+*/
+static int xi_compute_loops(lua_State *L, GCproto *pt, const LXIR *xi,
+			    const uint32_t *idom, XIVec *out,
+			    char *err, size_t errsz)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const uint32_t *preds = xi_preds(xi);
+  const BCIns *bc = proto_bc(pt);
+  uint32_t n = xi->nblocks, nbc = pt->sizebc;
+  uint32_t *minpc = NULL, *maxpc = NULL, *stack = NULL;
+  uint8_t *mark = NULL;
+  uint32_t i, j, e;
+  int ok = 0;
+  if (n == 0) return 1;
+  minpc = lj_mem_newvec(L, n, uint32_t);
+  maxpc = lj_mem_newvec(L, n, uint32_t);
+  stack = lj_mem_newvec(L, n, uint32_t);
+  mark = lj_mem_newvec(L, n, uint8_t);
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t mn = 0xffffffffu, mx = 0, k;
+    if (bl->ninsns == 0 ||
+	(uint64_t)bl->first_insn + bl->ninsns > xi->ninsns) {
+      xierr(err, errsz, "bad loop CFG instruction range");
+      goto done;
+    }
+    for (k = 0; k < bl->ninsns; k++) {
+      const XIInsn *in = &insns[bl->first_insn + k];
+      if (in->srcpc >= nbc) {
+	xierr(err, errsz, "bad loop CFG source pc");
+	goto done;
+      }
+      if (in->srcpc < mn) mn = in->srcpc;
+      if (in->srcpc > mx) mx = in->srcpc;
+    }
+    minpc[i] = mn;
+    maxpc[i] = mx;
+  }
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    for (e = 0; e < bl->nsucc; e++) {
+      uint32_t h = bl->succ[e];
+      uint32_t hmin;
+      uint32_t top = 0, node_count = 0;
+      int found_pc = 0;
+      uint32_t cand_pc = 0;
+      int simple = 0;
+      if (h >= n) { xierr(err, errsz, "bad loop successor"); goto done; }
+      if (!xi_dom_by_idom(idom, n, h, i)) continue;  /* Backedge? */
+      memset(mark, 0, n);
+      mark[h] = 1;
+      mark[i] = 1;
+      if (h != i) stack[top++] = i;
+      node_count = (h == i) ? 1 : 2;
+      while (top > 0) {
+	uint32_t x = stack[--top];
+	const XIBlock *xb = &blocks[x];
+	uint32_t pi;
+	for (pi = 0; pi < xb->npreds; pi++) {
+	  uint32_t p = preds[xb->first_pred + pi];
+	  if (p >= n) { xierr(err, errsz, "bad loop predecessor"); goto done; }
+	  if (p == h) continue;
+	  if (!mark[p]) {
+	    mark[p] = 1;
+	    node_count++;
+	    if (top >= n) { xierr(err, errsz, "loop worklist overflow"); goto done; }
+	    stack[top++] = p;
+	  }
+	}
+      }
+      hmin = minpc[h];
+      for (j = 0; j < n; j++) {
+	uint32_t mn, pc, exit_pc, jpc;
+	int64_t exit64, tgt;
+	int match = 0;
+	if (!mark[j]) continue;
+	mn = minpc[j];
+	if (mn == 0 || mn > nbc) continue;
+	pc = mn - 1;
+	if (pc >= nbc || bc_op(bc[pc]) != BC_LOOP) continue;
+	exit64 = (int64_t)pc + 1 + (int64_t)bc_j(bc[pc]);
+	if (exit64 <= (int64_t)pc || exit64 >= (int64_t)nbc) continue;
+	exit_pc = (uint32_t)exit64;
+	if (hmin > 0 && pc == hmin - 1) match = 1;
+	jpc = exit_pc - 1;
+	if (jpc < nbc && bc_op(bc[jpc]) == BC_JMP) {
+	  tgt = (int64_t)jpc + 1 + (int64_t)bc_j(bc[jpc]);
+	  if (hmin > 0 && (tgt == (int64_t)hmin ||
+			   tgt == (int64_t)(hmin - 1))) match = 1;
+	}
+	if (match) {
+	  if (!found_pc) {
+	    found_pc = 1;
+	    cand_pc = pc;
+	  } else if (cand_pc != pc) {
+	    xierr(err, errsz, "ambiguous BC_LOOP for natural loop");
+	    goto done;
+	  }
+	}
+      }
+      if (!found_pc) {
+	xierr(err, errsz, "missing BC_LOOP for natural loop");
+	goto done;
+      }
+      if (h != i && node_count == 2 &&
+	  bl->nsucc == 1 && bl->succ[0] == h &&
+	  bl->npreds == 1 && preds[bl->first_pred] == h &&
+	  blocks[h].nsucc == 2 && blocks[h].npreds == 2) {
+	uint32_t s0 = blocks[h].succ[0], s1 = blocks[h].succ[1];
+	uint32_t p0 = preds[blocks[h].first_pred];
+	uint32_t p1 = preds[blocks[h].first_pred + 1];
+	if (((s0 == i) != (s1 == i)) && ((p0 == i) != (p1 == i)))
+	  simple = 1;
+      }
+      {
+	XILoop *lp = (XILoop *)xivec_push(L, out, LXIR_MAX_LOOPS,
+					  err, errsz);
+	if (!lp) goto done;
+	lp->header = h;
+	lp->latch = i;
+	lp->loop_pc = cand_pc;
+	lp->entry_pc = cand_pc + 1;
+	lp->flags = simple ? XI_LOOP_SIMPLE : 0;
+      }
+    }
+  }
+  ok = 1;
+done:
+  if (minpc) lj_mem_freevec(G(L), minpc, n, uint32_t);
+  if (maxpc) lj_mem_freevec(G(L), maxpc, n, uint32_t);
+  if (stack) lj_mem_freevec(G(L), stack, n, uint32_t);
+  if (mark) lj_mem_freevec(G(L), mark, n, uint8_t);
+  return ok;
+}
+
+/* Check whether the verified XI IR is in the closed M3 numeric-loop shape.
+** Conservative and side-effect free: only numeric constants, MOV, arithmetic,
+** numeric comparisons and PHIs in one simple header/latch natural loop.
+*/
+static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const XIPhi *phis = xi_phis(xi);
+  const uint32_t *phiargs = xi_phiargs(xi);
+  const XIConst *consts = xi_consts(xi);
+  const uint32_t *preds = xi_preds(xi);
+  const XIDefSlot *defslots = xi_defslots(xi);
+  const XILoop *loops = xi_loops(xi);
+  uint32_t n = xi->nblocks, ndefs = xi->ndefs, nbc = pt->sizebc;
+  const XILoop *lp;
+  const XIBlock *hb, *lb;
+  const XIInsn *cmp, *br;
+  uint8_t *num = NULL, *dop = NULL, *live = NULL, *hdrseen = NULL;
+  uint32_t *dblock = NULL, *head = NULL, *to = NULL, *next = NULL, *q = NULL;
+  uint32_t edgecap = 0, edgecur = 0, qh = 0, qt = 0, i, j;
+  int eligible = 0;
+  if (xi->nloops != 1) return 0;
+  lp = &loops[0];
+  if (!(lp->flags & XI_LOOP_SIMPLE) || lp->loop_pc >= nbc ||
+      lp->entry_pc != lp->loop_pc + 1 ||
+      bc_op(proto_bc(pt)[lp->loop_pc]) != BC_LOOP)
+    return 0;
+  if (lp->header >= n || lp->latch >= n || lp->header == lp->latch)
+    return 0;
+  hb = &blocks[lp->header];
+  lb = &blocks[lp->latch];
+  if (hb->ninsns < 2 || lb->ninsns < 1 || hb->nphis > xi->nphis ||
+      lb->nphis != 0 ||
+      (uint64_t)hb->first_insn + hb->ninsns > xi->ninsns ||
+      (uint64_t)lb->first_insn + lb->ninsns > xi->ninsns ||
+      (uint64_t)hb->first_pred + hb->npreds > xi->npreds ||
+      (uint64_t)lb->first_pred + lb->npreds > xi->npreds ||
+      hb->npreds != 2 || lb->npreds != 1 ||
+      preds[lb->first_pred] != lp->header)
+    return 0;
+  cmp = &insns[hb->first_insn + (hb->ninsns - 2)];
+  br = &insns[hb->first_insn + (hb->ninsns - 1)];
+  if (cmp->op < XI_OP_EQ || cmp->op > XI_OP_GE) return 0;
+  if (br->op != XI_OP_BRTRUE || br->def != XI_NODEF ||
+      br->a != cmp->def || cmp->def >= ndefs)
+    return 0;
+  if (hb->nsucc != 2 || !((hb->succ[0] == lp->latch) ^
+			   (hb->succ[1] == lp->latch)))
+    return 0;
+  if (lb->nsucc != 1 || lb->succ[0] != lp->header) return 0;
+  num = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  dop = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  hdrseen = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  memset(hdrseen, 0, ndefs ? ndefs : 1);
+  dblock = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  head = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  memset(num, 0, ndefs ? ndefs : 1);
+  memset(dop, 0, ndefs ? ndefs : 1);
+  for (i = 0; i < (ndefs ? ndefs : 1); i++) {
+    dblock[i] = XI_NODEF;
+    head[i] = XI_NODEF;
+  }
+  /* Classify all defs and collect MOV/PHI dependency edges. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if ((uint64_t)bl->first_phi + bl->nphis > xi->nphis ||
+	(uint64_t)bl->first_insn + bl->ninsns > xi->ninsns)
+      goto done;
+    for (j = 0; j < bl->nphis; j++) {
+      const XIPhi *p = &phis[bl->first_phi + j];
+      if (p->def >= ndefs) goto done;
+      dblock[p->def] = i;
+      dop[p->def] = 255;
+      num[p->def] = 1;
+      edgecap += p->nargs;
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      if (in->def != XI_NODEF) {
+	if (in->def >= ndefs) goto done;
+	dblock[in->def] = i;
+	dop[in->def] = (uint8_t)in->op;
+	switch (in->op) {
+	case XI_OP_PARAM:
+	  num[in->def] = 1; break;
+	case XI_OP_CONST:
+	  if (in->imm >= xi->nconsts) goto done;
+	  num[in->def] = (consts[in->imm].tag == XI_C_NUM); break;
+	case XI_OP_MOV:
+	  num[in->def] = 1; edgecap++; break;
+	case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+	case XI_OP_DIV: case XI_OP_MOD: case XI_OP_UNM:
+	  num[in->def] = 1; break;
+	default:
+	  num[in->def] = 0; break;
+	}
+      }
+    }
+  }
+  if (edgecap > LXIR_MAX_PHIARGS + LXIR_MAX_DEFS + 16) goto done;
+  to = lj_mem_newvec(L, edgecap ? edgecap : 1, uint32_t);
+  next = lj_mem_newvec(L, edgecap ? edgecap : 1, uint32_t);
+  for (i = 0; i < xi->nphis; i++) {
+    const XIPhi *p = &phis[i];
+    if (p->def >= ndefs || (uint64_t)p->arg_first + p->nargs > xi->nphiargs)
+      goto done;
+    for (j = 0; j < p->nargs; j++) {
+      uint32_t a = phiargs[p->arg_first + j];
+      if (a >= ndefs) goto done;
+      to[edgecur] = p->def;
+      next[edgecur] = head[a];
+      head[a] = edgecur++;
+    }
+  }
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      if (in->def != XI_NODEF && in->op == XI_OP_MOV) {
+	uint32_t a = in->a;
+	if (a >= ndefs) goto done;
+	to[edgecur] = in->def;
+	next[edgecur] = head[a];
+	head[a] = edgecur++;
+      }
+    }
+  }
+  /* Greatest fixed point: any non-numeric source poisons dependent MOV/PHI. */
+  q = lj_mem_newvec(L, ndefs ? ndefs : 1, uint32_t);
+  for (i = 0; i < ndefs; i++) {
+    if (!num[i]) q[qt++] = i;
+  }
+  while (qh < qt) {
+    uint32_t d = q[qh++];
+    uint32_t e;
+    for (e = head[d]; e != XI_NODEF; e = next[e]) {
+      uint32_t u = to[e];
+      if (num[u]) {
+	num[u] = 0;
+	if (qt >= ndefs) goto done;
+	q[qt++] = u;
+      }
+    }
+  }
+  /* Compute header PHIs that are actually read inside the trace (header
+  ** compare, latch data, or latch args of other live header PHIs). Dead
+  ** header PHIs are common for loop-local temporaries whose entry value is
+  ** nil; they need no entry SLOAD/type guard and are skipped by the builder.
+  */
+  live = lj_mem_newvec(L, ndefs ? ndefs : 1, uint8_t);
+  memset(live, 0, ndefs ? ndefs : 1);
+  {
+    int changed;
+#define XI_MARK_HDRPHI(d_) do { \
+      uint32_t d__ = (d_); \
+      if (d__ < ndefs && dblock[d__] == lp->header && \
+	  dop[d__] == 255 && !live[d__]) { \
+	live[d__] = 1; changed = 1; \
+      } \
+    } while (0)
+    changed = 1;
+    XI_MARK_HDRPHI(cmp->a);
+    XI_MARK_HDRPHI(cmp->b);
+    for (j = 0; j + 2 < hb->ninsns; j++) {
+      const XIInsn *in = &insns[hb->first_insn + j];
+      switch (in->op) {
+      case XI_OP_MOV: case XI_OP_UNM:
+	XI_MARK_HDRPHI(in->a);
+	break;
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+	XI_MARK_HDRPHI(in->a); XI_MARK_HDRPHI(in->b);
+	break;
+      default:
+	break;
+      }
+    }
+    for (j = 0; j + 1 < lb->ninsns; j++) {
+      const XIInsn *in = &insns[lb->first_insn + j];
+      switch (in->op) {
+      case XI_OP_MOV: case XI_OP_UNM:
+	XI_MARK_HDRPHI(in->a);
+	break;
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+	XI_MARK_HDRPHI(in->a); XI_MARK_HDRPHI(in->b);
+	break;
+      default:
+	break;
+      }
+    }
+    while (changed) {
+      changed = 0;
+      for (j = 0; j < hb->nphis; j++) {
+	const XIPhi *p = &phis[hb->first_phi + j];
+	if (p->def < ndefs && live[p->def]) {
+	  for (i = 0; i < p->nargs; i++) {
+	    uint32_t a = phiargs[p->arg_first + i];
+	    XI_MARK_HDRPHI(a);
+	  }
+	}
+      }
+    }
+#undef XI_MARK_HDRPHI
+  }
+  /* Live header PHIs must be numeric with numeric incoming args; reject
+  ** header-defined PHI self/cycle args so the builder maps them directly to
+  ** entry SLOADs. Dead header PHIs only need valid arg ranges. */
+  for (j = 0; j < hb->nphis; j++) {
+    const XIPhi *p = &phis[hb->first_phi + j];
+    if (p->def >= ndefs || p->nargs != hb->npreds) goto done;
+    if (live[p->def]) {
+      if (!num[p->def]) goto done;
+      for (i = 0; i < p->nargs; i++) {
+	uint32_t a = phiargs[p->arg_first + i];
+	if (a >= ndefs || !num[a]) goto done;
+	if (dblock[a] == lp->header) goto done;
+      }
+    } else {
+      for (i = 0; i < p->nargs; i++) {
+	uint32_t a = phiargs[p->arg_first + i];
+	if (a >= ndefs) goto done;
+      }
+    }
+  }
+  /* Header comparison operands must be numeric. */
+  if (cmp->a >= ndefs || cmp->b >= ndefs || !num[cmp->a] || !num[cmp->b])
+    goto done;
+  if (dblock[cmp->a] == lp->header || dblock[cmp->b] == lp->header) {
+    /* Header PHIs/header data defs may feed the compare; the compare def
+    ** itself is boolean and already rejected by num[]. */
+    if (cmp->a == cmp->def || cmp->b == cmp->def) goto done;
+  }
+  /* Optional header condition data ops must be straight-line numeric ops.
+  ** A header data op may read a header PHI or an earlier header data op. */
+  for (j = 0; j + 2 < hb->ninsns; j++) {
+    const XIInsn *in = &insns[hb->first_insn + j];
+    uint32_t op = in->op;
+    if (in->def >= ndefs || dblock[in->def] != lp->header ||
+	!num[in->def])
+      goto done;
+    switch (op) {
+    case XI_OP_CONST:
+      if (in->imm >= xi->nconsts ||
+	  consts[in->imm].tag != XI_C_NUM) goto done;
+      break;
+    case XI_OP_MOV:
+      if (in->a >= ndefs || !num[in->a] ||
+	  (dblock[in->a] == lp->header && dop[in->a] != 255 &&
+	   !hdrseen[in->a]))
+	goto done;
+      break;
+    case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+    case XI_OP_DIV: case XI_OP_MOD:
+      if (in->a >= ndefs || in->b >= ndefs ||
+	  !num[in->a] || !num[in->b] ||
+	  (dblock[in->a] == lp->header && dop[in->a] != 255 &&
+	   !hdrseen[in->a]) ||
+	  (dblock[in->b] == lp->header && dop[in->b] != 255 &&
+	   !hdrseen[in->b]))
+	goto done;
+      break;
+    case XI_OP_UNM:
+      if (in->a >= ndefs || !num[in->a] ||
+	  (dblock[in->a] == lp->header && dop[in->a] != 255 &&
+	   !hdrseen[in->a]))
+	goto done;
+      break;
+    default:
+      goto done;
+    }
+    hdrseen[in->def] = 1;
+  }
+  if (cmp->a < ndefs && dblock[cmp->a] == lp->header && dop[cmp->a] != 255 &&
+      !hdrseen[cmp->a]) goto done;
+  if (cmp->b < ndefs && dblock[cmp->b] == lp->header && dop[cmp->b] != 255 &&
+      !hdrseen[cmp->b]) goto done;
+  /* Latch data must be straight-line numeric ops; final terminator is BR. */
+  for (j = 0; j < lb->ninsns; j++) {
+    const XIInsn *in = &insns[lb->first_insn + j];
+    uint32_t op = in->op;
+    if (j + 1 == lb->ninsns) {
+      if (op != XI_OP_BR || in->def != XI_NODEF) goto done;
+      break;
+    }
+    if (in->def >= ndefs || dblock[in->def] != lp->latch ||
+	!num[in->def])
+      goto done;
+    switch (op) {
+    case XI_OP_CONST:
+      if (in->imm >= xi->nconsts ||
+	  consts[in->imm].tag != XI_C_NUM) goto done;
+      break;
+    case XI_OP_MOV:
+      if (in->a >= ndefs || !num[in->a] ||
+	  (dblock[in->a] == lp->header && dop[in->a] != 255))
+	goto done;
+      break;
+    case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+    case XI_OP_DIV: case XI_OP_MOD:
+      if (in->a >= ndefs || in->b >= ndefs ||
+	  !num[in->a] || !num[in->b] ||
+	  (dblock[in->a] == lp->header && dop[in->a] != 255) ||
+	  (dblock[in->b] == lp->header && dop[in->b] != 255))
+	goto done;
+      break;
+    case XI_OP_UNM:
+      if (in->a >= ndefs || !num[in->a] ||
+	  (dblock[in->a] == lp->header && dop[in->a] != 255))
+	goto done;
+      break;
+    default:
+      goto done;
+    }
+  }
+  /* Any outside def referenced by the loop must be either a numeric CONST
+  ** (constant-folded) or have a scalar destination slot for entry SLOAD. */
+  {
+    uint32_t uses[2], nu, k;
+    /* Live header PHI incoming args are checked too (external defs incl.). */
+    for (j = 0; j < hb->nphis; j++) {
+      const XIPhi *p = &phis[hb->first_phi + j];
+      if (p->def >= ndefs || !live[p->def]) continue;
+      for (i = 0; i < p->nargs; i++) {
+	uint32_t a = phiargs[p->arg_first + i];
+	if (dblock[a] != lp->header && dblock[a] != lp->latch &&
+	    dop[a] != XI_OP_CONST) {
+	  const XIDefSlot *ds = &defslots[a];
+	  if (ds->slot == XI_NOSLOT || ds->nslots != 1 ||
+	      ds->slot >= xi->framesize)
+	    goto done;
+	}
+      }
+    }
+    nu = 2; uses[0] = cmp->a; uses[1] = cmp->b;
+    for (k = 0; k < nu; k++) {
+      uint32_t a = uses[k];
+      if (dblock[a] != lp->header && dblock[a] != lp->latch &&
+	  dop[a] != XI_OP_CONST) {
+	const XIDefSlot *ds = &defslots[a];
+	if (ds->slot == XI_NOSLOT || ds->nslots != 1 ||
+	    ds->slot >= xi->framesize)
+	  goto done;
+      }
+    }
+    for (j = 0; j + 2 < hb->ninsns; j++) {
+      const XIInsn *in = &insns[hb->first_insn + j];
+      uint32_t op = in->op;
+      if (op == XI_OP_MOV || op == XI_OP_UNM) {
+	nu = 1; uses[0] = in->a;
+      } else if (op == XI_OP_ADD || op == XI_OP_SUB || op == XI_OP_MUL ||
+		 op == XI_OP_DIV || op == XI_OP_MOD) {
+	nu = 2; uses[0] = in->a; uses[1] = in->b;
+      } else {
+	nu = 0;
+      }
+      for (k = 0; k < nu; k++) {
+	uint32_t a = uses[k];
+	if (dblock[a] != lp->header && dblock[a] != lp->latch &&
+	    dop[a] != XI_OP_CONST) {
+	  const XIDefSlot *ds = &defslots[a];
+	  if (ds->slot == XI_NOSLOT || ds->nslots != 1 ||
+	      ds->slot >= xi->framesize)
+	    goto done;
+	}
+      }
+    }
+    for (j = 0; j + 1 < lb->ninsns; j++) {
+      const XIInsn *in = &insns[lb->first_insn + j];
+      uint32_t op = in->op;
+      if (op == XI_OP_MOV || op == XI_OP_UNM) {
+	nu = 1; uses[0] = in->a;
+      } else if (op == XI_OP_ADD || op == XI_OP_SUB || op == XI_OP_MUL ||
+		 op == XI_OP_DIV || op == XI_OP_MOD) {
+	nu = 2; uses[0] = in->a; uses[1] = in->b;
+      } else {
+	nu = 0;
+      }
+      for (k = 0; k < nu; k++) {
+	uint32_t a = uses[k];
+	if (dblock[a] != lp->header && dblock[a] != lp->latch &&
+	    dop[a] != XI_OP_CONST) {
+	  const XIDefSlot *ds = &defslots[a];
+	  if (ds->slot == XI_NOSLOT || ds->nslots != 1 ||
+	      ds->slot >= xi->framesize)
+	    goto done;
+	}
+      }
+    }
+  }
+  eligible = 1;
+done:
+  if (num) lj_mem_freevec(G(L), num, ndefs ? ndefs : 1, uint8_t);
+  if (dop) lj_mem_freevec(G(L), dop, ndefs ? ndefs : 1, uint8_t);
+  if (live) lj_mem_freevec(G(L), live, ndefs ? ndefs : 1, uint8_t);
+  if (hdrseen) lj_mem_freevec(G(L), hdrseen, ndefs ? ndefs : 1, uint8_t);
+  if (dblock) lj_mem_freevec(G(L), dblock, ndefs ? ndefs : 1, uint32_t);
+  if (head) lj_mem_freevec(G(L), head, ndefs ? ndefs : 1, uint32_t);
+  if (to) lj_mem_freevec(G(L), to, edgecap ? edgecap : 1, uint32_t);
+  if (next) lj_mem_freevec(G(L), next, edgecap ? edgecap : 1, uint32_t);
+  if (q) lj_mem_freevec(G(L), q, ndefs ? ndefs : 1, uint32_t);
+  return eligible;
+}
+
+void lj_xi_update_flags(lua_State *L, GCproto *pt, LXIR *xi)
+{
+  if (!L || !pt || !xi) return;
+  xi->flags = xi_compute_eligibility(L, pt, xi) ? XI_F_JIT_ELIGIBLE : 0;
+}
+
 /* -- Packing final LXIR -------------------------------------------------- */
 
 static int xi_pack(LowerCtx *c, LXIR **out)
@@ -1195,24 +1793,29 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   uint32_t n = c->nblocks, i, j;
   size_t pos;
   uint32_t off_blocks, off_insns, off_phis, off_phiargs, off_preds;
-  uint32_t off_consts, off_opargs, off_paramreq;
+  uint32_t off_consts, off_opargs, off_paramreq, off_defslots, off_loops;
   LXIR *xi = NULL;
   XIBlock *xb;
   XIInsn *xins;
   XIPhi *xph;
   uint32_t *xpa, *xpr, *xoa;
   XIConst *xco;
+  XIDefSlot *xds;
+  XILoop *xlp;
+  XIVec loops;
   uint32_t ic;
-  size_t total;
+  size_t total, base_total;
   char verr[128];
   if (c->failed) return 0;
   if (n > LXIR_MAX_BLOCKS || c->total_insns > LXIR_MAX_INSNS ||
       c->phis.n > LXIR_MAX_PHIS || c->phiargs.n > LXIR_MAX_PHIARGS ||
       c->npreds > LXIR_MAX_PREDS || c->consts.n > LXIR_MAX_CONSTS ||
-      c->opargs.n > LXIR_MAX_OPARGS || c->ndefs > LXIR_MAX_DEFS) {
+      c->opargs.n > LXIR_MAX_OPARGS || c->ndefs > LXIR_MAX_DEFS ||
+      c->defslots.n != c->ndefs) {
     lower_seterr(c, "XI IR limit exceeded");
     return 0;
   }
+  xivec_init(&loops, sizeof(XILoop));
   pos = sizeof(LXIR);
   pos = xi_align_pos(pos);
   off_blocks = (uint32_t)pos;
@@ -1238,11 +1841,18 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   pos = xi_align_pos(pos);
   off_paramreq = (uint32_t)pos;
   pos += (size_t)c->nparams;
-  if (pos > (size_t)0xffffffffu || pos > (size_t)LJ_MAX_MEM) {
+  pos = xi_align_pos(pos);
+  off_defslots = (uint32_t)pos;
+  pos += (size_t)c->defslots.n * sizeof(XIDefSlot);
+  pos = xi_align_pos(pos);
+  off_loops = (uint32_t)pos;
+  base_total = pos;
+  if (base_total > (size_t)0xffffffffu || base_total > (size_t)LJ_MAX_MEM) {
     lower_seterr(c, "XI allocation too large");
+    xivec_free(L, &loops);
     return 0;
   }
-  total = pos;
+  total = base_total;
   xi = (LXIR *)lj_mem_new(L, (GCSize)total);
   memset(xi, 0, total);
   xi->magic = LXIR_MAGIC;
@@ -1262,6 +1872,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xi->nconsts = c->consts.n;
   xi->ndefs = c->ndefs;
   xi->nopargs = c->opargs.n;
+  xi->ndefslots = c->defslots.n;
+  xi->nloops = 0;
   xi->off_blocks = off_blocks;
   xi->off_insns = off_insns;
   xi->off_phis = off_phis;
@@ -1270,6 +1882,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xi->off_consts = off_consts;
   xi->off_opargs = off_opargs;
   xi->off_paramreq = off_paramreq;
+  xi->off_defslots = off_defslots;
+  xi->off_loops = off_loops;
 
   xb = (XIBlock *)((char *)xi + off_blocks);
   xins = (XIInsn *)((char *)xi + off_insns);
@@ -1278,6 +1892,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xpr = (uint32_t *)((char *)xi + off_preds);
   xco = (XIConst *)((char *)xi + off_consts);
   xoa = (uint32_t *)((char *)xi + off_opargs);
+  xds = (XIDefSlot *)((char *)xi + off_defslots);
 
   ic = 0;
   for (i = 0; i < n; i++) {
@@ -1318,6 +1933,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
     xco[i] = ((XIConst *)c->consts.p)[i];
   if (c->opargs.n)
     memcpy(xoa, c->opargs.p, (size_t)c->opargs.n * sizeof(uint32_t));
+  if (c->defslots.n)
+    memcpy(xds, c->defslots.p, (size_t)c->defslots.n * sizeof(XIDefSlot));
   {
     char reqerr[128];
     if (!xi_compute_param_reqs(L, xi, xi_paramreq_mut(xi),
@@ -1327,6 +1944,40 @@ static int xi_pack(LowerCtx *c, LXIR **out)
       return 0;
     }
   }
+  {
+    char looperr[128];
+    if (!xi_compute_loops(L, c->pt, xi, c->idom, &loops,
+			  looperr, sizeof(looperr))) {
+      lj_mem_free(G(L), xi, total);
+      xivec_free(L, &loops);
+      lower_seterr(c, looperr[0] ? looperr : "XI loop metadata failed");
+      return 0;
+    }
+    if (loops.n > LXIR_MAX_LOOPS) {
+      lj_mem_free(G(L), xi, total);
+      xivec_free(L, &loops);
+      lower_seterr(c, "XI loop limit exceeded");
+      return 0;
+    }
+    if (loops.n) {
+      size_t new_total = base_total + (size_t)loops.n * sizeof(XILoop);
+      if (new_total > (size_t)0xffffffffu || new_total > (size_t)LJ_MAX_MEM) {
+	lj_mem_free(G(L), xi, total);
+	xivec_free(L, &loops);
+	lower_seterr(c, "XI allocation too large");
+	return 0;
+      }
+      xi = (LXIR *)lj_mem_realloc(L, xi, (GCSize)total, (GCSize)new_total);
+      total = new_total;
+      xi->size = (uint32_t)total;
+      xi->nloops = loops.n;
+      xi->off_loops = (uint32_t)base_total;
+      xlp = (XILoop *)((char *)xi + xi->off_loops);
+      memcpy(xlp, loops.p, (size_t)loops.n * sizeof(XILoop));
+    }
+  }
+  xivec_free(L, &loops);
+  xi->flags = xi_compute_eligibility(L, c->pt, xi) ? XI_F_JIT_ELIGIBLE : 0;
   if (!lj_xi_verify(L, c->pt, xi, verr, sizeof(verr))) {
     lj_mem_free(G(L), xi, total);
     {
@@ -1371,6 +2022,7 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
   xivec_init(&c.phiargs, sizeof(uint32_t));
   xivec_init(&c.consts, sizeof(XIConst));
   xivec_init(&c.opargs, sizeof(uint32_t));
+  xivec_init(&c.defslots, sizeof(XIDefSlot));
   xivec_init(&c.undo, sizeof(TUndo));
   xivec_init(&bcblocks, sizeof(FBlock));
   if (!pt) { xierr(err, errsz, "invalid prototype"); return 0; }
@@ -1843,6 +2495,13 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 	  p->arg_first = argcur;
 	  argcur += p->nargs;
 	  fblocks[i].nphis++;
+	  {
+	    XIDefSlot *ds = (XIDefSlot *)xivec_push(L, &c.defslots,
+					LXIR_MAX_DEFS, err, errsz);
+	    if (!ds) goto done;
+	    ds->slot = s;
+	    ds->nslots = 1;
+	  }
 	}
       }
     }
@@ -1895,6 +2554,7 @@ done:
   xivec_free(L, &c.phiargs);
   xivec_free(L, &c.consts);
   xivec_free(L, &c.opargs);
+  xivec_free(L, &c.defslots);
   xivec_free(L, &c.undo);
   xivec_free(L, &bcblocks);
   return ok;
@@ -1952,7 +2612,7 @@ static int xi_v_layout(VerifyCtx *v)
   if (!v->pt) return xi_vfail(v, "null prototype");
   if (xi->magic != LXIR_MAGIC) return xi_vfail(v, "bad XI magic");
   if (xi->version != LXIR_VERSION) return xi_vfail(v, "bad XI version");
-  if (xi->flags != 0) return xi_vfail(v, "bad XI flags");
+  if (xi->flags & ~XI_F_JIT_ELIGIBLE) return xi_vfail(v, "bad XI flags");
   if (xi->size < sizeof(LXIR)) return xi_vfail(v, "XI size too small");
   if (xi->nblocks < 1 || xi->nblocks > LXIR_MAX_BLOCKS)
     return xi_vfail(v, "XI block count out of limits");
@@ -1970,6 +2630,10 @@ static int xi_v_layout(VerifyCtx *v)
     return xi_vfail(v, "XI call/return arg count out of limits");
   if (xi->ndefs > LXIR_MAX_DEFS)
     return xi_vfail(v, "XI def count out of limits");
+  if (xi->ndefslots != xi->ndefs)
+    return xi_vfail(v, "bad defslot count");
+  if (xi->nloops > LXIR_MAX_LOOPS || xi->nloops > xi->nblocks*2)
+    return xi_vfail(v, "XI loop count out of limits");
   if (xi->framesize > 255 || xi->numparams > xi->framesize)
     return xi_vfail(v, "bad frame/parameter layout");
   if (xi->proto_sizebc < 2 || xi->proto_sizebc != v->pt->sizebc)
@@ -2011,6 +2675,14 @@ static int xi_v_layout(VerifyCtx *v)
   off = (uint32_t)pos;
   if (xi->off_paramreq != off) return xi_vfail(v, "bad paramreq offset");
   pos += (size_t)xi->numparams * sizeof(uint8_t);
+  pos = xi_align_pos(pos);
+  off = (uint32_t)pos;
+  if (xi->off_defslots != off) return xi_vfail(v, "bad defslots offset");
+  pos += (size_t)xi->ndefslots * sizeof(XIDefSlot);
+  pos = xi_align_pos(pos);
+  off = (uint32_t)pos;
+  if (xi->off_loops != off) return xi_vfail(v, "bad loops offset");
+  pos += (size_t)xi->nloops * sizeof(XILoop);
   if (pos > 0xffffffffu || (uint32_t)pos != xi->size)
     return xi_vfail(v, "XI size does not match layout");
   return 1;
@@ -2107,6 +2779,162 @@ done:
   if (vis) lj_mem_freevec(G(L), vis, n, uint8_t);
   if (idom) lj_mem_freevec(G(L), idom, n, uint32_t);
   return ok;
+}
+
+static int xi_v_expected_defslot(VerifyCtx *v, const XIInsn *in,
+				 uint32_t *slot, uint32_t *nslots,
+				 const char **msg)
+{
+  const LXIR *xi = v->xi;
+  BCIns ins = proto_bc(v->pt)[in->srcpc];
+  BCOp bcop = bc_op(ins);
+  uint32_t a = bc_a(ins);
+  *slot = XI_NOSLOT;
+  *nslots = 0;
+  switch (in->op) {
+  case XI_OP_PARAM:
+    if (in->srcpc != 0 || bcop != BC_FUNCF || in->imm >= xi->numparams) {
+      *msg = "bad PARAM source pc";
+      return 0;
+    }
+    *slot = in->imm; *nslots = 1;
+    return 1;
+  case XI_OP_CONST:
+    if (in->srcpc == 0 && bcop == BC_FUNCF) {
+      if (in->imm >= xi->nconsts ||
+	  v->consts[in->imm].tag != XI_C_NIL ||
+	  xi->framesize <= xi->numparams) {
+	*msg = "bad entry nil constant";
+	return 0;
+      }
+      *slot = xi->numparams;
+      *nslots = xi->framesize - xi->numparams;
+      return 1;
+    }
+    if (bcop == BC_KNIL) {
+      uint32_t d = bc_d(ins);
+      if (a > d || d >= xi->framesize) {
+	*msg = "bad KNIL constant source";
+	return 0;
+      }
+      *slot = a; *nslots = d - a + 1;
+      return 1;
+    }
+    if (bcop == BC_KSHORT || bcop == BC_KPRI ||
+	bcop == BC_KNUM || bcop == BC_KSTR) {
+      if (a >= xi->framesize) {
+	*msg = "bad constant destination slot";
+	return 0;
+      }
+      *slot = a; *nslots = 1;
+      return 1;
+    }
+    if ((bcop >= BC_ADDVN && bcop <= BC_MODVN) ||
+	(bcop >= BC_ADDNV && bcop <= BC_MODNV) ||
+	bcop == BC_ISEQN || bcop == BC_ISNEN ||
+	bcop == BC_ISEQS || bcop == BC_ISNES ||
+	bcop == BC_ISEQP || bcop == BC_ISNEP) {
+      *slot = XI_NOSLOT; *nslots = 0;
+      return 1;
+    }
+    *msg = "bad CONST source opcode";
+    return 0;
+  case XI_OP_MOV:
+    if ((bcop == BC_MOV || bcop == BC_ISTC || bcop == BC_ISFC) &&
+	a < xi->framesize) {
+      *slot = a; *nslots = 1;
+      return 1;
+    }
+    *msg = "bad MOV source opcode";
+    return 0;
+  case XI_OP_NOT:
+    if (bcop == BC_NOT && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad NOT source opcode";
+    return 0;
+  case XI_OP_UNM:
+    if (bcop == BC_UNM && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad UNM source opcode";
+    return 0;
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD: {
+    uint32_t want = XI_OP__MAX;
+    if (bcop >= BC_ADDVN && bcop <= BC_MODVN)
+      want = XI_OP_ADD + (bcop - BC_ADDVN);
+    else if (bcop >= BC_ADDNV && bcop <= BC_MODNV)
+      want = XI_OP_ADD + (bcop - BC_ADDNV);
+    else if (bcop >= BC_ADDVV && bcop <= BC_MODVV)
+      want = XI_OP_ADD + (bcop - BC_ADDVV);
+    if (want != in->op || a >= xi->framesize) {
+      *msg = "bad arithmetic source opcode";
+      return 0;
+    }
+    *slot = a; *nslots = 1;
+    return 1;
+    }
+  case XI_OP_EQ: case XI_OP_NE: case XI_OP_LT:
+  case XI_OP_LE: case XI_OP_GT: case XI_OP_GE: {
+    uint32_t want = XI_OP__MAX;
+    switch (bcop) {
+    case BC_ISLT: want = XI_OP_LT; break;
+    case BC_ISGE: want = XI_OP_GE; break;
+    case BC_ISLE: want = XI_OP_LE; break;
+    case BC_ISGT: want = XI_OP_GT; break;
+    case BC_ISEQV: case BC_ISEQS: case BC_ISEQN: case BC_ISEQP:
+      want = XI_OP_EQ; break;
+    case BC_ISNEV: case BC_ISNES: case BC_ISNEN: case BC_ISNEP:
+      want = XI_OP_NE; break;
+    default: break;
+    }
+    if (want != in->op) {
+      *msg = "bad comparison source opcode";
+      return 0;
+    }
+    *slot = XI_NOSLOT; *nslots = 0;
+    return 1;
+    }
+  case XI_OP_TNEW:
+    if (bcop == BC_TNEW && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad TNEW source opcode"; return 0;
+  case XI_OP_TDUP:
+    if (bcop == BC_TDUP && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad TDUP source opcode"; return 0;
+  case XI_OP_TGETV:
+    if (bcop == BC_TGETV && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad TGETV source opcode"; return 0;
+  case XI_OP_TGETS:
+    if (bcop == BC_TGETS && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad TGETS source opcode"; return 0;
+  case XI_OP_TGETB:
+    if (bcop == BC_TGETB && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad TGETB source opcode"; return 0;
+  case XI_OP_GETUPVAL:
+    if (bcop == BC_UGET && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad GETUPVAL source opcode"; return 0;
+  case XI_OP_CALL:
+    if (bcop == BC_CALL && bc_b(ins) == 2 && a < xi->framesize) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad CALL source opcode"; return 0;
+  default:
+    *msg = "bad definition source opcode";
+    return 0;
+  }
 }
 
 int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
@@ -2444,8 +3272,65 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
       if (d >= ndefs) do { xi_vfail(&v, "PHI arg out of range"); goto done; } while (0);
     }
   }
+  /* Recompute/validate def -> slot metadata against bytecode. */
+  {
+    const XIDefSlot *ds = xi_defslots(xi);
+    for (i = 0; i < xi->nphis; i++) {
+      const XIPhi *p = &v.phis[i];
+      if (p->def >= ndefs || ds[p->def].slot != p->slot ||
+	  ds[p->def].nslots != 1)
+	do { xi_vfail(&v, "bad PHI def slot metadata"); goto done; } while (0);
+    }
+    for (i = 0; i < n; i++) {
+      const XIBlock *bl = &v.blocks[i];
+      for (j = 0; j < bl->ninsns; j++) {
+	const XIInsn *in = &v.insns[bl->first_insn + j];
+	uint32_t eslot, en, d;
+	const char *msg = NULL;
+	if (in->def == XI_NODEF) continue;
+	if (in->def >= ndefs)
+	  do { xi_vfail(&v, "def out of range in slot metadata"); goto done; } while (0);
+	if (!xi_v_expected_defslot(&v, in, &eslot, &en, &msg))
+	  do { xi_vfail(&v, msg ? msg : "bad def slot metadata"); goto done; } while (0);
+	d = in->def;
+	if (ds[d].slot != eslot || ds[d].nslots != en)
+	  do { xi_vfail(&v, "def slot metadata mismatch"); goto done; } while (0);
+      }
+    }
+  }
   /* Dominators and dominance/use checks. */
   if (!xi_v_compute_idom(&v, &idom)) goto done;
+  /* Independently recompute/validate natural loop metadata from CFG+bytecode. */
+  {
+    XIVec loops;
+    char looperr[128];
+    int lok;
+    xivec_init(&loops, sizeof(XILoop));
+    looperr[0] = '\0';
+    lok = xi_compute_loops(L, pt, xi, idom, &loops, looperr, sizeof(looperr));
+    if (!lok) {
+      xi_vfail(&v, looperr[0] ? looperr : "bad loop metadata");
+      xivec_free(L, &loops);
+      goto done;
+    }
+    if (loops.n != xi->nloops) {
+      xi_vfail(&v, "bad loop metadata count");
+      xivec_free(L, &loops);
+      goto done;
+    }
+    for (i = 0; i < loops.n; i++) {
+      const XILoop *a = &((const XILoop *)loops.p)[i];
+      const XILoop *b = &xi_loops(xi)[i];
+      if (a->header != b->header || a->latch != b->latch ||
+	  a->loop_pc != b->loop_pc || a->entry_pc != b->entry_pc ||
+	  a->flags != b->flags) {
+	xi_vfail(&v, "bad loop metadata");
+	xivec_free(L, &loops);
+	goto done;
+      }
+    }
+    xivec_free(L, &loops);
+  }
   words = (n + 63) / 64;
   dom = lj_mem_newvec(L, (size_t)n * words, uint64_t);
   memset(dom, 0, (size_t)n * words * sizeof(uint64_t));
@@ -2744,6 +3629,9 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
       }
     }
   }
+  if ((xi->flags & XI_F_JIT_ELIGIBLE) &&
+      !xi_compute_eligibility(L, pt, xi))
+    do { xi_vfail(&v, "bad JIT eligibility flag"); goto done; } while (0);
   ok = 1;
 done:
   if (owner) lj_mem_freevec(G(L), owner, ndefs ? ndefs : 1, int32_t);
@@ -2779,7 +3667,8 @@ static size_t xi_selftest_setup(unsigned char *buf,
 				uint32_t nblocks, uint32_t ninsns,
 				uint32_t nphis, uint32_t nphiargs,
 				uint32_t npreds, uint32_t nconsts, uint32_t nopargs,
-				uint32_t nparams, uint32_t nslots)
+				uint32_t nparams, uint32_t nslots,
+				uint32_t ndefs, uint32_t nloops)
 {
   LXIR *xi = (LXIR *)buf;
   size_t pos;
@@ -2801,6 +3690,10 @@ static size_t xi_selftest_setup(unsigned char *buf,
   xi->off_opargs = (uint32_t)pos; pos += (size_t)nopargs * sizeof(uint32_t);
   pos = xi_align_pos(pos);
   xi->off_paramreq = (uint32_t)pos; pos += (size_t)nparams;
+  pos = xi_align_pos(pos);
+  xi->off_defslots = (uint32_t)pos; pos += (size_t)ndefs * sizeof(XIDefSlot);
+  pos = xi_align_pos(pos);
+  xi->off_loops = (uint32_t)pos; pos += (size_t)nloops * sizeof(XILoop);
   xi->magic = LXIR_MAGIC;
   xi->version = LXIR_VERSION;
   xi->flags = 0;
@@ -2817,19 +3710,23 @@ static size_t xi_selftest_setup(unsigned char *buf,
   xi->npreds = npreds;
   xi->nconsts = nconsts;
   xi->nopargs = nopargs;
-  xi->ndefs = 0;
+  xi->ndefs = ndefs;
+  xi->ndefslots = ndefs;
+  xi->nloops = nloops;
   return pos;
 }
 
 static void xi_selftest_fakeproto(GCproto *pt, GCRef *kref, GCobj *str)
 {
   memset(pt, 0, sizeof(*pt));
+  memset((char *)pt + sizeof(GCproto), 0, 64 * sizeof(BCIns));
   memset(kref, 0, 2 * sizeof(GCRef));
   setgcref(kref[0], str);
   setmref(pt->k, &kref[1]);
   pt->sizekgc = 1;
   pt->sizebc = 64;
   pt->sizeuv = 2;
+  proto_bc(pt)[0] = BCINS_AD(BC_FUNCF, 0, 0);
 }
 
 /* Build a small known-good diamond CFG:
@@ -2846,8 +3743,8 @@ static size_t xi_selftest_base(unsigned char *buf)
   XIPhi *ph;
   uint32_t *pa, *pr;
   XIConst *co;
-  xi_selftest_setup(buf, 4, 9, 1, 2, 4, 3, 0, 1, 2);
-  xi->ndefs = 6;
+  XIDefSlot *ds;
+  xi_selftest_setup(buf, 4, 9, 1, 2, 4, 3, 0, 1, 2, 6, 0);
   xi_paramreq_mut(xi)[0] = XI_PREQ_NUM;
   bl = (XIBlock *)(buf + xi->off_blocks);
   in = (XIInsn *)(buf + xi->off_insns);
@@ -2855,6 +3752,7 @@ static size_t xi_selftest_base(unsigned char *buf)
   pa = (uint32_t *)(buf + xi->off_phiargs);
   pr = (uint32_t *)(buf + xi->off_preds);
   co = (XIConst *)(buf + xi->off_consts);
+  ds = (XIDefSlot *)(buf + xi->off_defslots);
   bl[0].first_insn = 0; bl[0].ninsns = 4; bl[0].first_phi = 0; bl[0].nphis = 0;
   bl[0].first_pred = 0; bl[0].npreds = 0; bl[0].nsucc = 2;
   bl[0].succ[0] = 1; bl[0].succ[1] = 2; bl[0].succ_pred[0] = 0; bl[0].succ_pred[1] = 0;
@@ -2866,21 +3764,27 @@ static size_t xi_selftest_base(unsigned char *buf)
   bl[2].succ[0] = 3; bl[2].succ_pred[0] = 1;
   bl[3].first_insn = 8; bl[3].ninsns = 1; bl[3].first_phi = 0; bl[3].nphis = 1;
   bl[3].first_pred = 2; bl[3].npreds = 2; bl[3].nsucc = 0;
-  in[0] = (XIInsn){ XI_OP_PARAM, 0, 0, XI_NODEF, 0, 1, 1 };
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 0, 1 };
   in[1] = (XIInsn){ XI_OP_CONST, 1, XI_NODEF, XI_NODEF, 0, 1, 1 };
-  in[2] = (XIInsn){ XI_OP_LT, 2, 0, 1, 0, 1, 1 };
-  in[3] = (XIInsn){ XI_OP_BRTRUE, XI_NODEF, 2, XI_NODEF, 0, 1, 1 };
-  in[4] = (XIInsn){ XI_OP_CONST, 3, XI_NODEF, XI_NODEF, 1, 2, 2 };
-  in[5] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 2, 2 };
-  in[6] = (XIInsn){ XI_OP_CONST, 4, XI_NODEF, XI_NODEF, 2, 3, 3 };
-  in[7] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 3, 3 };
-  in[8] = (XIInsn){ XI_OP_RET1, XI_NODEF, 5, XI_NODEF, 0, 4, 4 };
+  in[2] = (XIInsn){ XI_OP_LT, 2, 0, 1, 0, 2, 1 };
+  in[3] = (XIInsn){ XI_OP_BRTRUE, XI_NODEF, 2, XI_NODEF, 0, 2, 1 };
+  in[4] = (XIInsn){ XI_OP_CONST, 3, XI_NODEF, XI_NODEF, 1, 4, 2 };
+  in[5] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 5, 2 };
+  in[6] = (XIInsn){ XI_OP_CONST, 4, XI_NODEF, XI_NODEF, 2, 6, 3 };
+  in[7] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 7, 3 };
+  in[8] = (XIInsn){ XI_OP_RET1, XI_NODEF, 5, XI_NODEF, 0, 8, 4 };
   ph[0].def = 5; ph[0].arg_first = 0; ph[0].nargs = 2; ph[0].slot = 1;
   pa[0] = 3; pa[1] = 4;
   pr[0] = 0; pr[1] = 0; pr[2] = 1; pr[3] = 2;
   co[0].tag = XI_C_NUM; co[0].num = 0;
   co[1].tag = XI_C_NUM; co[1].num = 1;
   co[2].tag = XI_C_NUM; co[2].num = 2;
+  ds[0] = (XIDefSlot){ 0, 1 };
+  ds[1] = (XIDefSlot){ 1, 1 };
+  ds[2] = (XIDefSlot){ XI_NOSLOT, 0 };
+  ds[3] = (XIDefSlot){ 1, 1 };
+  ds[4] = (XIDefSlot){ 1, 1 };
+  ds[5] = (XIDefSlot){ 1, 1 };
   return xi->size;
 }
 
@@ -2893,19 +3797,24 @@ static size_t xi_selftest_m1(unsigned char *buf)
   XIBlock *bl;
   XIInsn *in;
   XIConst *co;
-  xi_selftest_setup(buf, 1, 6, 0, 0, 0, 1, 0, 1, 2);
-  xi->ndefs = 4;
+  XIDefSlot *ds;
+  xi_selftest_setup(buf, 1, 6, 0, 0, 0, 1, 0, 1, 2, 4, 0);
   bl = (XIBlock *)(buf + xi->off_blocks);
   in = (XIInsn *)(buf + xi->off_insns);
   co = (XIConst *)(buf + xi->off_consts);
+  ds = (XIDefSlot *)(buf + xi->off_defslots);
   bl[0].first_insn = 0; bl[0].ninsns = 6; bl[0].nsucc = 0;
-  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 1, 1 };
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 0, 1 };
   in[1] = (XIInsn){ XI_OP_CONST, 1, XI_NODEF, XI_NODEF, 0, 2, 2 };
   in[2] = (XIInsn){ XI_OP_TNEW, 2, XI_NODEF, XI_NODEF, 0, 3, 3 };
   in[3] = (XIInsn){ XI_OP_TSETS, XI_NODEF, 2, 0, 0, 4, 4 };
   in[4] = (XIInsn){ XI_OP_TGETS, 3, 2, XI_NODEF, 0, 5, 5 };
   in[5] = (XIInsn){ XI_OP_RET1, XI_NODEF, 3, XI_NODEF, 0, 6, 6 };
   co[0].tag = XI_C_STR; co[0].idx = 0; co[0].num = 0;
+  ds[0] = (XIDefSlot){ 0, 1 };
+  ds[1] = (XIDefSlot){ 1, 1 };
+  ds[2] = (XIDefSlot){ 1, 1 };
+  ds[3] = (XIDefSlot){ 1, 1 };
   return xi->size;
 }
 
@@ -2923,14 +3832,15 @@ static size_t xi_selftest_m1phi(unsigned char *buf)
   XIPhi *ph;
   uint32_t *pa, *pr;
   XIConst *co;
-  xi_selftest_setup(buf, 4, 9, 1, 2, 4, 1, 0, 1, 2);
-  xi->ndefs = 5;
+  XIDefSlot *ds;
+  xi_selftest_setup(buf, 4, 9, 1, 2, 4, 1, 0, 1, 2, 5, 0);
   bl = (XIBlock *)(buf + xi->off_blocks);
   in = (XIInsn *)(buf + xi->off_insns);
   ph = (XIPhi *)(buf + xi->off_phis);
   pa = (uint32_t *)(buf + xi->off_phiargs);
   pr = (uint32_t *)(buf + xi->off_preds);
   co = (XIConst *)(buf + xi->off_consts);
+  ds = (XIDefSlot *)(buf + xi->off_defslots);
   bl[0].first_insn = 0; bl[0].ninsns = 3; bl[0].first_pred = 0; bl[0].npreds = 0;
   bl[0].nsucc = 2; bl[0].succ[0] = 1; bl[0].succ[1] = 2;
   bl[0].succ_pred[0] = 0; bl[0].succ_pred[1] = 0;
@@ -2940,19 +3850,24 @@ static size_t xi_selftest_m1phi(unsigned char *buf)
   bl[2].nsucc = 1; bl[2].succ[0] = 3; bl[2].succ_pred[0] = 1;
   bl[3].first_insn = 7; bl[3].ninsns = 2; bl[3].first_phi = 0; bl[3].nphis = 1;
   bl[3].first_pred = 2; bl[3].npreds = 2; bl[3].nsucc = 0;
-  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 1, 1 };
-  in[1] = (XIInsn){ XI_OP_TNEW, 1, XI_NODEF, XI_NODEF, 0, 2, 2 };
-  in[2] = (XIInsn){ XI_OP_BRTRUE, XI_NODEF, 0, XI_NODEF, 0, 3, 3 };
-  in[3] = (XIInsn){ XI_OP_MOV, 2, 1, XI_NODEF, 0, 4, 4 };
-  in[4] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 5, 5 };
-  in[5] = (XIInsn){ XI_OP_TNEW, 3, XI_NODEF, XI_NODEF, 0, 6, 6 };
-  in[6] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 7, 7 };
-  in[7] = (XIInsn){ XI_OP_TSETS, XI_NODEF, 4, 0, 0, 8, 8 };
-  in[8] = (XIInsn){ XI_OP_RET1, XI_NODEF, 4, XI_NODEF, 0, 9, 9 };
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 0, 1 };
+  in[1] = (XIInsn){ XI_OP_TNEW, 1, XI_NODEF, XI_NODEF, 0, 1, 2 };
+  in[2] = (XIInsn){ XI_OP_BRTRUE, XI_NODEF, 0, XI_NODEF, 0, 2, 3 };
+  in[3] = (XIInsn){ XI_OP_MOV, 2, 1, XI_NODEF, 0, 3, 4 };
+  in[4] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 4, 5 };
+  in[5] = (XIInsn){ XI_OP_TNEW, 3, XI_NODEF, XI_NODEF, 0, 5, 6 };
+  in[6] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 6, 7 };
+  in[7] = (XIInsn){ XI_OP_TSETS, XI_NODEF, 4, 0, 0, 7, 8 };
+  in[8] = (XIInsn){ XI_OP_RET1, XI_NODEF, 4, XI_NODEF, 0, 8, 9 };
   ph[0].def = 4; ph[0].arg_first = 0; ph[0].nargs = 2; ph[0].slot = 1;
   pa[0] = 2; pa[1] = 3;
   pr[0] = 0; pr[1] = 0; pr[2] = 1; pr[3] = 2;
   co[0].tag = XI_C_STR; co[0].idx = 0; co[0].num = 0;
+  ds[0] = (XIDefSlot){ 0, 1 };
+  ds[1] = (XIDefSlot){ 1, 1 };
+  ds[2] = (XIDefSlot){ 1, 1 };
+  ds[3] = (XIDefSlot){ 1, 1 };
+  ds[4] = (XIDefSlot){ 1, 1 };
   return xi->size;
 }
 
@@ -2966,20 +3881,25 @@ static size_t xi_selftest_m2(unsigned char *buf)
   XIInsn *in;
   XIConst *co;
   uint32_t *oa;
-  xi_selftest_setup(buf, 1, 5, 0, 0, 0, 1, 3, 1, 2);
-  xi->ndefs = 4;
+  XIDefSlot *ds;
+  xi_selftest_setup(buf, 1, 5, 0, 0, 0, 1, 3, 1, 2, 4, 0);
   bl = (XIBlock *)(buf + xi->off_blocks);
   in = (XIInsn *)(buf + xi->off_insns);
   co = (XIConst *)(buf + xi->off_consts);
   oa = (uint32_t *)(buf + xi->off_opargs);
+  ds = (XIDefSlot *)(buf + xi->off_defslots);
   bl[0].first_insn = 0; bl[0].ninsns = 5; bl[0].nsucc = 0;
-  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 1, 1 };
-  in[1] = (XIInsn){ XI_OP_GETUPVAL, 1, XI_NODEF, XI_NODEF, 1, 2, 2 };
-  in[2] = (XIInsn){ XI_OP_CONST, 2, XI_NODEF, XI_NODEF, 0, 3, 3 };
-  in[3] = (XIInsn){ XI_OP_CALL, 3, 1, 0, 1, 4, 4 };
-  in[4] = (XIInsn){ XI_OP_RETN, XI_NODEF, 1, XI_NODEF, 2, 5, 5 };
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 0, 1 };
+  in[1] = (XIInsn){ XI_OP_GETUPVAL, 1, XI_NODEF, XI_NODEF, 1, 1, 2 };
+  in[2] = (XIInsn){ XI_OP_CONST, 2, XI_NODEF, XI_NODEF, 0, 2, 3 };
+  in[3] = (XIInsn){ XI_OP_CALL, 3, 1, 0, 1, 3, 4 };
+  in[4] = (XIInsn){ XI_OP_RETN, XI_NODEF, 1, XI_NODEF, 2, 4, 5 };
   co[0].tag = XI_C_STR; co[0].idx = 0; co[0].num = 0;
   oa[0] = 0; oa[1] = 2; oa[2] = 3;
+  ds[0] = (XIDefSlot){ 0, 1 };
+  ds[1] = (XIDefSlot){ 1, 1 };
+  ds[2] = (XIDefSlot){ 1, 1 };
+  ds[3] = (XIDefSlot){ 1, 1 };
   return xi->size;
 }
 
@@ -2992,75 +3912,240 @@ static size_t xi_selftest_m2call0(unsigned char *buf)
   XIBlock *bl;
   XIInsn *in;
   uint32_t *oa;
-  xi_selftest_setup(buf, 1, 4, 0, 0, 0, 0, 1, 1, 1);
-  xi->ndefs = 2;
+  XIDefSlot *ds;
+  xi_selftest_setup(buf, 1, 4, 0, 0, 0, 0, 1, 1, 2, 2, 0);
   bl = (XIBlock *)(buf + xi->off_blocks);
   in = (XIInsn *)(buf + xi->off_insns);
   oa = (uint32_t *)(buf + xi->off_opargs);
+  ds = (XIDefSlot *)(buf + xi->off_defslots);
   bl[0].first_insn = 0; bl[0].ninsns = 4; bl[0].nsucc = 0;
-  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 1, 1 };
-  in[1] = (XIInsn){ XI_OP_GETUPVAL, 1, XI_NODEF, XI_NODEF, 1, 2, 2 };
-  in[2] = (XIInsn){ XI_OP_CALL, XI_NODEF, 1, 0, 1, 3, 3 };
-  in[3] = (XIInsn){ XI_OP_RET0, XI_NODEF, XI_NODEF, XI_NODEF, 0, 4, 4 };
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 0, 1 };
+  in[1] = (XIInsn){ XI_OP_GETUPVAL, 1, XI_NODEF, XI_NODEF, 1, 1, 2 };
+  in[2] = (XIInsn){ XI_OP_CALL, XI_NODEF, 1, 0, 1, 2, 3 };
+  in[3] = (XIInsn){ XI_OP_RET0, XI_NODEF, XI_NODEF, XI_NODEF, 0, 3, 4 };
   oa[0] = 0;
+  ds[0] = (XIDefSlot){ 0, 1 };
+  ds[1] = (XIDefSlot){ 1, 1 };
+  return xi->size;
+}
+
+/* Known-good v4 M3 simple numeric loop template:
+** B0: param n d0; entry nil d1 (slots 1..2); br -> B1
+** B1: const 0 d2 (i); const 0 d3 (s); br -> B2
+** B2: phi i d4, phi s d5; ge d6 = i >= n; brt d6 -> B4/B3
+** B3: add d7 = s + i; const 1 d8; add d9 = i + 1; br -> B2
+** B4: ret1 d5
+*/
+static size_t xi_selftest_m3loop(unsigned char *buf)
+{
+  LXIR *xi = (LXIR *)buf;
+  XIBlock *bl;
+  XIInsn *in;
+  XIPhi *ph;
+  uint32_t *pa, *pr;
+  XIConst *co;
+  XIDefSlot *ds;
+  XILoop *lp;
+  xi_selftest_setup(buf, 5, 13, 2, 4, 5, 4, 0, 1, 3, 10, 1);
+  xi_paramreq_mut(xi)[0] = XI_PREQ_NUM;
+  bl = (XIBlock *)(buf + xi->off_blocks);
+  in = (XIInsn *)(buf + xi->off_insns);
+  ph = (XIPhi *)(buf + xi->off_phis);
+  pa = (uint32_t *)(buf + xi->off_phiargs);
+  pr = (uint32_t *)(buf + xi->off_preds);
+  co = (XIConst *)(buf + xi->off_consts);
+  ds = (XIDefSlot *)(buf + xi->off_defslots);
+  lp = (XILoop *)(buf + xi->off_loops);
+  bl[0].first_insn = 0; bl[0].ninsns = 3; bl[0].first_pred = 0; bl[0].npreds = 0;
+  bl[0].nsucc = 1; bl[0].succ[0] = 1; bl[0].succ_pred[0] = 0;
+  bl[1].first_insn = 3; bl[1].ninsns = 3; bl[1].first_pred = 0; bl[1].npreds = 1;
+  bl[1].nsucc = 1; bl[1].succ[0] = 2; bl[1].succ_pred[0] = 0;
+  bl[2].first_insn = 6; bl[2].ninsns = 2; bl[2].first_phi = 0; bl[2].nphis = 2;
+  bl[2].first_pred = 1; bl[2].npreds = 2; bl[2].nsucc = 2;
+  bl[2].succ[0] = 4; bl[2].succ[1] = 3;
+  bl[2].succ_pred[0] = 0; bl[2].succ_pred[1] = 0;
+  bl[3].first_insn = 8; bl[3].ninsns = 4; bl[3].first_pred = 3; bl[3].npreds = 1;
+  bl[3].nsucc = 1; bl[3].succ[0] = 2; bl[3].succ_pred[0] = 1;
+  bl[4].first_insn = 12; bl[4].ninsns = 1; bl[4].first_pred = 4; bl[4].npreds = 1;
+  bl[4].nsucc = 0;
+  in[0] = (XIInsn){ XI_OP_PARAM, 0, XI_NODEF, XI_NODEF, 0, 0, 1 };
+  in[1] = (XIInsn){ XI_OP_CONST, 1, XI_NODEF, XI_NODEF, 0, 0, 1 };
+  in[2] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 0, 1 };
+  in[3] = (XIInsn){ XI_OP_CONST, 2, XI_NODEF, XI_NODEF, 1, 1, 2 };
+  in[4] = (XIInsn){ XI_OP_CONST, 3, XI_NODEF, XI_NODEF, 2, 2, 2 };
+  in[5] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 3, 2 };
+  in[6] = (XIInsn){ XI_OP_GE, 6, 4, 0, 0, 3, 3 };
+  in[7] = (XIInsn){ XI_OP_BRTRUE, XI_NODEF, 6, XI_NODEF, 0, 3, 3 };
+  in[8] = (XIInsn){ XI_OP_ADD, 7, 5, 4, 0, 6, 4 };
+  in[9] = (XIInsn){ XI_OP_CONST, 8, XI_NODEF, XI_NODEF, 3, 7, 4 };
+  in[10] = (XIInsn){ XI_OP_ADD, 9, 4, 8, 0, 7, 4 };
+  in[11] = (XIInsn){ XI_OP_BR, XI_NODEF, XI_NODEF, XI_NODEF, 0, 8, 4 };
+  in[12] = (XIInsn){ XI_OP_RET1, XI_NODEF, 5, XI_NODEF, 0, 9, 5 };
+  ph[0].def = 4; ph[0].arg_first = 0; ph[0].nargs = 2; ph[0].slot = 1;
+  ph[1].def = 5; ph[1].arg_first = 2; ph[1].nargs = 2; ph[1].slot = 2;
+  pa[0] = 2; pa[1] = 9; pa[2] = 3; pa[3] = 7;
+  pr[0] = 0; pr[1] = 1; pr[2] = 3; pr[3] = 2; pr[4] = 2;
+  co[0].tag = XI_C_NIL; co[0].num = 0;
+  co[1].tag = XI_C_NUM; co[1].num = 0;
+  co[2].tag = XI_C_NUM; co[2].num = 0;
+  co[3].tag = XI_C_NUM; co[3].num = 1;
+  ds[0] = (XIDefSlot){ 0, 1 };
+  ds[1] = (XIDefSlot){ 1, 2 };
+  ds[2] = (XIDefSlot){ 1, 1 };
+  ds[3] = (XIDefSlot){ 2, 1 };
+  ds[4] = (XIDefSlot){ 1, 1 };
+  ds[5] = (XIDefSlot){ 2, 1 };
+  ds[6] = (XIDefSlot){ XI_NOSLOT, 0 };
+  ds[7] = (XIDefSlot){ 2, 1 };
+  ds[8] = (XIDefSlot){ XI_NOSLOT, 0 };
+  ds[9] = (XIDefSlot){ 1, 1 };
+  lp[0].header = 2; lp[0].latch = 3; lp[0].loop_pc = 5;
+  lp[0].entry_pc = 6; lp[0].flags = XI_LOOP_SIMPLE;
+  xi->flags = XI_F_JIT_ELIGIBLE;
   return xi->size;
 }
 
 int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz)
 {
   XIBuf base, mut;
+  union {
+    GCproto pt;
+    unsigned char raw[sizeof(GCproto) + 64 * sizeof(BCIns) + 16];
+  } fakep;
   LXIR *xi;
-  GCproto fakep;
+  GCproto *pt = &fakep.pt;
   GCRef kref[2];
   GCobj *str;
+  BCIns *bc;
   char verr[128];
   int k;
   if (err && errsz) err[0] = '\0';
   lua_pushliteral(L, "xi");
   str = obj2gco(strV(L->top-1));
-  xi_selftest_fakeproto(&fakep, kref, str);
+  memset(&fakep, 0, sizeof(fakep));
+  xi_selftest_fakeproto(pt, kref, str);
+#define XI_BC_RESET() do { \
+    bc = proto_bc(pt); \
+    memset(bc, 0, 64 * sizeof(BCIns)); \
+    bc[0] = BCINS_AD(BC_FUNCF, 0, 0); \
+  } while (0)
+#define XI_BC_SET(pc, ins) (bc[(pc)] = (ins))
 
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_KSHORT, 1, 0));
+  XI_BC_SET(2, BCINS_AD(BC_ISLT, 0, 1));
+  XI_BC_SET(3, BCINS_AD(BC_JMP, 0, 0x8002));
+  XI_BC_SET(4, BCINS_AD(BC_KSHORT, 1, 1));
+  XI_BC_SET(5, BCINS_AD(BC_JMP, 0, 0x8002));
+  XI_BC_SET(6, BCINS_AD(BC_KSHORT, 1, 2));
+  XI_BC_SET(7, BCINS_AD(BC_JMP, 0, 0x8000));
+  XI_BC_SET(8, BCINS_AD(BC_RET1, 1, 1));
   xi_selftest_base(base.b);
-  if (!lj_xi_verify(L, &fakep, (const LXIR *)base.b, verr, sizeof(verr))) {
+  if (!lj_xi_verify(L, pt, (const LXIR *)base.b, verr, sizeof(verr))) {
     if (err && errsz)
       snprintf(err, errsz, "known-good template rejected: %s", verr);
     L->top--;
     return 0;
   }
+
+  XI_BC_RESET();
+  XI_BC_SET(2, BCINS_AD(BC_KSTR, 1, 0));
+  XI_BC_SET(3, BCINS_AD(BC_TNEW, 1, 0));
+  XI_BC_SET(4, BCINS_AD(BC_TSETS, 1, 0));
+  XI_BC_SET(5, BCINS_AD(BC_TGETS, 1, 0));
+  XI_BC_SET(6, BCINS_AD(BC_RET1, 1, 1));
   xi_selftest_m1(base.b);
-  if (!lj_xi_verify(L, &fakep, (const LXIR *)base.b, verr, sizeof(verr))) {
+  if (!lj_xi_verify(L, pt, (const LXIR *)base.b, verr, sizeof(verr))) {
     if (err && errsz)
       snprintf(err, errsz, "known-good M1 template rejected: %s", verr);
     L->top--;
     return 0;
   }
+
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_TNEW, 1, 0));
+  XI_BC_SET(2, BCINS_AD(BC_IST, 0, 0));
+  XI_BC_SET(3, BCINS_AD(BC_MOV, 1, 1));
+  XI_BC_SET(4, BCINS_AD(BC_JMP, 0, 0x8002));
+  XI_BC_SET(5, BCINS_AD(BC_TNEW, 1, 0));
+  XI_BC_SET(6, BCINS_AD(BC_JMP, 0, 0x8000));
+  XI_BC_SET(7, BCINS_AD(BC_TSETS, 1, 0));
+  XI_BC_SET(8, BCINS_AD(BC_RET1, 1, 1));
   xi_selftest_m1phi(base.b);
-  if (!lj_xi_verify(L, &fakep, (const LXIR *)base.b, verr, sizeof(verr))) {
+  if (!lj_xi_verify(L, pt, (const LXIR *)base.b, verr, sizeof(verr))) {
     if (err && errsz)
       snprintf(err, errsz, "known-good M1 PHI template rejected: %s", verr);
     L->top--;
     return 0;
   }
+
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_UGET, 1, 1));
+  XI_BC_SET(2, BCINS_AD(BC_KSTR, 1, 0));
+  XI_BC_SET(3, BCINS_ABC(BC_CALL, 1, 2, 2));
+  XI_BC_SET(4, BCINS_AD(BC_RET, 1, 3));
   xi_selftest_m2(base.b);
-  if (!lj_xi_verify(L, &fakep, (const LXIR *)base.b, verr, sizeof(verr))) {
+  if (!lj_xi_verify(L, pt, (const LXIR *)base.b, verr, sizeof(verr))) {
     if (err && errsz)
       snprintf(err, errsz, "known-good M2 template rejected: %s", verr);
     L->top--;
     return 0;
   }
+
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_UGET, 1, 1));
+  XI_BC_SET(2, BCINS_ABC(BC_CALL, 1, 1, 2));
+  XI_BC_SET(3, BCINS_AD(BC_RET0, 0, 0));
   xi_selftest_m2call0(base.b);
-  if (!lj_xi_verify(L, &fakep, (const LXIR *)base.b, verr, sizeof(verr))) {
+  if (!lj_xi_verify(L, pt, (const LXIR *)base.b, verr, sizeof(verr))) {
     if (err && errsz)
       snprintf(err, errsz, "known-good M2 call0 template rejected: %s", verr);
     L->top--;
     return 0;
   }
+
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_KSHORT, 1, 0));
+  XI_BC_SET(2, BCINS_AD(BC_KSHORT, 2, 0));
+  XI_BC_SET(3, BCINS_AD(BC_ISGE, 1, 0));
+  XI_BC_SET(4, BCINS_AD(BC_JMP, 0, 0x8004));
+  XI_BC_SET(5, BCINS_AD(BC_LOOP, 2, 0x8003));
+  XI_BC_SET(6, BCINS_ABC(BC_ADDVV, 2, 2, 1));
+  XI_BC_SET(7, BCINS_ABC(BC_ADDVN, 1, 1, 0));
+  XI_BC_SET(8, BCINS_AD(BC_JMP, 0, 0x7ffa));
+  XI_BC_SET(9, BCINS_AD(BC_RET1, 2, 2));
+  xi_selftest_m3loop(base.b);
+  if (!lj_xi_verify(L, pt, (const LXIR *)base.b, verr, sizeof(verr))) {
+    if (err && errsz)
+      snprintf(err, errsz, "known-good M3 loop template rejected: %s", verr);
+    L->top--;
+    return 0;
+  }
+  /* Deserializer verifies with transient flags cleared before updating. */
+  memcpy(mut.b, base.b, sizeof(base.b));
+  ((LXIR *)mut.b)->flags = 0;
+  if (!lj_xi_verify(L, pt, (const LXIR *)mut.b, verr, sizeof(verr))) {
+    if (err && errsz)
+      snprintf(err, errsz, "known-good M3 loop template (flags=0) rejected: %s", verr);
+    L->top--;
+    return 0;
+  }
+
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_KSHORT, 1, 0));
+  XI_BC_SET(2, BCINS_AD(BC_ISLT, 0, 1));
+  XI_BC_SET(3, BCINS_AD(BC_JMP, 0, 0x8002));
+  XI_BC_SET(4, BCINS_AD(BC_KSHORT, 1, 1));
+  XI_BC_SET(5, BCINS_AD(BC_JMP, 0, 0x8002));
+  XI_BC_SET(6, BCINS_AD(BC_KSHORT, 1, 2));
+  XI_BC_SET(7, BCINS_AD(BC_JMP, 0, 0x8000));
+  XI_BC_SET(8, BCINS_AD(BC_RET1, 1, 1));
   xi_selftest_base(base.b);
 #define XI_NEG(casename, code) do { \
     memcpy(mut.b, base.b, sizeof(base.b)); \
     xi = (LXIR *)mut.b; \
     code; \
-    if (lj_xi_verify(L, &fakep, xi, verr, sizeof(verr))) { \
+    if (lj_xi_verify(L, pt, xi, verr, sizeof(verr))) { \
       if (err && errsz) \
 	snprintf(err, errsz, "negative case accepted: %s", casename); \
       L->top--; \
@@ -3077,7 +4162,7 @@ int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz)
       case 1: xi->size += 8; break;
       case 2: xi->nblocks = LXIR_MAX_BLOCKS + 1; break;
       case 3: xi->ninsns = LXIR_MAX_INSNS + 1; break;
-      case 4: xi->flags = 1; break;
+      case 4: xi->flags = 2; break;
       case 5: xi->proto_sizebc = 63; break;
       default: xi->nopargs = LXIR_MAX_OPARGS + 1; break;
     });
@@ -3102,8 +4187,25 @@ int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz)
   XI_NEG("bad CONST tag", ((XIConst *)(mut.b + xi->off_consts))[0].tag = 9);
   XI_NEG("bad block instruction range", ((XIBlock *)(mut.b + xi->off_blocks))[1].first_insn = 99);
   XI_NEG("bad parameter guard metadata", xi_paramreq_mut(xi)[0] = XI_PREQ_TAB);
+  /* v4 metadata negative mutations on non-eligible template. */
+  XI_NEG("bad defslot count", xi->ndefslots = 5);
+  XI_NEG("bad defslots offset", xi->off_defslots += 8);
+  XI_NEG("bad loops offset", xi->off_loops += 8);
+  XI_NEG("bad defslot slot", ((XIDefSlot *)(mut.b + xi->off_defslots))[3].slot = 0);
+  XI_NEG("bad defslot span", ((XIDefSlot *)(mut.b + xi->off_defslots))[1].nslots = 2);
+  XI_NEG("bad temp defslot", ((XIDefSlot *)(mut.b + xi->off_defslots))[2].slot = 1);
+  XI_NEG("bad phi defslot", ((XIDefSlot *)(mut.b + xi->off_defslots))[5].slot = 0);
+  XI_NEG("bad eligibility flag on noneligible", xi->flags = XI_F_JIT_ELIGIBLE);
+  XI_NEG("bad loop count", xi->nloops = 1);
+  XI_NEG("bad loop limit", xi->nloops = LXIR_MAX_LOOPS + 1);
 
   /* M1 table/string/PHI negative mutations. */
+  XI_BC_RESET();
+  XI_BC_SET(2, BCINS_AD(BC_KSTR, 1, 0));
+  XI_BC_SET(3, BCINS_AD(BC_TNEW, 1, 0));
+  XI_BC_SET(4, BCINS_AD(BC_TSETS, 1, 0));
+  XI_BC_SET(5, BCINS_AD(BC_TGETS, 1, 0));
+  XI_BC_SET(6, BCINS_AD(BC_RET1, 1, 1));
   xi_selftest_m1(base.b);
   XI_NEG("bad string const tag", ((XIConst *)(mut.b + xi->off_consts))[0].tag = 9);
   XI_NEG("bad string const index", ((XIConst *)(mut.b + xi->off_consts))[0].idx = 99);
@@ -3116,11 +4218,25 @@ int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz)
   XI_NEG("bad TGETS string key index", ((XIInsn *)(mut.b + xi->off_insns))[4].imm = 1);
   XI_NEG("bad TSETS string key index", ((XIInsn *)(mut.b + xi->off_insns))[3].imm = 1);
 
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_TNEW, 1, 0));
+  XI_BC_SET(2, BCINS_AD(BC_IST, 0, 0));
+  XI_BC_SET(3, BCINS_AD(BC_MOV, 1, 1));
+  XI_BC_SET(4, BCINS_AD(BC_JMP, 0, 0x8002));
+  XI_BC_SET(5, BCINS_AD(BC_TNEW, 1, 0));
+  XI_BC_SET(6, BCINS_AD(BC_JMP, 0, 0x8000));
+  XI_BC_SET(7, BCINS_AD(BC_TSETS, 1, 0));
+  XI_BC_SET(8, BCINS_AD(BC_RET1, 1, 1));
   xi_selftest_m1phi(base.b);
   XI_NEG("bad PHI local-table merge",
 	 ((uint32_t *)(mut.b + xi->off_phiargs))[0] = 0);
 
   /* M2 upvalue/call/multi-return negative mutations. */
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_UGET, 1, 1));
+  XI_BC_SET(2, BCINS_AD(BC_KSTR, 1, 0));
+  XI_BC_SET(3, BCINS_ABC(BC_CALL, 1, 2, 2));
+  XI_BC_SET(4, BCINS_AD(BC_RET, 1, 3));
   xi_selftest_m2(base.b);
   XI_NEG("bad GETUPVAL upvalue index",
 	 ((XIInsn *)(mut.b + xi->off_insns))[1].imm = 2);
@@ -3157,9 +4273,42 @@ int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz)
     XIInsn *in = (XIInsn *)(mut.b + xi->off_insns);
     in[3].def = XI_NODEF;
   });
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_UGET, 1, 1));
+  XI_BC_SET(2, BCINS_ABC(BC_CALL, 1, 1, 2));
+  XI_BC_SET(3, BCINS_AD(BC_RET0, 0, 0));
   xi_selftest_m2call0(base.b);
   XI_NEG("bad zero-result CALL result def",
 	 ((XIInsn *)(mut.b + xi->off_insns))[2].def = 0);
+
+  /* M3 loop metadata/defslot negative mutations. */
+  XI_BC_RESET();
+  XI_BC_SET(1, BCINS_AD(BC_KSHORT, 1, 0));
+  XI_BC_SET(2, BCINS_AD(BC_KSHORT, 2, 0));
+  XI_BC_SET(3, BCINS_AD(BC_ISGE, 1, 0));
+  XI_BC_SET(4, BCINS_AD(BC_JMP, 0, 0x8004));
+  XI_BC_SET(5, BCINS_AD(BC_LOOP, 2, 0x8003));
+  XI_BC_SET(6, BCINS_ABC(BC_ADDVV, 2, 2, 1));
+  XI_BC_SET(7, BCINS_ABC(BC_ADDVN, 1, 1, 0));
+  XI_BC_SET(8, BCINS_AD(BC_JMP, 0, 0x7ffa));
+  XI_BC_SET(9, BCINS_AD(BC_RET1, 2, 2));
+  xi_selftest_m3loop(base.b);
+  XI_NEG("bad M3 loop header", ((XILoop *)(mut.b + xi->off_loops))[0].header = 1);
+  XI_NEG("bad M3 loop latch", ((XILoop *)(mut.b + xi->off_loops))[0].latch = 4);
+  XI_NEG("bad M3 loop pc", ((XILoop *)(mut.b + xi->off_loops))[0].loop_pc = 4);
+  XI_NEG("bad M3 loop entry pc", ((XILoop *)(mut.b + xi->off_loops))[0].entry_pc = 7);
+  XI_NEG("bad M3 loop flags", ((XILoop *)(mut.b + xi->off_loops))[0].flags = 0);
+  XI_NEG("bad M3 loop count", xi->nloops = 0);
+  XI_NEG("bad M3 loop limit", xi->nloops = LXIR_MAX_LOOPS + 1);
+  XI_NEG("bad M3 defslot dest", ((XIDefSlot *)(mut.b + xi->off_defslots))[7].slot = 1);
+  XI_NEG("bad M3 defslot temp", ((XIDefSlot *)(mut.b + xi->off_defslots))[8].slot = 2);
+  XI_NEG("bad M3 defslot span", ((XIDefSlot *)(mut.b + xi->off_defslots))[1].nslots = 1);
+  XI_NEG("bad M3 defslot param", ((XIDefSlot *)(mut.b + xi->off_defslots))[0].slot = 1);
+  XI_NEG("bad M3 unknown flag", xi->flags = 2);
+  XI_NEG("bad M3 defslots offset", xi->off_defslots += 8);
+  XI_NEG("bad M3 loops offset", xi->off_loops += 8);
+#undef XI_BC_SET
+#undef XI_BC_RESET
 #undef XI_NEG
   L->top--;
   return 1;

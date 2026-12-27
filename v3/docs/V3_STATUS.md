@@ -62,7 +62,8 @@ policy tests 70 checks；Stage C 初始候选 55 checks、Stage A 历史 36 chec
 | `v3/platform-baseline-policy` | Stage A policy branch (historical) | **平台基线政策 Stage A**：manifest/helper、默认拒绝 obsolete 目标与 legacy non-GC64 x64、crossbuild/CI 裁到 x64/arm64、obsolete/rv64 诚实计数；36 checks PASS（历史）；未删后端/未实现新 baseline 后端 |
 | `v3/platform-baseline-probe-fix` | Stage C candidate branch | **平台基线政策 Stage C**：11 字段 manifest schema fail-closed 校验、manifest 派生 capabilities、x64-v3/ARM64 Crypto/RV64 RVA23 只读前置 probe 与 `implemented=0` non-claim、RV64 显式 unimplemented 负测；当前 **70 checks PASS**（Stage C 初始候选 55 checks；Stage A 历史 36 checks） |
 | `v3/core-xi-preload` | `xi.dump`/`xi.preload` canonical blob + prototype fingerprint + strict verify | **XI-SSA Preload 工具切片**：`XIB1` LE blob、CRC-32、64-bit 原型指纹、严格解码/`lj_xi_verify`、规范表内容指纹与 lowering provenance；不改 M2 stats/`string.dump`；`test/v3/xi_ssa_preload.lua`/独立 harness 双模式 PASS；不是 M3 shared JIT |
-| `v3-integ` | `eebe86b` + 本文档/合并/收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2+Preload（含 canonical preload 修复与独立 preload harness）+ Selfhost Seed M0a/M0b/M0c + Platform Policy Stage A+C**；当前树静态计数 `test/v3` 54×2（8 个 xi）、ASan selector 55 文件×2；历史合并头 `a21c347` 远程 clean build/test/v3 53×2、matrix、ASan 54 文件×2、独立 XI/seed harness 已验证（见 §2.11–§2.17 与 §3） |
+| `v3/core-xi-m3` | 候选分支（基于 `b7f064a`，已合并；合并时独立验证待完成） | **XI-SSA M3 候选切片**：`LXIR_VERSION=4`/`XIB1` format 2 def→slot 与 natural-loop 元数据、独立 verifier/selftest 负例、`xi.jit.compile`/`xi.jit.stats`、`lj_xi_jit.c` 在标准 trace 状态机内生成 closed numeric-loop XI-built root trace（快照/deopt、侧 trace 禁用、`-joff` 保留）；不是完整 LuaJIT 3.0/新 VM/性能声明；仅 x64 远程验证 |
+| `v3-integ` | `eebe86b` + 本文档/合并/收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2+Preload+M3（含 canonical preload 修复与独立 preload harness）+ Selfhost Seed M0a/M0b/M0c + Platform Policy Stage A+C（Stage C schema/capability 修复）**；当前树静态计数 `test/v3` 56×2（xi 10）、ASan selector 57 文件×2；历史合并头 `a21c347` 远程 clean build/test/v3 53×2、matrix、ASan 54 文件×2、独立 XI/seed harness 已验证（见 §2.11–§2.17 与 §3）；M3 独立验证合并时待完成 |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
 `v3/selfhost/README.md`、`v3/ctfe/README.md`、`v3/serializer/README.md`、
@@ -427,6 +428,37 @@ policy tests 70 checks；Stage C 初始候选 55 checks、Stage A 历史 36 chec
   模板表指纹按 canonical 内容计算而非内部表布局，但仍是本构建原型常量绑定；
   仅同构建 x64 验证。详见 `v3/docs/XI_SSA_PRELOAD.md`。
 
+### 2.14b 核心进展：XI-SSA M3 候选切片（`v3/core-xi-m3`，基于 `b7f064a`）
+
+> M3 是 M0–M2 之后的**窄 JIT 消费切片**：不是完整 LuaJIT 3.0、不是新 VM/替换
+> trace JIT、不是零字节码/无 warmup/性能声明；不包含表/字符串/upvalue/调用/
+> 分配/侧 trace 的 XI JIT。
+
+- **v4 元数据/verifier**：`src/lj_xi.h`/`lj_xi_lower.c`/`lj_xi_ser.c` 增加
+  `XIDefSlot`/`XILoop` 数组、`LXIR_VERSION=4`、`XI_F_JIT_ELIGIBLE`/`XI_LOOP_SIMPLE`；
+  lowerer 记录 def→slot 并独立计算 natural loop；verifier 从 bytecode/CFG
+  独立重算/校验 defslot 与 loop 元数据；selftest 增加 M3 loop 模板和负向变异；
+  preload `XIB1` format 2 序列化/反序列化校验后重算 flags，测试同步更新。
+- **JIT API/证据**：新增 `src/lj_xi_jit.c` 并接入 `Makefile`/`Makefile.dep`/
+  `ljamalg.c`；`xi.jit.compile(fn)` 返回 wrapper 或 `nil,err`，`xi.jit.stats()`
+  独立计数 `compile_attempts/compile_rejections/trace_built/trace_aborts`，
+  不污染 M2 `xi.stats()`；在 `lj_record_setup` root `BC_LOOP` 分支直接消费
+  已验证 XI IR，经 `lj_ir_set`/`lj_opt_fold`/`lj_snap_add`/`lj_record_stop`
+  复用标准 loop 优化/汇编/退出/字节码 patch；禁用 marked proto 的侧 trace。
+- **测试/文档**：新增 `test/v3/xi_ssa_m3.lua`、`test/v3/xi_ssa_m3_diff.lua`、
+  `v3/docs/XI_SSA_M3.md`；核心远程验证（clean build 0 warning、
+  `xi_ssa_m3` default/`-joff` PASS、diff 1912 checks 双模式同 SHA、M0/M1/M2/
+  preload PASS）见 `/workspace/luajit3/coord/xi_m3_impl.md`。诚实限制：header
+  短条件（`or`/`and` 多块）拒绝；side trace 禁用；`LUAJIT_ENABLE_CHECKHOOK`
+  未接入；仅 x64 远程验证。
+- **远程验证记录（候选 `ab2999e`，`LuaJIT 2.1.1798345914`，binary SHA-256
+  `5426d74c66050b5fbb98404c41f682aa941d06dccfa9ba7c17555619b69a83f0`）**：clean
+  build 0 warning；`xi_ssa_m0/m1/m2/preload/m3` 双模式 PASS；四套差分
+  13410/8442/5262/1912 checks 双模式 PASS 且 stdout SHA 相同；`test/v3/run.sh`
+  55×2=110 RC=0，quick 53×2=106 RC=0；matrix pass=60 skip=3 fail=0；selected
+  ASan/UBSan PASSED（1986 existing recoverable UBSan，0 失败）；doc_check
+  failures=0。日志 `/tmp/xi_m3_*.log`，实现报告 `coord/xi_m3_impl.md`。
+
 ### 2.15 核心进展：Selfhost standalone seed M0b 通用 VM 引擎（`v3/core-seed-m0b`）
 
 > M0b 是 M0a 之上的第二个垂直切片：**不是官方 LuaJIT 字节码 VM、自举固定点或 `dasc` 淘汰**。
@@ -639,7 +671,7 @@ policy tests 70 checks；Stage C 初始候选 55 checks、Stage A 历史 36 chec
 > `v3/seed/verify_m0b/verify_m0b.sh`（M0b 366 checks）、`v3/seed/verify_m0c/verify_m0c.sh`
 > （M0c 244 checks）及 `v3/seed/test_m0c_loader.sh`（M0c 外部程序文件 loader）；
 > M0a 历史验证器 `v3/seed/verify/verify_seed.sh`（144 checks）仅针对 base
-> `e6e9477` 的归档快照；当前树 `test/v3` 计数为 54 脚本。
+> `e6e9477` 的归档快照；当前树 `test/v3` 计数为 56 脚本。
 
 ### 构建/运行环境
 - 各合并分支报告使用 Linux Docker builder（`make clean && make -j1 && make -j2`、
@@ -650,16 +682,17 @@ policy tests 70 checks；Stage C 初始候选 55 checks、Stage A 历史 36 chec
   输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：54 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 8：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+- **`test/v3/*.lua`：56 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 10：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
   `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
-  `xi_ssa_preload_diff`）。其中
+  `xi_ssa_preload_diff`、`xi_ssa_m3`、`xi_ssa_m3_diff`）。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 54×default/`-joff` = **108 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 52×2 = **104 次调用**。
+  `run_gc_tests.lua` 是包装器。默认 gate 运行 56×default/`-joff` = **112 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 54×2 = **108 次调用**。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
   基准。历史 Preload 合并树（`a21c347`）远程全量实测 **53×2=106 次调用 RC=0、
-  0 FAIL**（当时七个 xi 测试）；当前树静态计数 **54×2=108 次调用（含八个 xi
+  0 FAIL**（当时七个 xi 测试）；M3 候选分支核心测试与全量验证记录见
+  `coord/xi_m3_impl.md`；当前树静态计数 **56×2=112 次调用（含十个 xi
   测试）**，本轮 docs pass 未重跑；matrix 当前树 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
