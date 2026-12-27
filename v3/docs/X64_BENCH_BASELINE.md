@@ -629,5 +629,7 @@ bytecode under JIT; exact checksum is preserved.
 
 C1 historical ranking and M5 evidence above are preserved as recorded;
 G2b updates only the isolated `table_store_loop` gate status and rankings.
-No default promotion or full-3.0 claim is made; lead/W3 review remains
-required.
+No default promotion or full-3.0 claim is made. W1 self-run evidence
+reviewed and merged by lead (merge commit); W3 implementation verification is
+not applicable to this bench/docs-only follow-up (M6 candidate itself was
+independently verified by W3).
