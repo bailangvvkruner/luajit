@@ -47,12 +47,13 @@ coreutils `timeout`. Benchmarks/suites additionally need the optional arena
 
 Current code tree for this README is `v3-integ` at the Preload merge
 (XI-SSA M2 + preload tooling + selfhost standalone seed M0b + platform
-policy Stage A merged; docs/cleanup commits afterward): `test/v3/` has 53 scripts (51 correctness/wrapper scripts + 2
+policy Stage A merged; docs/cleanup commits afterward) plus the unmerged
+`v3/core-xi-m3` candidate based on `b7f064a`: `test/v3/` has 55 scripts (53 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
-`xi_ssa_m1_diff`/`xi_ssa_m2_diff`), `v3/tests/jit_*.lua` has 9 JIT tests, and
+`xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`), `v3/tests/jit_*.lua` has 9 JIT tests, and
 `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
-`19_stack_tco.lua`; full suite ~469s). Default gate runs all 53 scripts in both modes (106 invocations) plus
-9 JIT tests in both modes; quick mode skips the two benchmarks (51 x 2) and
+`19_stack_tco.lua`; full suite ~469s). Default gate runs all 55 scripts in both modes (110 invocations) plus
+9 JIT tests in both modes; quick mode skips the two benchmarks (53 x 2) and
 selfhost by default. Arena `luajit3_test` is 11 tests and `luajit2_test` is
 reported as 508 passed when enabled.
 
@@ -322,10 +323,10 @@ captures recover-mode UBSan stderr would contaminate), instrumentation
 `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
-host-only tests). On the current tree this resolves to 54 files x 2 modes
-(108 PASS expected on the Preload ASan run; seed M0b has separate H-T1–H-T8 checks);
+host-only tests). On the current tree this resolves to 56 files x 2 modes
+(112 PASS expected on the M3 ASan run; seed M0b has separate H-T1–H-T8 checks);
 `ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`,
-`dump_compat.lua`, and `xi_ssa_m0/m1/m2/preload/diff/m1_diff/m2_diff.lua` are covered
+`dump_compat.lua`, and `xi_ssa_m0/m1/m2/preload/diff/m1_diff/m2_diff/m3/m3_diff.lua` are covered
 by the normal/ASan selector. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
 `ASAN_DETECT_LEAKS=1` makes leak findings fail. UBSan recover-mode
 diagnostics are counted and tolerated unless `V3_ASAN_STRICT_UB=1`.

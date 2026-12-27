@@ -15,7 +15,8 @@ Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
 Current code base for this document is `v3-integ` at `a21c347` (XI-SSA M2 +
 preload tooling + selfhost standalone seed M0a/M0b + platform policy Stage A
-merged; docs/cleanup afterward). Counts below
+merged; docs/cleanup afterward), plus the unmerged `v3/core-xi-m3` candidate
+based on `b7f064a` (counts below include its two `xi_ssa_m3*.lua` tests). Counts below
 were measured directly from that tree; runtime pass results are marked as
 reported by implementation/independent verification runs or the lead remote
 validation.
@@ -105,19 +106,19 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The current tree has **53 scripts**:
+`pattern_redos.lua`). The current tree has **55 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 + `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
 `global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
-`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 7
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 9
 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`,
-`xi_ssa_m1_diff`, `xi_ssa_m2_diff`).
+`xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`).
 The two internal benchmarks are `pattern_bench.lua` and
-`global_plus_microbench.lua`; default gate runs all 53 in both modes
-(106 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 51 in both
-modes (102 invocations) and prints `SKIP` lines for the two benchmarks.
+`global_plus_microbench.lua`; default gate runs all 55 in both modes
+(110 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 53 in both
+modes (106 invocations) and prints `SKIP` lines for the two benchmarks.
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
 default and `-joff` modes; mismatches fail the gate. `v3/tests/jit_*.lua` has
 **9 tests** at base (see section 2 order 5): they run in default and `-joff`
@@ -208,8 +209,8 @@ Notes:
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 54 files x 2 modes (including
-  the seven `xi_ssa_*.lua` files); `ctfe_memory.lua`,
+  the slow ~469s suite). This resolves to 56 files x 2 modes (including
+  the nine `xi_ssa_*.lua` files); `ctfe_memory.lua`,
   `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and `dump_compat.lua`
   are covered by the normal gate and the ASan selector.
 - Any nonzero test rc or `AddressSanitizer`/`LeakSanitizer` diagnostic fails

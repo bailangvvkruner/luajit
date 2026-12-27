@@ -14,7 +14,7 @@
 #include "lj_obj.h"
 
 #define LXIR_MAGIC		0x58495231u	/* "XIR1" */
-#define LXIR_VERSION		3u
+#define LXIR_VERSION		4u
 
 /* Conservative M0/M1/M2 limits. */
 #define LXIR_MAX_BLOCKS		2048u
@@ -26,6 +26,7 @@
 #define LXIR_MAX_PREDS		8192u
 #define LXIR_MAX_BCINS		32768u
 #define LXIR_MAX_OPARGS		131072u
+#define LXIR_MAX_LOOPS		4096u
 
 #define XI_NODEF		0xffffffffu
 #define XI_NOSLOT		0xffffu
@@ -109,6 +110,29 @@ typedef struct XIBlock {
   uint32_t nsucc;
 } XIBlock;
 
+/* Definition -> bytecode slot mapping (v4). One entry per SSA def.
+** Temp defs use slot=XI_NOSLOT and nslots=0. Destination defs use a
+** contiguous slot range [slot, slot+nslots). KNIL/entry-nil spans are
+** represented with nslots > 1.
+*/
+typedef struct XIDefSlot {
+  uint32_t slot;
+  uint32_t nslots;
+} XIDefSlot;
+
+/* Natural loop metadata (v4). One entry per natural loop, ordered by
+** the block id of its latch/backedge source.
+*/
+typedef struct XILoop {
+  uint32_t header;	/* natural loop header block id */
+  uint32_t latch;	/* backedge source block id */
+  uint32_t loop_pc;	/* bytecode PC of BC_LOOP */
+  uint32_t entry_pc;	/* loop_pc + 1 (body/header entry PC) */
+  uint32_t flags;	/* XI_LOOP_* flags */
+} XILoop;
+
+#define XI_LOOP_SIMPLE	1u	/* header+latch closed simple loop shape */
+
 typedef struct XIPhi {
   uint32_t def;
   uint32_t arg_first;	/* index into phi args */
@@ -144,6 +168,8 @@ typedef struct LXIR {
   uint32_t nconsts;
   uint32_t ndefs;
   uint32_t nopargs;
+  uint32_t ndefslots;
+  uint32_t nloops;
   uint32_t off_blocks;
   uint32_t off_insns;
   uint32_t off_phis;
@@ -152,11 +178,16 @@ typedef struct LXIR {
   uint32_t off_consts;
   uint32_t off_opargs;	/* uint32_t[nopargs] CALL/RETN operand defs */
   uint32_t off_paramreq;	/* uint8_t[numparams] entry guard bits */
+  uint32_t off_defslots;	/* XIDefSlot[ndefslots] def -> slot map */
+  uint32_t off_loops;		/* XILoop[nloops] natural loop metadata */
 } LXIR;
 
 /* Entry parameter guard bits. */
 #define XI_PREQ_NUM	1u	/* parameter must be a Lua number */
 #define XI_PREQ_TAB	2u	/* parameter must be table with no metatable */
+
+/* LXIR flags (transient, recomputed on verify/deserialize; not serialized). */
+#define XI_F_JIT_ELIGIBLE	1u	/* closed M3 numeric-loop JIT shape */
 
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
 {
@@ -194,6 +225,14 @@ static LJ_AINLINE uint8_t *xi_paramreq_mut(LXIR *xi)
 {
   return (uint8_t *)((char *)xi + xi->off_paramreq);
 }
+static LJ_AINLINE const XIDefSlot *xi_defslots(const LXIR *xi)
+{
+  return (const XIDefSlot *)((const char *)xi + xi->off_defslots);
+}
+static LJ_AINLINE const XILoop *xi_loops(const LXIR *xi)
+{
+  return (const XILoop *)((const char *)xi + xi->off_loops);
+}
 
 #define proto_xi(pt)		mref((pt)->xi, LXIR)
 
@@ -203,6 +242,7 @@ LJ_FUNC int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 				char *err, size_t errsz);
 LJ_FUNC int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			 char *err, size_t errsz);
+LJ_FUNC void lj_xi_update_flags(lua_State *L, GCproto *pt, LXIR *xi);
 LJ_FUNC int lj_xi_verify_selftest(lua_State *L, char *err, size_t errsz);
 LJ_FUNC int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
 			    char **out, size_t *outsz,
@@ -211,6 +251,14 @@ LJ_FUNC int lj_xi_deserialize(lua_State *L, GCproto *pt,
 			      const char *data, size_t size,
 			      LXIR **out, char *err, size_t errsz);
 LJ_FUNC void lj_xi_reg(lua_State *L);
+LJ_FUNC void lj_xi_jit_reg(lua_State *L);
+LJ_FUNC int lj_xi_call_original(lua_State *L, int nargs);
+struct jit_State;
+LJ_FUNC int lj_xi_jit_record_loop(struct jit_State *J);
+LJ_FUNC int lj_xi_jit_side_blocked(struct jit_State *J);
+LJ_FUNC int lj_xi_jit_root_blocked(struct jit_State *J);
+LJ_FUNC void lj_xi_jit_trace_stopped(struct jit_State *J);
+LJ_FUNC void lj_xi_jit_trace_aborted(struct jit_State *J);
 LUALIB_API int luaopen_jit_xi(lua_State *L);
 
 #endif

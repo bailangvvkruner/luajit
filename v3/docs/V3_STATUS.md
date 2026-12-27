@@ -57,6 +57,7 @@
 | `v3/core-seed-m0b` / `v3/core-seed-m0b-verify` | `2793a38`,`4da1ff7`,`bbec7b9`,`f308a26` (merge `1e2ce34`,`ab73b35`) | **核心 Selfhost Seed M0b**：通用数据驱动独立 C VM 引擎 + 确定性 guest IR 数据；多函数/调用帧/PHI/0/1/2+ 返回/闭包/可变 upvalue/递归 cap 256/表字符串/GC roots；9 custom guests 共用同一 normalized 引擎代码；独立 366 checks H-T1–H-T8 全 PASS |
 | `v3/platform-baseline-policy` | Stage A policy branch | **平台基线政策 Stage A**：manifest/helper、默认拒绝 obsolete 目标与 legacy non-GC64 x64、crossbuild/CI 裁到 x64/arm64、obsolete/rv64 诚实计数；36 checks PASS；未删后端/未实现新 baseline 后端 |
 | `v3/core-xi-preload` | `xi.dump`/`xi.preload` canonical blob + prototype fingerprint + strict verify | **XI-SSA Preload 工具切片**：`XIB1` LE blob、CRC-32、64-bit 原型指纹、严格解码/`lj_xi_verify`；不改 M2 stats/`string.dump`；`test/v3/xi_ssa_preload.lua` 双模式 PASS；不是 M3 shared JIT |
+| `v3/core-xi-m3` | 候选分支（基于 `b7f064a`，未合并入 `v3-integ`） | **XI-SSA M3 候选切片**：`LXIR_VERSION=4`/`XIB1` format 2 def→slot 与 natural-loop 元数据、独立 verifier/selftest 负例、`xi.jit.compile`/`xi.jit.stats`、`lj_xi_jit.c` 在标准 trace 状态机内生成 closed numeric-loop XI-built root trace（快照/deopt、侧 trace 禁用、`-joff` 保留）；不是完整 LuaJIT 3.0/新 VM/性能声明；仅 x64 远程验证 |
 | `v3-integ` | `a21c347` + 本文档收尾提交 | 当前集成头：此前进化 + **XI-SSA M0+M1+M2+Preload + Selfhost Seed M0a/M0b + Platform Policy Stage A**；远程 clean build/test/v3 53×2、matrix、ASan、独立 XI/seed harness 已验证（见 §2.11–§2.17 与 §3） |
 
 详细设计与限制见 [`../README.md`](../README.md)、本目录专题文档、
@@ -401,6 +402,30 @@
   模板表指纹依赖当前确定性表布局；仅同构建 x64 验证。详见
   `v3/docs/XI_SSA_PRELOAD.md`。
 
+### 2.14b 核心进展：XI-SSA M3 候选切片（`v3/core-xi-m3`，基于 `b7f064a`）
+
+> M3 是 M0–M2 之后的**窄 JIT 消费切片**：不是完整 LuaJIT 3.0、不是新 VM/替换
+> trace JIT、不是零字节码/无 warmup/性能声明；不包含表/字符串/upvalue/调用/
+> 分配/侧 trace 的 XI JIT。
+
+- **v4 元数据/verifier**：`src/lj_xi.h`/`lj_xi_lower.c`/`lj_xi_ser.c` 增加
+  `XIDefSlot`/`XILoop` 数组、`LXIR_VERSION=4`、`XI_F_JIT_ELIGIBLE`/`XI_LOOP_SIMPLE`；
+  lowerer 记录 def→slot 并独立计算 natural loop；verifier 从 bytecode/CFG
+  独立重算/校验 defslot 与 loop 元数据；selftest 增加 M3 loop 模板和负向变异；
+  preload `XIB1` format 2 序列化/反序列化校验后重算 flags，测试同步更新。
+- **JIT API/证据**：新增 `src/lj_xi_jit.c` 并接入 `Makefile`/`Makefile.dep`/
+  `ljamalg.c`；`xi.jit.compile(fn)` 返回 wrapper 或 `nil,err`，`xi.jit.stats()`
+  独立计数 `compile_attempts/compile_rejections/trace_built/trace_aborts`，
+  不污染 M2 `xi.stats()`；在 `lj_record_setup` root `BC_LOOP` 分支直接消费
+  已验证 XI IR，经 `lj_ir_set`/`lj_opt_fold`/`lj_snap_add`/`lj_record_stop`
+  复用标准 loop 优化/汇编/退出/字节码 patch；禁用 marked proto 的侧 trace。
+- **测试/文档**：新增 `test/v3/xi_ssa_m3.lua`、`test/v3/xi_ssa_m3_diff.lua`、
+  `v3/docs/XI_SSA_M3.md`；核心远程验证（clean build 0 warning、
+  `xi_ssa_m3` default/`-joff` PASS、diff 1912 checks 双模式同 SHA、M0/M1/M2/
+  preload PASS）见 `/workspace/luajit3/coord/xi_m3_impl.md`。诚实限制：header
+  短条件（`or`/`and` 多块）拒绝；side trace 禁用；`LUAJIT_ENABLE_CHECKHOOK`
+  未接入；仅 x64 远程验证。
+
 ### 2.15 核心进展：Selfhost standalone seed M0b 通用 VM 引擎（`v3/core-seed-m0b`）
 
 > M0b 是 M0a 之上的第二个垂直切片：**不是官方 LuaJIT 字节码 VM、自举固定点或 `dasc` 淘汰**。
@@ -545,15 +570,16 @@
   输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：53 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 7：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
-  `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`）。其中
+- **`test/v3/*.lua`：55 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 9：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+  `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、`xi_ssa_m3`、
+  `xi_ssa_m3_diff`）。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 53×default/`-joff` = **106 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 51×2 = **102 次调用**。
+  `run_gc_tests.lua` 是包装器。默认 gate 运行 55×default/`-joff` = **110 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 53×2 = **106 次调用**。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
-  基准。当前 Preload 集成树远程全量实测 **53×2=106 次调用 RC=0、0 FAIL**
-  （含七个 xi 测试）；matrix 当前树 60 PASS。
+  基准。Preload 集成树历史全量实测 **53×2=106 次调用 RC=0、0 FAIL**；M3 候选
+  分支核心测试与全量验证记录见 `coord/xi_m3_impl.md`。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、
