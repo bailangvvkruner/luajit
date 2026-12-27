@@ -327,16 +327,30 @@ do
     local b = assert(xi.dump(f))
     local nb = get_u32(b, 48 + 4)
     local ni = get_u32(b, 48 + 8)
+    local np = get_u32(b, 48 + 12)
+    local na = get_u32(b, 48 + 16)
+    local npr = get_u32(b, 48 + 20)
+    local nc = get_u32(b, 48 + 24)
     local ioff = 48 + 44 + nb * 44
+    local coff = 44 + nb * 44 + ni * 28 + np * 16 + na * 4 + npr * 4
+    local nums = {}
+    for i = 0, nc - 1 do
+      if get_u32(b, 48 + coff + i * 16) == 3 then nums[#nums + 1] = i end
+    end
+    eq(#nums >= 2, true, "found two numeric constants for provenance test")
     local found = false
     for i = 0, ni - 1 do
       local io = ioff + i * 28
-      if get_u32(b, io) == 1 and get_u32(b, io + 16) == 0 then
-        local m = fix_crc(put_u32(b, io + 16, 1))
-        expect_reject_contains(fresh(code), m,
-          "does not match prototype lowering", "forged CONST imm")
-        found = true
-        break
+      if get_u32(b, io) == 1 and get_u32(b, io + 20) ~= 0 then
+        local cur = get_u32(b, io + 16)
+        local alt = (cur == nums[1]) and nums[2] or nums[1]
+        if cur == nums[1] or cur == nums[2] then
+          local m = fix_crc(put_u32(b, io + 16, alt))
+          expect_reject_contains(fresh(code), m,
+            "does not match prototype lowering", "forged CONST imm")
+          found = true
+          break
+        end
       end
     end
     eq(found, true, "found CONST instruction for provenance test")
