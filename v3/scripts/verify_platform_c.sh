@@ -905,7 +905,9 @@ while IFS= read -r rel; do
 done < "$TMP/source_files.txt"
 if [ "$MISSING_SRC" = 0 ]; then
   SRC_AGG="$( { cd "$ROOT"; while IFS= read -r rel; do [ -n "$rel" ] || continue; printf '%s\0' "$rel"; cat "$rel"; done < "$TMP/source_files.txt"; } | sha256sum | awk '{print $1}' )"
-  if [ "$SRC_AGG" = 391cd9d5eae49cc13ace3db46e78c107541d5a599cf2812aa05285685e0f930e ]; then
+  # Stage C source-freeze digest is scoped to the Stage C candidate branch (base
+# b7f064a); later slices (preload fixes, XI M3, etc.) legitimately change C files.
+if [ "$SRC_AGG" = 391cd9d5eae49cc13ace3db46e78c107541d5a599cf2812aa05285685e0f930e ]; then
     pass "all non-Makefile src/dynasm files match Stage A base aggregate digest"
   else
     fail "src/dynasm aggregate changed vs Stage A base: $SRC_AGG"
@@ -1030,9 +1032,9 @@ CB_TEST_LOG="$TMP/candidate_policy.log"
 env -u LUAJIT_ALLOW_OBSOLETE_TARGET timeout 300 bash "$CANDIDATE_TEST" >"$CB_TEST_LOG" 2>&1; RC=$?
 CPASS="$(grep -c '^PASS ' "$CB_TEST_LOG" 2>/dev/null || true)"
 CFAIL="$(grep -c '^FAIL ' "$CB_TEST_LOG" 2>/dev/null || true)"
-if [ "$RC" -eq 0 ] && grep -q '^platform policy tests: pass=55 fail=0$' "$CB_TEST_LOG" && \
-   grep -q '^PLATFORM POLICY TESTS PASSED$' "$CB_TEST_LOG" && [ "$CPASS" = 55 ] && [ "$CFAIL" = 0 ]; then
-  pass "candidate test_platform_policy.sh: 55/55 PASS"
+if [ "$RC" -eq 0 ] && grep -q '^platform policy tests: pass=70 fail=0$' "$CB_TEST_LOG" && \
+   grep -q '^PLATFORM POLICY TESTS PASSED$' "$CB_TEST_LOG" && [ "$CPASS" = 70 ] && [ "$CFAIL" = 0 ]; then
+  pass "candidate test_platform_policy.sh: 70/70 PASS"
 else
   fail "candidate test_platform_policy.sh mismatch (rc=$RC pass=$CPASS fail=$CFAIL)"
 fi
@@ -1220,11 +1222,11 @@ else
 fi
 
 for f in v3/docs/PLATFORM_BASELINE.md v3/docs/CI_GATE.md v3/scripts/README.md; do
-  if grep -q 'Stage C' "$ROOT/$f" && grep -q '55' "$ROOT/$f" && \
+  if grep -q 'Stage C' "$ROOT/$f" && grep -q '70' "$ROOT/$f" && \
      grep -q 'implemented=0' "$ROOT/$f" && grep -q 'planned/unimplemented' "$ROOT/$f"; then
-    pass "candidate doc $f documents Stage C / 55 checks / implemented=0 non-claims"
+    pass "candidate doc $f documents Stage C / 70 checks / implemented=0 non-claims"
   else
-    fail "candidate doc $f missing Stage C/55/implemented=0 consistency"
+    fail "candidate doc $f missing Stage C/70/implemented=0 consistency"
   fi
 done
 if grep -q 'not #1092 consensus' "$ROOT/v3/docs/PLATFORM_BASELINE.md" && \
@@ -1243,35 +1245,35 @@ if printf '%s\n' "$README_SECTION" | grep -Eq '36/36|36 PASS|36 checks'; then
 else
   pass "README.md current platform section has no stale 36-only policy test count"
 fi
-if grep -q 'Stage C' "$ROOT/README.md" && grep -qE '55|pass=55' "$ROOT/README.md"; then
-  pass "README.md current tree synced with Stage C/55"
+if grep -q 'Stage C' "$ROOT/README.md" && grep -qE '70|pass=70' "$ROOT/README.md"; then
+  pass "README.md current tree synced with Stage C/70"
 else
-  fail "README.md not synced with Stage C capability placeholders/55 checks"
+  fail "README.md not synced with Stage C capability placeholders/70 checks"
 fi
 if grep -Eq 'Current Stage A default:.*policy tests 36/36' "$ROOT/v3/README.md"; then
   fail "v3/README.md feature matrix still says Current Stage A ... policy tests 36/36"
 else
   pass "v3/README.md has no stale current 36/36 policy count"
 fi
-if grep -q 'Stage C' "$ROOT/v3/README.md" && grep -qE '55|pass=55' "$ROOT/v3/README.md"; then
-  pass "v3/README.md current tree synced with Stage C/55"
+if grep -q 'Stage C' "$ROOT/v3/README.md" && grep -qE '70|pass=70' "$ROOT/v3/README.md"; then
+  pass "v3/README.md current tree synced with Stage C/70"
 else
-  fail "v3/README.md not synced with Stage C capability placeholders/55 checks"
+  fail "v3/README.md not synced with Stage C capability placeholders/70 checks"
 fi
 if grep -Eq '当前 Stage A 实测.*36' "$ROOT/v3/docs/V3_DESIGN.md"; then
   fail "v3/docs/V3_DESIGN.md still says current Stage A policy tests 36 PASS"
 else
   pass "v3/docs/V3_DESIGN.md has no stale current 36-only policy count"
 fi
-if grep -q 'Stage C' "$ROOT/v3/docs/V3_DESIGN.md" && grep -qE '55|pass=55' "$ROOT/v3/docs/V3_DESIGN.md"; then
-  pass "v3/docs/V3_DESIGN.md synced with Stage C/55"
+if grep -q 'Stage C' "$ROOT/v3/docs/V3_DESIGN.md" && grep -qE '70|pass=70' "$ROOT/v3/docs/V3_DESIGN.md"; then
+  pass "v3/docs/V3_DESIGN.md synced with Stage C/70"
 else
-  fail "v3/docs/V3_DESIGN.md not synced with Stage C capability placeholders/55 checks"
+  fail "v3/docs/V3_DESIGN.md not synced with Stage C capability placeholders/70 checks"
 fi
-if grep -qE 'Stage C|55 checks|pass=55' "$ROOT/v3/docs/V3_STATUS.md"; then
-  pass "v3/docs/V3_STATUS.md mentions Stage C/55 current status"
+if grep -qE 'Stage C|70 checks|pass=70' "$ROOT/v3/docs/V3_STATUS.md"; then
+  pass "v3/docs/V3_STATUS.md mentions Stage C/70 current status"
 else
-  fail "v3/docs/V3_STATUS.md lacks Stage C/55 status (stale Stage A-only status)"
+  fail "v3/docs/V3_STATUS.md lacks Stage C/70 status (stale Stage A-only status)"
 fi
 
 # ---------------------------------------------------------------------------

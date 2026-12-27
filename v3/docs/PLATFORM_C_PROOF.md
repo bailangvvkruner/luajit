@@ -1,6 +1,6 @@
 # Platform Baseline Stage C — Independent Verification Proof
 
-**Verdict: FAIL** — 146 checks PASS, 10 checks FAIL.
+**Verdict: RESOLVED — initial Stage C candidate `f935cd9` FAILED (146 PASS / 10 FAIL) with D1 manifest schema validation and D2 stale current-state docs; the fixed Stage C branch `v3/platform-baseline-probe-fix` (`4b8eaab`, code `baa09d3`) PASSES the updated independent harness: 156 PASS / 0 FAIL. Original findings are retained below; see §7.**
 
 The Stage C implementation is behaviorally non-invasive and preserves Stage A
 build/runtime/crossbuild behavior in normal operation, but two required
@@ -283,3 +283,60 @@ this was not separately scored beyond the stale-count failures above.
   independent harness adds explicit checks for those.
 - No CNB trigger, no push, no `make -C src depend`, and no credentials were
   printed.
+
+
+## 7. Re-verification after Stage C fixes
+
+The Stage C candidate defects D1/D2 and audit Low #7 were fixed on branch
+`v3/platform-baseline-probe-fix` (final HEAD `4b8eaab`; validated code commit
+`baa09d3`; base `f935cd9`). The independent harness was copied unchanged except
+for updating the hardcoded current policy-test expectation from 55 to 70 and
+matching current-doc checks from Stage C/55 to Stage C/70; its historical
+source-freeze digest remains scoped to the Stage C branch base (`b7f064a`), so
+later slices that change C files must not be used to claim Stage C codegen
+freeze.
+
+| Item | Fixed Stage C candidate |
+| --- | --- |
+| Fix branch / HEAD | `v3/platform-baseline-probe-fix`, `4b8eaab` (code `baa09d3`) |
+| Remote workspace | `luajit3_platform_c_fix` (Docker builder via `owbuild.py`) |
+| Clean x64 build | rc 0, 0 warnings/errors, `LuaJIT 2.1.1798344039`, `jit.arch=x64` |
+| Policy tests | `pass=70 fail=0` (`PLATFORM POLICY TESTS PASSED`) |
+| Independent harness | `verify_platform_c: pass=156 fail=0`, `PLATFORM C VERIFICATION PASSED` |
+| Default crossbuild | `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0` |
+| Matrix | `pass=60 skip=3 fail=0` |
+| doc_check | `failures=0`, `DOC CHECK PASSED` |
+
+Fixes confirmed:
+
+- **D1**: `platform_policy.sh` now validates the 11-field manifest schema
+  fail-closed before every command: exact header, non-empty data rows, field
+  count, valid statuses, unique ids/arches/capability ids, numeric
+  implementation fields, and consistency (`planned_unimplemented` requires both
+  implementation fields 0; tampered `implemented=1`/`capability_implemented=1`
+  is rejected rather than echoed). `capabilities` lists are derived from the
+  manifest. Validation/query paths use bash builtins (no external `awk`/`cut`/
+  `sed` dependency), so controlled probe environments with failing/missing
+  `awk` still degrade to `cpu_flags_unavailable` cleanly (the initial fix run
+  exposed this one failure at 155/1; fixed in `baa09d3` and re-run to 156/0).
+- **D2**: current-state docs in `README.md`, `v3/README.md`,
+  `v3/docs/V3_DESIGN.md`, `v3/docs/V3_STATUS.md`, `v3/docs/PLATFORM_BASELINE.md`,
+  `v3/docs/CI_GATE.md`, and `v3/scripts/README.md` were synchronized to Stage C
+  and the current 70-check policy suite; Stage A 36-check and initial Stage C
+  55-check records remain historical.
+- **Low #7**: default rejection and override-warning checks now cover all
+  obsolete targets (`x86 arm ppc mips mips64`) and legacy non-GC64 x64;
+  compiler detection uses `${CC:-gcc}` fallback/available compiler rather than
+  hardcoding gcc; capabilities output is manifest-derived; malformed/tampered
+  manifest negative tests are isolated in temp copies.
+
+Re-verification logs: `/workspace/luajit3/coord/platform_c_fix_logs/`
+(`platform_c_fix_verify_final3.log`, `platform_c_fix_policy_final2.log`,
+`platform_c_fix_build_final.log`, `platform_c_fix_crossbuild_final.log`,
+`platform_c_fix_doc_final2.log`); fix report
+`/workspace/luajit3/coord/platform_c_fix.md`.
+
+Remaining honest limits: Stage C remains capability placeholders/probes only
+(`x64-v3`/`arm64-crypto`/`rv64-rva23` all `implemented=0`), no backend deletion,
+no ARM64/RV64 runtime/QEMU validation, and the harness source-freeze check is
+Stage-C-branch-specific (later preload/M3 slices change C files legitimately).
