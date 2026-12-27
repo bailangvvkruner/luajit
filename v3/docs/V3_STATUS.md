@@ -1,24 +1,11 @@
-# LuaJIT v3 想法落地状态与总报告（最终 integration tree：XI-SSA M0–M4 + Selfhost Seed M0a–M0c + Platform Stage A–C）
+# LuaJIT v3 想法落地状态与总报告（最终 integration tree：XI-SSA M0–M7 + Selfhost Seed M0a–M0c + Platform Stage A–C）
 
 本文汇总基于官方 LuaJIT 2.1 HEAD（`b82d612`）落实 Mike Pall / #1092 LuaJIT 3.0
 构想的实验分支与集成分支 `v3-integ`。所有工作均使用官方 C + DynASM + Lua
 代码库与目录/风格；未使用 Rust（此前 Rust 尝试已归档、未继续）。未伪造官方
 “LuaJIT 3.0”版本号；所有新增行为均为实验分支/开关/原型语义。
 
-当前集成分支为 `v3-integ`：已合并 Stage B（`a0032a3f`，平台基线裁剪实验方向；
-非 #1092 共识）、XI-SSA M4 实现/独立验证（`7b0264f5` + `9ccbe1e3`，merge
-`e536eae3`）及 audit 修复（`ce48013e`）。Stage B 删除 obsolete
-`x86/arm/ppc/mips/mips64` 的 VM/DynASM/emitter/assembler/target/disassembler
-后端与 host buildvm 分支，仅保留 x64 GC64 + provisional arm64；
-`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 不再恢复已删除后端；最终树 policy tests
-**72 checks**（Stage C 历史 70 checks、初始候选 55 checks、Stage A 历史 36
-checks）。集成分支已合并全部增强分支、`v3/docs-final-sync` 文档同步、
-`v3/enhance-selfhost-tco`、Stage B、M4 与全部 verifier 分支（合并提交见 §1）；
-Stage A/C 报告为历史，Stage B 验证记录见 §2.16 与
-`/workspace/luajit3/coord/platform_b_impl.md`，最终集成树远程验证见 §3。
-后续 ARM64 QEMU 运行期验证分支 `v3/qemu-arm64-runtime`（基于 `9990ca23`，代码/测试
-修复 `f6fbcfe1`）见 §2.18 与 `ARM64_QEMU_VALIDATION.md`；该验证覆盖现有 provisional
-arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口径说明：`test/v3`、`v3/tests`、selfhost 测试文件数与分类从最终树
+当前集成分支为 `v3-integ`（M7 merge `aaff9a1c` + lead docs）：已合并 Stage B（`a0032a3f`，平台基线裁剪实验方向；非 #1092 共识）、XI-SSA M4 实现/独立验证（`7b0264f5` + `9ccbe1e3`，merge `e536eae3`）、M5（`0768bdbf` + `a66eb404`）、M6（`8d9f006a` + `8c7693c0`，merge `17a87fff`）、C1/C2 证据与 M7（`defa2d93` + 独立 verifier PASS `86a39224`，merge `aaff9a1c`）及 audit 修复（`ce48013e`）。Stage B 删除 obsolete `x86/arm/ppc/mips/mips64` 的 VM/DynASM/emitter/assembler/target/disassembler 后端与 host buildvm 分支，仅保留 x64 GC64 + provisional arm64；`LUAJIT_ALLOW_OBSOLETE_TARGET=1` 不再恢复已删除后端；最终树 policy tests **72 checks**（Stage C 历史 70 checks、初始候选 55 checks、Stage A 历史 36 checks）。集成分支已合并全部增强分支、`v3/docs-final-sync` 文档同步、`v3/enhance-selfhost-tco`、Stage B、M4–M7 与全部 verifier 分支（合并提交见 §1）；Stage A/C 报告为历史，Stage B 验证记录见 §2.16 与 `/workspace/luajit3/coord/platform_b_impl.md`，最终集成树远程验证见 §3。后续 ARM64 QEMU 运行期验证分支 `v3/qemu-arm64-runtime`（基于 `9990ca23`，代码/测试修复 `f6fbcfe1`）见 §2.18 与 `ARM64_QEMU_VALIDATION.md`；该验证覆盖现有 provisional arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口径说明：`test/v3`、`v3/tests`、selfhost 测试文件数与分类从最终树
 **直接静态计数**；各功能状态来自已合并增强提交与配套报告；运行期通过/性能
 数字标明为 **reported**（分支报告测量；最终集成树已由主代理完成 Docker 串行
 构建/门禁/matrix/crossbuild/ASan 验证，结果见 §3 与 `coord/STATUS.md`）。
@@ -28,7 +15,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 [`ROUTE_REVIEW.md`](ROUTE_REVIEW.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
 [`../scripts/README.md`](../scripts/README.md)。
 
-## 0. 最新状态（x64-first 阶段，M5/M6 独立验证与 lead 集成验证 PASS）
+## 0. 最新状态（x64-first 阶段，M5/M6/M7 独立验证与 lead 集成验证 PASS）
 
 - **M6 effect-safe raw table-store loop JIT（冻结候选 `8d9f006a4365eedaa07d0b7314f9560e1e7aafd1`，独立 verifier PASS `8c7693c02f2cb90fb7185f8a9f3604b462ceea38`，合并 `17a87fff`）**：
   - 验收 gate：`table_store_loop` n=0/1/2/100/1000/200000 校验和 `0/7/21/5050/49906/9999864`；default `cur.xi_jit.jit` accepted（`compile_attempts=1`/`compile_rejections=0`/`trace_built=1`/`trace_aborts=0`、loop-linked root trace、`BC_LOOP(85)→BC_JLOOP(87)` patch、dump 稳定）；`-joff` accepted 且无 trace/no patch；`mixed_workload` 仍在 lowerer 被 `CAT`/`LEN` 拒绝；`header_short_circuit_store` clean M6 reject，无静默错误编译。
@@ -36,13 +23,14 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   - 独立验证（W3，exact frozen candidate；manifest 18/18 OK SHA-256 `074055cc...ff0`）：clean build `LuaJIT 2.1.1798371001` sha `874eec82fd0ec8b3311115c69e13c0a27cc28e27e3d10fe946b4612fddcbbd71`（0 warnings/errors/rolling）；M6 diff default/`-joff` `1359/0` 双模式同 stdout SHA `12df8a6798d0455209593d48f3711b1569c6f565c55d9d32f4ed55c53ce22901`；trace audit 1739/0、IR metadata 429/0、source/docs 127/0；M0/M1/M2/preload/M3/M4/M5 diffs 全 0 failures 且 default/`-joff` 同 SHA（M3 926、M4 2045、M5 1928 checks；M5 historical audits 904/0、163/0）；full `run.sh` 124 invocation headers（62×2）PASS；determinism impl 350 runs（M6 candidate 300 default + 50 joff）+ 5 full `run.sh` 0 failures；stress 840/0；ASan/UBSan 63×2=126 PASS，0 ASan/LSan，2575 行既有 recover-mode UBSan 容忍（strict zero-UB 未声称）；doc_check 0、policy 72/0、seed PASS；remote x64 only，无 arm64/rv64/性能/full-3.0 声明。
   - Lead 最终集成复核（merge `17a87fff`；日志 `/workspace/luajit3/coord/x64/lead_logs/m6_*.log`）：clean sync/build 同 binary sha `874eec82...bd71` 0 warnings/errors；gate selfhost+docs `ALL GATE CHECKS PASSED`；core `xi_m6_verify_core failures=0`（上述所有 diff/audits）；probe `TRACE 1 STATS 1 0 1 0` + `CHECKSUM 49906 9999864`；`x64_perf.sh QUICK=1` `runs=108 ok=42 skip=66 fail=0`（`table_store_loop cur.xi_jit.jit` accepted trace、`-joff` no trace、checksum exact）；aux full run.sh `RUNSH_RC=0`、doc_check 0、policy 72/0、seed 0；repeat M6/M5/trace/IR 全部 0 failures 同 SHA；cleanup `NO_M6_INTEG_CONTAINERS`。
   - 诚实定位：M6 实际降低了 C1 #1 isolated blocker（`table_store_loop` 从 M5 reject 到 M6 accepted trace），但仍是 opt-in closed x64 slice；#2 helper call/whole-call fallback/deopt、#3 coercion fallback、#4 per-iteration alloc、#5 string CAT/LEN 仍未解决；未达 C4 默认推广阈值；不是统一 IR/VM/完整 LuaJIT 3.0；`v3/docs/XI_SSA_M6_PROOF.md`/`coord/x64/m6_verify_track.md`/`coord/x64/m6_impl.md` 保存完整证据。
-- **M7 W2 implementation candidate（based on M6 verified `1f36f4b8`，W3 independent verification pending）**：
-  - 范围仅 bounded #3 numeric-string arithmetic coercion：M6 closed loop 内 raw table load (`TGETV`/`TGETS`/`TGETB`) 的运行时 numeric-string 消费于已有 binary `ADD`/`SUB`/`MUL`/`DIV`/`MOD`；M2 使用 official `lj_strscan_num`/`lj_vm_foldarith`，JIT 在 exact arithmetic source PC snapshot 之后发 official guarded `IR_STRTO`/`IRT_NUM`；nonnumeric/unsupported 保留 M2 fallback 或 clean pre-effect abort，string stores/returns/PHIs/keys/comparisons/`CAT`/`LEN`/calls/allocs 不扩围；`LXIR_VERSION=4`/XIB1 format 2/`lj_xi.h`/serializer/`lj_record.c`/`lj_trace.c` 未改。
-  - 实现 messages 更新为 M7 语义；M0–M2/preload 历史差分保持 0 failures；W2 `xi_ssa_m7.lua` 覆盖 gate/coercion/parser/guard-exit/no-replay/GC/weak/hooks/preload/negative metadata/fuzz/regression，default/`-joff` PASS；W2 logs/report 见 `coord/x64/m7_impl_logs/` 与 `coord/x64/m7_impl.md`。不是完整 #1092/M7 proof；W3 独立 exact-SHA proof/差分待完成，无默认推广/性能/full-3.0 声明。
-- **M5 历史（仍保留）**：冻结候选 `0768bdbf` + verifier `a66eb404`，见下方记录。
-- **当前集成头**：`v3-integ` `a66eb404`（M5 冻结候选 `0768bdbff64ea998c8b2867a04bd6d94f59ed1d3` 实现 + 独立 verifier
-  commit `a66eb404edbbbbc0ff2d985434eb93ca1850eb1b`，verifier-only gate 输出一致性修复；
-  之前快照 `09d0dbee` 保留在历史中）。M5 分支合并为 fast-forward；本阶段保持 x64-only。
+- **M7 bounded #3 numeric-string arithmetic coercion loop JIT（冻结候选 `defa2d9364094cf50c0a7b5aeb469e6a6fc5b7bc`，独立 verifier PASS `86a39224bc5a6983e7cc91c1f171527fc5ed1506`，合并 `aaff9a1c`）**：
+  - 范围仅 bounded #3 numeric-string arithmetic coercion：M6 closed loop 内 raw table load (`TGETV`/`TGETS`/`TGETB`) 的运行时 numeric-string 消费于已有 binary `ADD`/`SUB`/`MUL`/`DIV`/`MOD`；M2 使用 official `lj_strscan_num`/`lj_vm_foldarith`，JIT 在 exact arithmetic source PC snapshot 之后发 official guarded `IR_STRTO`/`IRT_NUM`；nonnumeric/unsupported 保留 M2 fallback 或 clean pre-effect abort，string stores/returns/PHIs/keys/comparisons/`CAT`/`LEN`/calls/allocs 不扩围；`LXIR_VERSION=4`/XIB1 format 2/`lj_xi.h`/serializer/`lj_record.c`/`lj_trace.c`/optimizer/asm/strscan/meta 未改；仅 `src/lj_xi.c`、`src/lj_xi_lower.c`、`src/lj_xi_jit.c` 三个正式源文件改动。
+  - 独立验证（W3，exact frozen candidate；manifest 19/19 OK SHA-256 `49449718...04693`）：clean build `LuaJIT 2.1.1798372001` sha `d12030dcc904eeea09eb94a100d56248a6cbca4727c4187613618d436a070587`（0 warnings/errors/rolling）；M7 diff default/`-joff` 双模式 `1447/0` 同 stdout SHA `4fdaa7ef33bc89dd42166149f1c540de74e934b84a955591c8fa71dfecbaa664`；trace audit 208/0、IR metadata 470/0、source/docs 152/0；M0–M6/preload diffs 全 PASS 同模式 SHA（M6 lifted 1359/0、M5 lifted 1928/0、M4 lifted 2045/0、M3 lifted 926/0）；full `run.sh` 64×2=128 PASS；W3 determinism 350 impl runs + 5 full run.sh、stress 830/0、checkhook 28 runs PASS、ASan/UBSan 65×2=130 PASS（0 ASan/LSan，2665 行 recover-mode UBSan 容忍，strict zero-UB 未声称）；doc_check 0、policy 72/0、seed PASS、gate selfhost+docs ALL PASS、cleanup `NO_MATCHING_CONTAINERS`/`NO_MATCHING_PROCESSES`。
+  - 验收 gate：`fallback_coercion` n=0/1/100/1000/500000 checksums `0/1/5050/500500/249125`；M2 default 与 `-joff` `compiled=1 rejected=0 fallbacks=0 midfallbacks=0 deopts=0 executed=1`、n=1000 `xi_insns>14`、`jit_trace_aborts/jit_blacklisted/jit_penalties=0` genuinely measured；XI JIT default `attempts=1 rejections=0 trace_built=1 trace_aborts=0 blacklisted=0 penalties=0`、单 loop-linked root trace/单 `BC_LOOP→BC_JLOOP` patch、无 side trace、official guarded `IR_STRTO` 位于精确 arithmetic source-PC snapshot 之前（`FALLBACK_AUDIT arith_pc=7 load_pc=6 strto=2`）；`-joff` accepted compile `trace_built=0/trace_aborts=0` 无 trace；store-then-string-load guard exit 单次精确原始 arithmetic error、store prefix 保留一次、无 replay/duplicate；`table_store_loop` M6 回归 `49906`/`9999864` 精确且 trace/store/snapshot 审计保留；`mixed_workload`/`call_helper_loop`/`table_alloc_loop`/`string_ops_loop` 仍 honest reject。
+  - Lead 集成复核（merge `aaff9a1c`；logs `/workspace/luajit3/coord/x64/lead_logs/m7_*.log`）：clean sync/build 同 binary sha `d12030dc...70587` 0 warnings/errors；probe RC=0（`FALLBACK STATS 1 0 1 0`、`FALLBACK CHECKSUM 500500 249125`、`IR 13 STRTO`→`IR 14 ADD`、`FALLBACK TRACE 1 NINS 29`、patch 单次）；core `PASS xi_m7_verify_core failures=0`（M7 diff 1447/0 双模式同 SHA、trace 208/0、IR 470/0、source/docs 152/0、M6/M5 历史 audit 回归）；aux full `run.sh` 64×2=128 `RUNSH_RC=0`、doc_check 0、policy 72/0、seed 0；gate selfhost+docs `ALL GATE CHECKS PASSED`；cleanup `NO_M7_INTEG_CONTAINERS`/`NO_MATCHING_PROCESSES`。
+  - 实现 messages 更新为 M7 语义；M0–M2/preload 历史差分保持 0 failures；`xi_ssa_m7.lua`/`xi_ssa_m7_diff.lua` 覆盖 gate/coercion/parser/guard-exit/no-replay/GC/weak/hooks/preload/negative metadata/fuzz/regression，default/`-joff` PASS；W2/W3 logs/report/proof 见 `coord/x64/m7_impl_logs/`、`coord/x64/m7_impl.md`、`coord/x64/m7_verify_logs/`、`coord/x64/m7_verify_track.md` 与 `XI_SSA_M7_PROOF.md`。
+  - 诚实定位：M7 实际降低 C1 #3 isolated coercion blocker（`fallback_coercion`），但仍为 opt-in closed x64 slice；#2 helper call/whole-call fallback/deopt、#4 allocations、#5 string CAT/LEN 仍未解决；未达 C4 默认推广阈值；不是统一 IR/VM/完整 LuaJIT 3.0；无性能/speedup/ARM64/RV64 声明。
+- **当前集成头**：`v3-integ` `aaff9a1c`（M7 merge，candidate `defa2d93` + verifier `86a39224`；随后 lead 文档提交）。保持 x64-only；M5/M6 历史记录保留在下方。
 - **M5 最终独立验证（PASS）**：clean x64 remote build 0 warnings/errors `LuaJIT 2.1.1798370001`，
   binary SHA-256 `190e809e790a9c04bcc4999c04970239e6759145eafb65ee8cb50a170933524d`；
   frozen candidate manifest 11 blobs 与 9 source blobs 全部匹配；M5 diff 双模式
@@ -1003,7 +991,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 > `v3/seed/verify_m0b/verify_m0b.sh`（M0b 366 checks）、`v3/seed/verify_m0c/verify_m0c.sh`
 > （M0c 244 checks）及 `v3/seed/test_m0c_loader.sh`（M0c 外部程序文件 loader）；
 > M0a 历史验证器 `v3/seed/verify/verify_seed.sh`（144 checks）仅针对 base
-> `e6e9477` 的归档快照；计划完整 M7 树 `test/v3` 计数预设为 **64 脚本**（xi 18；W3 prep 阶段候选 `xi_ssa_m7.lua` 尚未冻结/合并，verifier `xi_ssa_m7_diff.lua` 已准备；历史已验 M6 candidate + verifier 合并树为 62 脚本/xi 16；历史 M5 候选 + verifier 合并树为 60 脚本/xi 14；M4 集成树历史计数为 58 脚本/xi 12；此前 verifier 分支单独为 59 脚本/xi 13）。
+> `e6e9477` 的归档快照；当前已验证 M7 合并树 `test/v3` 计数为 **64 脚本**（xi 18；M7 实现 `xi_ssa_m7.lua` + 独立 verifier `xi_ssa_m7_diff.lua` 均已合并验证；历史已验 M6 candidate + verifier 合并树为 62 脚本/xi 16；历史 M5 候选 + verifier 合并树为 60 脚本/xi 14；M4 集成树历史计数为 58 脚本/xi 12；此前 verifier 分支单独为 59 脚本/xi 13）。
 
 ### 构建/运行环境
 - 各合并分支报告使用 Linux Docker builder（`make clean && make -j1 && make -j2`、
@@ -1014,12 +1002,12 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/logs/legacy_root/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：64 个脚本**（计划完整 M7 树计数；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+- **`test/v3/*.lua`：64 个脚本**（当前已验证 M7 合并树计数；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
   instr 4、ffi 7、serializer 3、ctfe 2、xi 18：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
   `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
   `xi_ssa_preload_diff`、`xi_ssa_m3`、`xi_ssa_m3_diff`、`xi_ssa_m4`、
   `xi_ssa_m4_diff`、`xi_ssa_m5`、`xi_ssa_m5_diff`、`xi_ssa_m6`、`xi_ssa_m6_diff`、
-  `xi_ssa_m7`、`xi_ssa_m7_diff`（M7 候选自有测试尚未冻结/合并且为 verifier harness 准备；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
+  `xi_ssa_m7`、`xi_ssa_m7_diff`（M7 实现自有测试与独立 verifier harness 均已验证合并；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
   `run_gc_tests.lua` 是包装器。默认 gate 运行 64×default/`-joff` = **128 次调用**；
   `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 62×2 = **124 次调用**。
@@ -1029,7 +1017,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
   `coord/xi_m3_impl.md`；M3 集成树历史为 56×2=112（xi 10）；当前最终集成树
   含独立 verifier 接管的 `xi_ssa_m4_diff.lua`（2046 checks）与更新 M3 diff
   （918 checks），M4 集成树历史真实计数 58×2=116（xi 12；quick 56×2=112；ASan 59 文件
-  ×2=118）；计划完整 M7 candidate + verifier 合并树计数 64×2=128（xi 18；quick 62×2=124；ASan 65 文件×2=130；M7 prep scaffold 见 `XI_SSA_M7_PROOF.md`，候选尚未冻结；历史已验 M6 candidate + verifier 合并树真实计数 62×2=124（xi 16；quick 60×2=120；ASan 63 文件×2=126；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`））；历史 M5 集成树计数 60×2=120（xi 14；quick 58×2=116；ASan 61 文件×2=122），M5 独立验证记录见 `XI_SSA_M5_PROOF.md`。matrix 历史树 60 PASS。
+  ×2=118）；当前已验证 M7 candidate + verifier 合并树计数 64×2=128（xi 18；quick 62×2=124；ASan 65 文件×2=130；M7 独立 proof PASS 见 `XI_SSA_M7_PROOF.md`；历史已验 M6 candidate + verifier 合并树真实计数 62×2=124（xi 16；quick 60×2=120；ASan 63 文件×2=126；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`））；历史 M5 集成树计数 60×2=120（xi 14；quick 58×2=116；ASan 61 文件×2=122），M5 独立验证记录见 `XI_SSA_M5_PROOF.md`。matrix 历史树 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、

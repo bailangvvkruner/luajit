@@ -633,3 +633,28 @@ No default promotion or full-3.0 claim is made. W1 self-run evidence
 reviewed and merged by lead (merge commit); W3 implementation verification is
 not applicable to this bench/docs-only follow-up (M6 candidate itself was
 independently verified by W3).
+
+
+## M7 follow-up gate result
+
+M7 (bounded #3 numeric-string arithmetic coercion in the closed M6 loop JIT;
+frozen candidate `defa2d9364094cf50c0a7b5aeb469e6a6fc5b7bc`, independent W3
+verifier PASS `86a39224bc5a6983e7cc91c1f171527fc5ed1506`, merged
+`aaff9a1c`) moves the isolated `fallback_coercion` workload from M6 trace
+aborts plus M2 whole-call fallback to M7 accepted execution. W3 independent
+verification and lead merged-tree validation (binary `LuaJIT 2.1.1798372001`,
+SHA-256 `d12030dcc904eeea09eb94a100d56248a6cbca4727c4187613618d436a070587`)
+record exact checksums `0/1/5050/500500/249125`, M2 default/`-joff`
+`compiled=1 rejected=0 fallbacks=0 midfallbacks=0 deopts=0 executed=1` with
+`xi_insns>14` at n=1000 and zero default-JIT abort/blacklist/penalty counters,
+XI JIT default `compile_attempts=1 rejections=0 trace_built=1 trace_aborts=0
+blacklisted=0 penalties=0`, one loop-linked root trace/one
+`BC_LOOP->BC_JLOOP` patch, official guarded `IR_STRTO` (`IRT_NUM`) after an
+exact arithmetic source-PC snapshot before dependent arithmetic/effects,
+`-joff` accepted compile with no trace, and M6 `table_store_loop`
+regression exact `49906`/`9999864`. No timing rerun was performed for M7 in
+this follow-up, so no speedup/performance/default-promotion/C4 claim is made;
+`call_helper_loop` (#2), `table_alloc_loop` (#4), `string_ops_loop` (#5), and
+`mixed_workload` (`CAT`/`LEN`) remain honest rejects. See
+`XI_SSA_M7_PROOF.md`, `coord/x64/m7_verify_track.md`, and
+`coord/x64/lead_logs/m7_*.log`.
