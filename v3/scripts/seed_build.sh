@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the standalone selfhost seed M0b binary (generic VM engine + guest data).
+# Build the standalone selfhost seed M0b/M0c binary (generic VM engine + guest data).
 #
 # Build-time vs runtime boundary:
 #   * host repo LuaJIT (default src/luajit) runs v3/seed/ssa2c.lua to turn
@@ -15,6 +15,8 @@
 #   SEED_GUEST (default v3/seed/guest.lua), SEED_GEN (default
 #     v3/seed/generated_guest.c), SEED_GEN_SCRIPT (default v3/seed/ssa2c.lua)
 #   SEED_META (optional metadata output path passed to generator --meta)
+#   SEED_PROG (optional M0c serialized program binary output path; generator
+#     --prog; emitted in SEED_REGEN=1 mode and cleaned on failure)
 #   SEED_REGEN=1 default; 0 compiles existing generated guest data C-only
 #   SEED_ASAN=1 builds lj3_seed_asan with -fsanitize=address,undefined
 #   SEED_GEN_TIMEOUT (default 60), SEED_BUILD_TIMEOUT (default 120)
@@ -32,6 +34,7 @@ SEED_GUEST="${SEED_GUEST:-$ROOT/v3/seed/guest.lua}"
 SEED_GEN="${SEED_GEN:-$ROOT/v3/seed/generated_guest.c}"
 SEED_GEN_SCRIPT="${SEED_GEN_SCRIPT:-$ROOT/v3/seed/ssa2c.lua}"
 SEED_META="${SEED_META:-}"
+SEED_PROG="${SEED_PROG:-}"
 GEN_TIMEOUT="${SEED_GEN_TIMEOUT:-60}"
 BUILD_TIMEOUT="${SEED_BUILD_TIMEOUT:-120}"
 
@@ -61,6 +64,9 @@ cleanup_fail() {
   if [ -n "$SEED_META" ]; then
     rm -f "$SEED_META" "$SEED_META.tmp"
   fi
+  if [ -n "$SEED_PROG" ]; then
+    rm -f "$SEED_PROG" "$SEED_PROG.tmp"
+  fi
 }
 
 # Remove the target binary first so a failed rebuild never leaves a stale
@@ -73,6 +79,9 @@ if [ "$SEED_REGEN" = "1" ]; then
   if [ -n "$SEED_META" ]; then
     rm -f "$SEED_META" "$SEED_META.tmp"
   fi
+  if [ -n "$SEED_PROG" ]; then
+    rm -f "$SEED_PROG" "$SEED_PROG.tmp"
+  fi
   if [ ! -x "$LUAJIT" ]; then
     echo "seed_build: host LuaJIT generator prerequisite is missing or not executable: $LUAJIT" >&2
     echo "seed_build: build host LuaJIT first (e.g. make -j8) or set LUAJIT=/path/to/luajit;" >&2
@@ -83,6 +92,9 @@ if [ "$SEED_REGEN" = "1" ]; then
   GEN_ARGS=("$SEED_GEN_SCRIPT" "$SEED_GUEST" "$SEED_GEN")
   if [ -n "$SEED_META" ]; then
     GEN_ARGS+=(--meta "$SEED_META")
+  fi
+  if [ -n "$SEED_PROG" ]; then
+    GEN_ARGS+=(--prog "$SEED_PROG")
   fi
   if ! env LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" \
       timeout "$GEN_TIMEOUT" "$LUAJIT" "${GEN_ARGS[@]}"; then

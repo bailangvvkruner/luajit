@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Differential + standalone validation for the selfhost seed M0b slice.
+# Differential + standalone validation for the selfhost seed M0b/M0c slice.
 #
-# Builds/validates the generic VM engine + generated guest data, generator
+# Builds/validates the generic VM engine + generated guest data/program files,
 # determinism/negatives, standalone ELF/linkage/no-host audit, isolated run,
 # vectors vs stock LuaJIT -joff/JIT, GC stress, alternate/custom guest data,
 # recursion-depth error handling, CLI negatives and optional ASan+UBSan/LSan.
@@ -210,21 +210,30 @@ pass "generator rejects malformed/unsupported/out-of-subset input cleanly (no st
 # ---------------------------------------------------------------------------
 rm -f "$BIN" "$ROOT/v3/seed/generated_guest.c"
 rm -f "$ROOT/v3/seed/generated_guest.c.tmp"
+DIRECT_PROG="$WORK/direct_default.vmprog"
+run_cmd "$GEN_TIMEOUT" "$WORK/direct_prog.log" env LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 \
+  "$LUAJIT" "$ROOT/v3/seed/ssa2c.lua" "$DEFAULT_GUEST" "$DIRECT_PROG" ||
+  fail "direct default program generation"
 run_cmd "$BUILD_TIMEOUT" "$WORK/build.log" env \
   SEED_REGEN=1 LUAJIT="$LUAJIT" SEED_GUEST="$DEFAULT_GUEST" \
   SEED_GEN="$ROOT/v3/seed/generated_guest.c" SEED_BIN="$BIN" \
+  SEED_PROG="$WORK/build_default.vmprog" \
   "$ROOT/v3/scripts/seed_build.sh" || fail "standalone seed build"
 [ -x "$BIN" ] || fail "standalone binary not produced: $BIN"
+[ -s "$WORK/build_default.vmprog" ] || fail "SEED_PROG program file not produced"
+cmp -s "$DIRECT_PROG" "$WORK/build_default.vmprog" || fail "SEED_PROG output differs from direct generator program"
 cmp -s "$GEN1" "$ROOT/v3/seed/generated_guest.c" || fail "build script generated C differs from direct generator output"
-pass "standalone build (host generator -> deterministic generic guest data -> system C compiler, no LuaJIT link)"
+pass "standalone build (host generator -> deterministic generic guest data + LJ3VM program -> system C compiler, no LuaJIT link)"
 
 cp "$BIN" "$WORK/bin1"
 run_cmd "$BUILD_TIMEOUT" "$WORK/rebuild.log" env \
   SOURCE_DATE_EPOCH=1700000000 SEED_REGEN=1 LUAJIT="$LUAJIT" \
   SEED_GUEST="$DEFAULT_GUEST" SEED_GEN="$ROOT/v3/seed/generated_guest.c" \
-  SEED_BIN="$BIN" "$ROOT/v3/scripts/seed_build.sh" || fail "standalone rebuild"
+  SEED_BIN="$BIN" SEED_PROG="$WORK/rebuild_default.vmprog" \
+  "$ROOT/v3/scripts/seed_build.sh" || fail "standalone rebuild"
 cmp -s "$WORK/bin1" "$BIN" || fail "standalone binary is not byte-deterministic across clean rebuilds/epochs"
 cmp -s "$GEN1" "$ROOT/v3/seed/generated_guest.c" || fail "generated C changed across epochs/rebuild"
+cmp -s "$DIRECT_PROG" "$WORK/rebuild_default.vmprog" || fail "program binary changed across epochs/rebuild"
 BIN_SHA="$(sha256sum "$BIN" | awk '{print $1}')"
 BIN_SIZE="$(wc -c < "$BIN" | tr -d ' ')"
 pass "deterministic rebuild: sha256=$BIN_SHA size=$BIN_SIZE bytes"
@@ -242,6 +251,7 @@ REPRO="$WORK/repro"
 mkdir -p "$REPRO"
 cp -a "$ROOT/v3" "$REPRO/v3"
 rm -f "$REPRO/v3/seed/generated_guest.c" "$REPRO/v3/seed/generated_guest.c.tmp" \
+      "$REPRO/v3/seed/generated_guest.vmprog" "$REPRO/v3/seed/generated_guest.vmprog.tmp" \
       "$REPRO/v3/seed/lj3_seed" "$REPRO/v3/seed/lj3_seed_asan" \
       "$REPRO/v3/kernel/"*.o 2>/dev/null || true
 run_cmd "$BUILD_TIMEOUT" "$WORK/repro_build.log" env \
@@ -254,21 +264,25 @@ fi
 run_cmd "$BUILD_TIMEOUT" "$WORK/make_direct.log" env \
   LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 \
   timeout "$BUILD_TIMEOUT" make -C "$REPRO/v3/seed" \
-    LUAJIT="$LUAJIT" BIN="$REPRO/mk_lj3_seed" REGEN=1 all || fail "direct Makefile build"
+    LUAJIT="$LUAJIT" BIN="$REPRO/mk_lj3_seed" REGEN=1 \
+    PROG="$REPRO/mk_default.vmprog" all || fail "direct Makefile build"
 cmp -s "$BIN" "$REPRO/mk_lj3_seed" || fail "direct Makefile ELF differs from script build"
-pass "temp-path and direct Makefile builds byte-identical (path-independent ELF)"
+cmp -s "$DIRECT_PROG" "$REPRO/mk_default.vmprog" || fail "direct Makefile PROG differs from generator output"
+pass "temp-path and direct Makefile builds byte-identical (path-independent ELF/program)"
 
 # Failure cleanup: missing host, missing generated data, malformed guest.
-rm -f "$WORK/fail_gen.c" "$WORK/fail_gen.c.tmp" "$WORK/fail.meta" "$WORK/fail.meta.tmp" "$WORK/fail_bin" "$WORK/fail_bin.tmp"
+rm -f "$WORK/fail_gen.c" "$WORK/fail_gen.c.tmp" "$WORK/fail.meta" "$WORK/fail.meta.tmp" "$WORK/fail_bin" "$WORK/fail_bin.tmp" "$WORK/fail_prog.vmprog" "$WORK/fail_prog.vmprog.tmp"
 printf 'sentinel\n' >"$WORK/fail_gen.c"
 printf 'sentinel\n' >"$WORK/fail.meta"
 printf 'sentinel\n' >"$WORK/fail_bin"
+printf 'sentinel\n' >"$WORK/fail_prog.vmprog"
 if timeout "$BUILD_TIMEOUT" env SEED_REGEN=1 LUAJIT=/nonexistent/luajit \
      SEED_GEN="$WORK/fail_gen.c" SEED_META="$WORK/fail.meta" SEED_BIN="$WORK/fail_bin" \
+     SEED_PROG="$WORK/fail_prog.vmprog" \
      "$ROOT/v3/scripts/seed_build.sh" >"$WORK/fail_host.log" 2>&1; then
   fail "build succeeded with missing host generator"
 fi
-for f in "$WORK/fail_gen.c" "$WORK/fail.meta" "$WORK/fail_bin" "$WORK/fail_gen.c.tmp" "$WORK/fail.meta.tmp"; do
+for f in "$WORK/fail_gen.c" "$WORK/fail.meta" "$WORK/fail_bin" "$WORK/fail_gen.c.tmp" "$WORK/fail.meta.tmp" "$WORK/fail_prog.vmprog" "$WORK/fail_prog.vmprog.tmp"; do
   [ ! -e "$f" ] || fail "missing-host failed build left artifact: $f"
 done
 printf 'sentinel\n' >"$WORK/missing_bin"
@@ -282,16 +296,18 @@ cp "$NEG/bad_syntax.lua" "$WORK/bad_guest.lua"
 printf 'sentinel\n' >"$WORK/fail2_gen.c"
 printf 'sentinel\n' >"$WORK/fail2.meta"
 printf 'sentinel\n' >"$WORK/fail2_bin"
+printf 'sentinel\n' >"$WORK/fail2_prog.vmprog"
 if timeout "$BUILD_TIMEOUT" env SEED_REGEN=1 LUAJIT="$LUAJIT" \
      SEED_GUEST="$WORK/bad_guest.lua" SEED_GEN="$WORK/fail2_gen.c" \
      SEED_META="$WORK/fail2.meta" SEED_BIN="$WORK/fail2_bin" \
+     SEED_PROG="$WORK/fail2_prog.vmprog" \
      "$ROOT/v3/scripts/seed_build.sh" >"$WORK/fail_bad.log" 2>&1; then
   fail "build succeeded with malformed guest"
 fi
-for f in "$WORK/fail2_gen.c" "$WORK/fail2.meta" "$WORK/fail2_bin" "$WORK/fail2_gen.c.tmp" "$WORK/fail2.meta.tmp"; do
+for f in "$WORK/fail2_gen.c" "$WORK/fail2.meta" "$WORK/fail2_bin" "$WORK/fail2_gen.c.tmp" "$WORK/fail2.meta.tmp" "$WORK/fail2_prog.vmprog" "$WORK/fail2_prog.vmprog.tmp"; do
   [ ! -e "$f" ] || fail "bad-guest failed build left artifact: $f"
 done
-pass "failed builds remove stale binaries/generated data/meta"
+pass "failed builds remove stale binaries/generated data/meta/program"
 
 # ---------------------------------------------------------------------------
 # 3. ELF/linkage/clean-env audit
@@ -384,10 +400,26 @@ if command -v strace >/dev/null 2>&1; then
   else
     fail "strace isolated run failed"
   fi
+  cp "$DIRECT_PROG" "$WORK/iso_strace/default.vmprog"
+  if (cd "$WORK/iso_strace" && timeout "$RUN_TIMEOUT" strace -f -qq \
+        -e trace=execve,execveat,openat,connect -o "$WORK/strace_loaded.log" \
+        env -i PATH=/nonexistent HOME="$WORK/iso_strace" TMPDIR="$WORK/iso_strace" \
+        ./seed --program default.vmprog 17 >"$WORK/strace_loaded.out" 2>"$WORK/strace_loaded.err"); then
+    cmp -s "$WORK/stock17.out" "$WORK/strace_loaded.out" || fail "strace loaded run output mismatch"
+    BAD_EXEC="$(grep -E 'execve' "$WORK/strace_loaded.log" | grep -Ev 'execve\("(/usr/bin/)?env"|execve\("\./seed"' || true)"
+    BAD_OPEN="$(grep -E 'openat' "$WORK/strace_loaded.log" | grep -Ei 'luajit|/workspace|v3/seed|v3/kernel' || true)"
+    BAD_NET="$(grep -E 'connect\(' "$WORK/strace_loaded.log" || true)"
+    if [ -n "$BAD_EXEC$BAD_OPEN$BAD_NET" ]; then
+      fail "loaded strace shows suspicious exec/open/connect: $(printf '%s' "$BAD_EXEC$BAD_OPEN$BAD_NET" | head -c 300)"
+    fi
+    pass "loaded --program strace shows only expected program-file open, no exec/network/repo opens"
+  else
+    fail "strace isolated loaded run failed"
+  fi
 fi
 
 # Runtime source audit.
-RUNTIME_FILES="$ROOT/v3/kernel/kabi.h $ROOT/v3/kernel/kinternal.h $ROOT/v3/kernel/kops.c $ROOT/v3/kernel/kstate.c $ROOT/v3/kernel/kstr.c $ROOT/v3/kernel/ktab.c $ROOT/v3/kernel/kfunc.c $ROOT/v3/seed/seed_main.c $ROOT/v3/seed/vm_engine.c $ROOT/v3/seed/vm_engine.h $ROOT/v3/seed/vm_guest.h $ROOT/v3/seed/generated_guest.c"
+RUNTIME_FILES="$ROOT/v3/kernel/kabi.h $ROOT/v3/kernel/kinternal.h $ROOT/v3/kernel/kops.c $ROOT/v3/kernel/kstate.c $ROOT/v3/kernel/kstr.c $ROOT/v3/kernel/ktab.c $ROOT/v3/kernel/kfunc.c $ROOT/v3/seed/seed_main.c $ROOT/v3/seed/vm_engine.c $ROOT/v3/seed/vm_engine.h $ROOT/v3/seed/vm_guest.h $ROOT/v3/seed/vm_loader.c $ROOT/v3/seed/vm_loader.h $ROOT/v3/seed/generated_guest.c"
 if grep -Eq '#include[[:space:]]*["<](lua\.h|lauxlib\.h|lualib\.h|lj_(obj|str|tab|gc|parse|vm|bc|func|dispatch|state|api|lex|load|prof|trace|ircall|asm)[A-Za-z0-9_]*\.h)' $RUNTIME_FILES; then
   fail "runtime kernel/seed/engine sources include host LuaJIT headers"
 fi
@@ -411,7 +443,14 @@ if grep -q 'case VM_OP_CALLM' "$ROOT/v3/seed/vm_engine.c" && \
 else
   fail "engine/kernel generic dispatch/root/GC markers missing"
 fi
-pass "source audit: no host headers/symbols/spawn/dlopen; generic engine dispatch + kernel root/GC markers present"
+if grep -q 'lj3_seed_vm_program_load' "$ROOT/v3/seed/seed_main.c" && \
+   grep -q 'lj3_seed_vm_program_parse' "$ROOT/v3/seed/vm_loader.c" && \
+   grep -q 'validate_program' "$ROOT/v3/seed/vm_loader.c"; then
+  :
+else
+  fail "M0c external program loader markers missing"
+fi
+pass "source audit: no host headers/symbols/spawn/dlopen; generic engine dispatch + kernel root/GC + loader markers present"
 
 # ---------------------------------------------------------------------------
 # 4. Differential vectors + deterministic CLI/stats/dump
@@ -734,6 +773,79 @@ grep -q 'guest call depth exceeded' "$WORK/depth300.err" || fail "depth-limit di
 pass "recursion depth limit enforced cleanly (n=10 matches stock; n=300 fails with diagnostic/no stdout)"
 
 # ---------------------------------------------------------------------------
+# 6b. M0c external serialized VmProgram loader + program-file build path
+# ---------------------------------------------------------------------------
+# Compare compiled-in custom binaries against the same binary loading its
+# generated program file, then run the dedicated loader test script covering
+# deterministic program emission, default/alternate/custom loaded vectors,
+# dump/stats/stress/repeat, malformed/truncated/corrupt/out-of-range rejection
+# and clean-env isolated execution.
+SIMPLE_PROG="$WORK/simple.vmprog"
+run_cmd "$GEN_TIMEOUT" "$WORK/simple_prog.log" env LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 \
+  "$LUAJIT" "$ROOT/v3/seed/ssa2c.lua" "$SIMPLE" "$SIMPLE_PROG" || fail "simple program generation"
+run_cmd "$RUN_TIMEOUT" "$WORK/simple_builtin17.out" "$WORK/lj3_seed_simple" 17 || fail "simple builtin n=17"
+run_cmd "$RUN_TIMEOUT" "$WORK/simple_loaded17.out" \
+  "$WORK/lj3_seed_simple" --program "$SIMPLE_PROG" 17 || fail "simple loaded n=17"
+cmp -s "$WORK/simple_builtin17.out" "$WORK/simple_loaded17.out" || fail "simple builtin/loaded mismatch"
+
+MULTI_PROG="$WORK/multi.vmprog"
+run_cmd "$GEN_TIMEOUT" "$WORK/multi_prog.log" env LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 \
+  "$LUAJIT" "$ROOT/v3/seed/ssa2c.lua" "$MULTI" "$MULTI_PROG" || fail "multi program generation"
+for mn in -2 0 1 2 3.5; do
+  run_cmd "$RUN_TIMEOUT" "$WORK/multi_builtin.out" "$WORK/lj3_seed_multi" "$mn" || fail "multi builtin n=$mn"
+  run_cmd "$RUN_TIMEOUT" "$WORK/multi_loaded.out" \
+    "$WORK/lj3_seed_multi" --program "$MULTI_PROG" "$mn" || fail "multi loaded n=$mn"
+  cmp -s "$WORK/multi_builtin.out" "$WORK/multi_loaded.out" || fail "multi builtin/loaded mismatch n=$mn"
+done
+run_cmd "$RUN_TIMEOUT" "$WORK/multi_loaded_stress.out" \
+  "$WORK/lj3_seed_multi" --program "$MULTI_PROG" --stress --gc-stats 1 ||
+  fail "multi loaded stress"
+grep -q 'live_objects=0' "$WORK/multi_loaded_stress.out.err" || fail "multi loaded stress leaked objects"
+grep -q 'vm_max_return_values=3' "$WORK/multi_loaded_stress.out.err" || fail "multi loaded stress missing 3-return"
+
+CLOS_PROG="$WORK/closures.vmprog"
+run_cmd "$GEN_TIMEOUT" "$WORK/closures_prog.log" env LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 \
+  "$LUAJIT" "$ROOT/v3/seed/ssa2c.lua" "$CLOS" "$CLOS_PROG" || fail "closure program generation"
+for cn in 0 5 17; do
+  run_cmd "$RUN_TIMEOUT" "$WORK/clos_builtin.out" "$WORK/lj3_seed_closures" "$cn" || fail "closure builtin n=$cn"
+  run_cmd "$RUN_TIMEOUT" "$WORK/clos_loaded.out" \
+    "$WORK/lj3_seed_closures" --program "$CLOS_PROG" "$cn" || fail "closure loaded n=$cn"
+  cmp -s "$WORK/clos_builtin.out" "$WORK/clos_loaded.out" || fail "closure builtin/loaded mismatch n=$cn"
+done
+run_cmd "$RUN_TIMEOUT" "$WORK/clos_dump_builtin.out" "$WORK/lj3_seed_closures" --dump-ir ||
+  fail "closure builtin dump"
+run_cmd "$RUN_TIMEOUT" "$WORK/clos_dump_loaded.out" \
+  "$WORK/lj3_seed_closures" --program "$CLOS_PROG" --dump-ir || fail "closure loaded dump"
+cmp -s "$WORK/clos_dump_builtin.out" "$WORK/clos_dump_loaded.out" || fail "closure builtin/loaded dump mismatch"
+
+DEPTH_PROG="$WORK/depth.vmprog"
+run_cmd "$GEN_TIMEOUT" "$WORK/depth_prog.log" env LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 \
+  "$LUAJIT" "$ROOT/v3/seed/ssa2c.lua" "$DEPTH" "$DEPTH_PROG" || fail "depth program generation"
+run_cmd "$RUN_TIMEOUT" "$WORK/depth_loaded10.out" \
+  "$WORK/lj3_seed_depth" --program "$DEPTH_PROG" 10 || fail "depth loaded n=10"
+cmp -s "$WORK/depth_stock10.out" "$WORK/depth_loaded10.out" || fail "depth loaded n=10 mismatch"
+if timeout "$RUN_TIMEOUT" "$WORK/lj3_seed_depth" --program "$DEPTH_PROG" 300 \
+     >"$WORK/depth_loaded300.out" 2>"$WORK/depth_loaded300.err"; then
+  fail "depth loaded accepted recursion beyond limit"
+fi
+[ ! -s "$WORK/depth_loaded300.out" ] || fail "depth loaded limit error wrote stdout"
+grep -q 'guest call depth exceeded' "$WORK/depth_loaded300.err" ||
+  fail "depth loaded limit diagnostic missing"
+pass "compiled-in custom guests match same-binary loaded program files (simple/multi/closure/depth, dump/stress)"
+
+if ! env LUAJIT="$LUAJIT" SEED_BIN="$BIN" SEED_ALT_BIN="$WORK/lj3_seed_alt" \
+     SEED_GUEST="$DEFAULT_GUEST" SEED_ALT_GUEST="$ALT_GUEST" \
+     SEED_RUN_TIMEOUT="$RUN_TIMEOUT" SEED_GEN_TIMEOUT="$GEN_TIMEOUT" \
+     timeout "${SEED_M0C_TIMEOUT:-240}" bash "$ROOT/v3/seed/test_m0c_loader.sh" \
+     >"$WORK/m0c_loader.log" 2>&1; then
+  tail -60 "$WORK/m0c_loader.log" >&2 || true
+  fail "M0c loader test script failed"
+fi
+tail -1 "$WORK/m0c_loader.log" | grep -q 'all seed M0c loader tests passed' ||
+  fail "M0c loader test script did not complete"
+pass "M0c loader script: deterministic program bytes, default/alt/custom loaded vectors/stress/repeat, malformed rejection, clean-env"
+
+# ---------------------------------------------------------------------------
 # 7. CLI invalid/valid forms
 # ---------------------------------------------------------------------------
 expect_cli_reject() {
@@ -864,6 +976,20 @@ if [ "${SEED_CHECK_ASAN:-0}" = "1" ]; then
     fail "sanitizer diagnostic during alt stress"
   fi
   pass "ASan/UBSan/LSan standalone seed vectors+stress+repeat+alt clean"
+  if ! env LUAJIT="$LUAJIT" SEED_BIN="$BIN" SEED_ASAN_BIN="$ASAN_BIN" \
+       SEED_ALT_BIN="$WORK/lj3_seed_alt" SEED_GUEST="$DEFAULT_GUEST" \
+       SEED_ALT_GUEST="$ALT_GUEST" SEED_RUN_TIMEOUT="$RUN_TIMEOUT" \
+       SEED_GEN_TIMEOUT="$GEN_TIMEOUT" \
+       timeout "${SEED_M0C_TIMEOUT:-240}" bash "$ROOT/v3/seed/test_m0c_loader.sh" \
+       >"$WORK/m0c_loader_asan.log" 2>&1; then
+    tail -60 "$WORK/m0c_loader_asan.log" >&2 || true
+    fail "M0c loader ASan test script failed"
+  fi
+  tail -1 "$WORK/m0c_loader_asan.log" | grep -q 'all seed M0c loader tests passed' ||
+    fail "M0c loader ASan test script did not complete"
+  grep -q 'ASan/UBSan/LSan loaded vectors+stress and malformed rejection clean' \
+    "$WORK/m0c_loader_asan.log" || fail "M0c loader ASan coverage missing"
+  pass "M0c loader ASan/UBSan/LSan loaded vectors+stress+malformed rejection clean"
 fi
 
-pass "all seed M0b checks passed"
+pass "all seed M0b/M0c checks passed"

@@ -5,7 +5,7 @@ This document describes the tooling scripts in `v3/scripts/`: gate
 cross-architecture validation (`crossbuild.sh`), build-variant matrix
 (`matrix.sh`), documentation checker (`doc_check.sh`), platform baseline policy
 helper/tests (`platform_policy.sh`/`test_platform_policy.sh`), standalone seed builders
-(`seed_build.sh`/`seed_check.sh` + independent `seed/verify_m0b/verify_m0b.sh`; historical `seed/verify/verify_seed.sh`),
+(`seed_build.sh`/`seed_check.sh` + `seed/test_m0c_loader.sh` + independent `seed/verify_m0b/verify_m0b.sh`; historical `seed/verify/verify_seed.sh`),
 and the GitHub Actions template (`.github/workflows/v3.yml`).
 
 All scripts are portable shell entrypoints that use the repository plus an
@@ -42,13 +42,15 @@ leave the template in place and silently produce `ROLLING`.
   -s --format=%ct` in the original checkout, or an already-numeric `.relver`
   (e.g. from `git archive`). If none is available they fail clearly.
 - Seed verification scripts are separate from `gate.sh`/`asan.sh`:
-  `v3/scripts/seed_check.sh` (current M0b implementation checks incl. optional
-  ASan/UBSan), `v3/seed/verify_m0b/verify_m0b.sh` (independent 366-check
-  H-T1–H-T8 M0b run), and historical `v3/seed/verify/verify_seed.sh`
-  (144-check H-S1–H-S8 M0a run, base `e6e9477` snapshot only).
-  They require a built host `src/luajit` only as build-time generator/verifier/
-  oracle; the standalone ELF links libc only and is checked with `ldd`/
-  `readelf`/`nm`.
+  `v3/scripts/seed_check.sh` (current M0b/M0c implementation checks incl.
+  optional M0c external program loader and ASan/UBSan),
+  `v3/seed/test_m0c_loader.sh` (M0c loader determinism/vectors/negatives/
+  clean-env/sanitizer), `v3/seed/verify_m0b/verify_m0b.sh` (independent
+  366-check H-T1–H-T8 M0b run), and historical
+  `v3/seed/verify/verify_seed.sh` (144-check H-S1–H-S8 M0a run, base
+  `e6e9477` snapshot only). They require a built host `src/luajit` only as
+  build-time generator/verifier/oracle; the standalone ELF links libc only and
+  is checked with `ldd`/`readelf`/`nm`.
 - Build logs are checked for the `ROLLING`/`$Format`/genversion warnings, and
   built binaries are checked for `2.1.<commit-epoch>` (not `ROLLING`).
 - `src/host/genversion.lua` now rejects a literal unexpanded `.relver`
@@ -348,11 +350,15 @@ so offline use requires a prebuilt image containing the same packages.
 - Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
   can only validate static preprocessing/DynASM/buildvm generation without the
   corresponding toolchains. PPC64 is unsupported by this source (PPC32 only).
-- Seed M0a/M0b are vertical slices, not official-bytecode guest VMs or
+- Seed M0a/M0b/M0c are vertical slices, not official-bytecode guest VMs or
   bootstrap fixed points; build-time generator/verifier/oracle still requires
-  host LuaJIT. Current default is M0b (`generated_guest.c`/`generated_guest_meta.c`);
-  M0a is archived under `v3/seed/m0a_legacy/`. Verifier scripts expect a clean
-  snapshot with no prebuilt `v3/seed/generated_*.c`/`v3/seed/lj3_seed` artifacts.
+  host LuaJIT. Current default remains M0b compiled-in generated data
+  (`generated_guest.c`/`generated_guest_meta.c`); M0c adds an opt-in validated
+  external `VmProgram` loader (`--program FILE`, deterministic `LJ3VM` program
+  files, same narrow IR subset/x86-64/STW GC limits), not official bytecode
+  VM/bootstrap or `dasc` removal. M0a is archived under `v3/seed/m0a_legacy/`.
+  Verifier scripts expect a clean snapshot with no prebuilt
+  `v3/seed/generated_*.c`/`v3/seed/lj3_seed` artifacts.
 - `x64-v3`/`arm64-crypto`/`rv64-rva23` baseline backends are not implemented
   (`v3/platform_baseline.tsv` marks all `implemented=0`); obsolete backend
   files still exist until a later removal stage and the Stage A policy is not

@@ -1,16 +1,22 @@
 -- v3/seed/ssa2c.lua
--- Build-time selfhost SSA IR -> deterministic generic guest data C (M0b).
+-- Build-time selfhost SSA IR -> deterministic generic guest data C (M0b)
+-- and/or canonical serialized VmProgram binary (M0c).
 --
 -- Run by the host repo LuaJIT (build-time only; never linked into the seed):
 --   luajit v3/seed/ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>]
+--                                  [--prog <out.vmprog>]
+--   luajit v3/seed/ssa2c.lua <guest.lua> <out.vmprog> [--meta <out.txt>]
+--   luajit v3/seed/ssa2c.lua <guest.lua> --prog <out.vmprog> [--meta <out.txt>]
 --
 -- Loads the pure-Lua selfhost front-end/compiler/IR verifier from
 -- v3/selfhost, compiles guest source to CFG-SSA IR, verifies it, validates
 -- the documented M0b generic-VM subset and emits immutable VmProgram data
--- tables consumed by the generic engine v3/seed/vm_engine.c.  No guest CFG
--- labels or per-guest C control flow are emitted: changing guest source only
--- changes the generated data.  Unsupported/malformed input fails cleanly
--- (non-zero, `ssa2c:` diagnostic, no traceback, no stale output file).
+-- tables consumed by the generic engine v3/seed/vm_engine.c, plus an
+-- optional deterministic little-endian canonical program binary (magic
+-- LJ3VM) for the runtime loader v3/seed/vm_loader.c.  No guest CFG labels or
+-- per-guest C control flow are emitted: changing guest source only changes
+-- the generated data.  Unsupported/malformed input fails cleanly (non-zero,
+-- `ssa2c:` diagnostic, no traceback, no stale output file).
 
 local function fail(msg)
   error(msg, 0)
@@ -127,6 +133,64 @@ local function number_to_bits(v)
   local mlo = mant - mhi * 4294967296
   local hi = sign + exp * 1048576 + mhi
   return hi, mlo
+end
+
+local NO_INDEX = 4294967295
+local PROG_MAGIC = "LJ3VM\0\0\0"
+local PROG_FORMAT_VERSION = 1
+local PROG_VERSION = 1
+local PROG_SECTION_COUNT = 13
+local PROG_HEADER_BASE = 64
+local PROG_HEADER_SIZE = PROG_HEADER_BASE + PROG_SECTION_COUNT * 16
+local PROG_MAX_BYTES = 16 * 1024 * 1024
+
+local function u32le(n)
+  if type(n) ~= "number" or n ~= n or n ~= math.floor(n) or
+     n < 0 or n > 4294967295 then
+    fail("internal: bad u32 for binary program: " .. tostring(n))
+  end
+  local b1 = n % 256
+  n = (n - b1) / 256
+  local b2 = n % 256
+  n = (n - b2) / 256
+  local b3 = n % 256
+  n = (n - b3) / 256
+  local b4 = n % 256
+  return string.char(b1, b2, b3, b4)
+end
+
+local function u64le(n)
+  if type(n) ~= "number" or n ~= n or n ~= math.floor(n) or n < 0 then
+    fail("internal: bad u64 for binary program: " .. tostring(n))
+  end
+  local lo = n % 4294967296
+  local hi = (n - lo) / 4294967296
+  return u32le(lo) .. u32le(hi)
+end
+
+local function crc32(data)
+  local ok, bit = pcall(require, "bit")
+  if not ok or type(bit) ~= "table" then
+    fail("host LuaJIT bit library is required for program checksum")
+  end
+  local band, bxor, rshift = bit.band, bit.bxor, bit.rshift
+  local crc = -1 -- 0xffffffff
+  for i = 1, #data do
+    crc = bxor(crc, string.byte(data, i))
+    for _ = 1, 8 do
+      if band(crc, 1) ~= 0 then
+        crc = bxor(rshift(crc, 1), -306674912) -- 0xedb88320
+      else
+        crc = rshift(crc, 1)
+      end
+    end
+  end
+  return bxor(crc, -1) % 4294967296
+end
+
+local function cidx(v)
+  if v == NO_INDEX then return "VM_NO_INDEX" end
+  return dec(v)
 end
 
 local function generate(input_path, output_path)
@@ -316,16 +380,17 @@ local function generate(input_path, output_path)
       local v = p.consts[ci]
       local tv = type(v)
       if v == nil then
-        consts[#consts + 1] = { kind = "VM_CONST_NIL", bits = "UINT64_C(0)", off = 0, len = 0 }
+        consts[#consts + 1] = { kind = "VM_CONST_NIL", knum = 0, hi = 0, lo = 0, bits = "UINT64_C(0)", off = 0, len = 0 }
       elseif tv == "boolean" then
         consts[#consts + 1] = {
           kind = v and "VM_CONST_TRUE" or "VM_CONST_FALSE",
+          knum = v and 2 or 1, hi = 0, lo = 0,
           bits = "UINT64_C(0)", off = 0, len = 0,
         }
       elseif tv == "number" then
         local hi, lo = number_to_bits(v)
         consts[#consts + 1] = {
-          kind = "VM_CONST_NUM",
+          kind = "VM_CONST_NUM", knum = 3, hi = hi, lo = lo,
           bits = "UINT64_C(0x" .. hex32(hi) .. hex32(lo) .. ")",
           off = 0, len = 0,
         }
@@ -333,7 +398,8 @@ local function generate(input_path, output_path)
         local off = #strdata
         for si = 1, #v do strdata[#strdata + 1] = string.byte(v, si) end
         consts[#consts + 1] = {
-          kind = "VM_CONST_STR", bits = "UINT64_C(0)",
+          kind = "VM_CONST_STR", knum = 4, hi = 0, lo = 0,
+          bits = "UINT64_C(0)",
           off = off, len = #v,
         }
       else
@@ -403,9 +469,9 @@ local function generate(input_path, output_path)
           " (" .. opname(op) .. ")"
         local line = norm_line(ins, what)
         local rec = {
-          op = nil, line = line, dst = "VM_NO_INDEX",
-          a = "VM_NO_INDEX", b = "VM_NO_INDEX", c = "VM_NO_INDEX",
-          args_off = 0, nargs = 0, multi = "VM_NO_INDEX",
+          op = nil, op_id = op, line = line, dst = NO_INDEX,
+          a = NO_INDEX, b = NO_INDEX, c = NO_INDEX,
+          args_off = 0, nargs = 0, multi = NO_INDEX,
           srcs_off = 0, nsrcs = 0,
         }
         if BIN[op] then
@@ -537,9 +603,9 @@ local function generate(input_path, output_path)
       local top = t[1]
       local tline = norm_line(t, "terminator in " .. pname .. " b" .. tostring(bi))
       local trec = {
-        op = nil, line = tline, a = "VM_NO_INDEX",
-        b = "VM_NO_INDEX", c = "VM_NO_INDEX",
-        vals_off = 0, nvals = 0, multi = "VM_NO_INDEX",
+        op = nil, op_id = top, line = tline, a = NO_INDEX,
+        b = NO_INDEX, c = NO_INDEX,
+        vals_off = 0, nvals = 0, multi = NO_INDEX,
       }
       if top == O.JMP then
         trec.op = "VM_OP_JMP"
@@ -676,9 +742,10 @@ local function generate(input_path, output_path)
       local ins = instrs[i]
       local comma = (i < #instrs) and "," or ""
       w("  { " .. ins.op .. ", " .. dec(ins.line) .. "u, " ..
-        ins.dst .. ", " .. ins.a .. ", " .. ins.b .. ", " .. ins.c ..
+        cidx(ins.dst) .. ", " .. cidx(ins.a) .. ", " .. cidx(ins.b) ..
+        ", " .. cidx(ins.c) ..
         ", " .. dec(ins.args_off) .. "u, " .. dec(ins.nargs) .. "u, " ..
-        ins.multi .. ", " .. dec(ins.srcs_off) .. "u, " ..
+        cidx(ins.multi) .. ", " .. dec(ins.srcs_off) .. "u, " ..
         dec(ins.nsrcs) .. "u }" .. comma)
     end
   end
@@ -720,8 +787,8 @@ local function generate(input_path, output_path)
       local t = terms[i]
       local comma = (i < #terms) and "," or ""
       w("  { " .. t.op .. ", " .. dec(t.line) .. "u, " ..
-        t.a .. ", " .. t.b .. ", " .. t.c .. ", " ..
-        dec(t.vals_off) .. "u, " .. dec(t.nvals) .. "u, " .. t.multi ..
+        cidx(t.a) .. ", " .. cidx(t.b) .. ", " .. cidx(t.c) .. ", " ..
+        dec(t.vals_off) .. "u, " .. dec(t.nvals) .. "u, " .. cidx(t.multi) ..
         " }" .. comma)
     end
   end
@@ -822,6 +889,160 @@ local function generate(input_path, output_path)
   w("};")
   w("")
 
+  -- Canonical little-endian program binary (M0c).  Sections are packed in
+  -- fixed order with no padding/gaps; all record fields are explicit u32/u64
+  -- little-endian values (VmConst is 20 bytes on wire, not C-padded).
+  local function pack_u32_list(list)
+    local t = {}
+    for i = 1, #list do t[i] = u32le(list[i]) end
+    return table.concat(t)
+  end
+  local function pack_bytes(list)
+    local t = {}
+    local i = 1
+    while i <= #list do
+      local stop = math.min(i + 255, #list)
+      local chunk = {}
+      for j = i, stop do chunk[#chunk + 1] = list[j] end
+      t[#t + 1] = string.char(unpack(chunk))
+      i = stop + 1
+    end
+    return table.concat(t)
+  end
+  local function pack_protos()
+    local t = {}
+    for i = 1, #protos_out do
+      local p = protos_out[i]
+      t[#t + 1] = u32le(p.nparams) .. u32le(p.params_off) ..
+        u32le(p.nconst) .. u32le(p.const_off) ..
+        u32le(p.nvalues) .. u32le(p.nblocks) ..
+        u32le(p.blocks_off) .. u32le(p.nupvals) ..
+        u32le(p.nchildren) .. u32le(p.children_off)
+    end
+    return table.concat(t)
+  end
+  local function pack_consts()
+    local t = {}
+    for i = 1, #consts do
+      local c = consts[i]
+      t[#t + 1] = u32le(c.knum) .. u32le(c.lo) .. u32le(c.hi) ..
+        u32le(c.off) .. u32le(c.len)
+    end
+    return table.concat(t)
+  end
+  local function pack_blocks()
+    local t = {}
+    for i = 1, #blocks do
+      local b = blocks[i]
+      t[#t + 1] = u32le(b.phis_off) .. u32le(b.nphis) ..
+        u32le(b.instrs_off) .. u32le(b.ninstrs) .. u32le(b.term)
+    end
+    return table.concat(t)
+  end
+  local function pack_instrs()
+    local t = {}
+    for i = 1, #instrs do
+      local ins = instrs[i]
+      t[#t + 1] = u32le(ins.op_id) .. u32le(ins.line) ..
+        u32le(ins.dst) .. u32le(ins.a) .. u32le(ins.b) .. u32le(ins.c) ..
+        u32le(ins.args_off) .. u32le(ins.nargs) .. u32le(ins.multi) ..
+        u32le(ins.srcs_off) .. u32le(ins.nsrcs)
+    end
+    return table.concat(t)
+  end
+  local function pack_phis()
+    local t = {}
+    for i = 1, #phis do
+      local ph = phis[i]
+      t[#t + 1] = u32le(ph.dst) .. u32le(ph.args_off) .. u32le(ph.nargs)
+    end
+    return table.concat(t)
+  end
+  local function pack_phiargs()
+    local t = {}
+    for i = 1, #phiargs do
+      local a = phiargs[i]
+      t[#t + 1] = u32le(a.pred) .. u32le(a.val)
+    end
+    return table.concat(t)
+  end
+  local function pack_terms()
+    local t = {}
+    for i = 1, #terms do
+      local tr = terms[i]
+      t[#t + 1] = u32le(tr.op_id) .. u32le(tr.line) ..
+        u32le(tr.a) .. u32le(tr.b) .. u32le(tr.c) ..
+        u32le(tr.vals_off) .. u32le(tr.nvals) .. u32le(tr.multi)
+    end
+    return table.concat(t)
+  end
+  local function pack_srcs()
+    local t = {}
+    for i = 1, #closuresrcs do
+      local s = closuresrcs[i]
+      t[#t + 1] = u32le(s.kind) .. u32le(s.val)
+    end
+    return table.concat(t)
+  end
+  local sections = {
+    { name = "protos", elem = 40, count = #protos_out, data = pack_protos() },
+    { name = "consts", elem = 20, count = #consts, data = pack_consts() },
+    { name = "blocks", elem = 20, count = #blocks, data = pack_blocks() },
+    { name = "instrs", elem = 44, count = #instrs, data = pack_instrs() },
+    { name = "phis", elem = 12, count = #phis, data = pack_phis() },
+    { name = "phiargs", elem = 8, count = #phiargs, data = pack_phiargs() },
+    { name = "terms", elem = 32, count = #terms, data = pack_terms() },
+    { name = "params", elem = 4, count = #params, data = pack_u32_list(params) },
+    { name = "callargs", elem = 4, count = #callargs, data = pack_u32_list(callargs) },
+    { name = "retvals", elem = 4, count = #retvals, data = pack_u32_list(retvals) },
+    { name = "closuresrcs", elem = 8, count = #closuresrcs, data = pack_srcs() },
+    { name = "strdata", elem = 1, count = #strdata, data = pack_bytes(strdata) },
+    { name = "childids", elem = 4, count = #childids, data = pack_u32_list(childids) },
+  }
+  if #sections ~= PROG_SECTION_COUNT then
+    fail("internal: section count mismatch")
+  end
+  local payload_parts = {}
+  local section_table = {}
+  local offset = PROG_HEADER_SIZE
+  for si = 1, #sections do
+    local sec = sections[si]
+    local len = #sec.data
+    if len ~= sec.count * sec.elem then
+      fail("internal: section " .. sec.name .. " length mismatch")
+    end
+    if offset > 4294967295 or len > 4294967295 then
+      fail("internal: program section offset overflow")
+    end
+    section_table[#section_table + 1] = u32le(offset) .. u32le(len) ..
+      u32le(sec.count) .. u32le(0)
+    payload_parts[#payload_parts + 1] = sec.data
+    offset = offset + len
+  end
+  local total_size = offset
+  if total_size > PROG_MAX_BYTES then
+    fail("generated program exceeds maximum serialized size (" ..
+      dec(PROG_MAX_BYTES) .. " bytes)")
+  end
+  local payload = table.concat(payload_parts)
+  local sec_table = table.concat(section_table)
+  local header_zero = PROG_MAGIC ..
+    u32le(PROG_FORMAT_VERSION) .. u32le(PROG_VERSION) ..
+    u32le(PROG_HEADER_SIZE) .. u32le(0) ..
+    u64le(total_size) .. u32le(0) .. u32le(0) .. u32le(max_phis) ..
+    u32le(PROG_SECTION_COUNT) .. u32le(0) .. u32le(0) .. u64le(0)
+  if #header_zero ~= PROG_HEADER_BASE then
+    fail("internal: header size mismatch")
+  end
+  local pre_crc = header_zero .. sec_table .. payload
+  local checksum = crc32(pre_crc)
+  local header = header_zero:sub(1, 32) .. u32le(checksum) ..
+    header_zero:sub(37)
+  local binary = header .. sec_table .. payload
+  if #binary ~= total_size then
+    fail("internal: binary program size mismatch")
+  end
+
   local meta_lines = {}
   local function m(s) meta_lines[#meta_lines + 1] = s end
   m("program version=1 entry=0 protos=" .. dec(#protolist) ..
@@ -847,94 +1068,151 @@ local function generate(input_path, output_path)
       " nupvals=" .. dec(p.nupvals) ..
       " nchildren=" .. dec(p.nchildren))
   end
-  return table.concat(out, "\n") .. "\n", table.concat(meta_lines, "\n") .. "\n"
+  return table.concat(out, "\n") .. "\n",
+         table.concat(meta_lines, "\n") .. "\n", binary
 end
 
-local function write_atomic(path, text)
-  local tmp = path .. ".tmp"
-  os.remove(tmp)
-  local f, err = io.open(tmp, "wb")
+local function remove_output(path)
+  if path == nil then return end
+  os.remove(path)
+  os.remove(path .. ".tmp")
+end
+
+local function cleanup_outputs(outputs)
+  for i = 1, #outputs do remove_output(outputs[i].path) end
+end
+
+local function write_tmp_file(path, data, what)
+  local f, err = io.open(path, "wb")
   if not f then
-    fail("cannot write " .. tostring(tmp) .. ": " .. tostring(err))
+    fail("cannot write " .. tostring(what) .. ": " .. tostring(err))
   end
-  local okw, werr = f:write(text)
+  local okw, werr = f:write(data)
   if not okw then
     f:close()
-    os.remove(tmp)
+    os.remove(path)
     fail("write failed: " .. tostring(werr))
   end
-  local okclose, cerr = f:close()
-  if not okclose then
-    os.remove(tmp)
+  local okc, cerr = f:close()
+  if not okc then
+    os.remove(path)
     fail("close failed: " .. tostring(cerr))
   end
-  local okrename, rerr = os.rename(tmp, path)
-  if not okrename then
-    os.remove(tmp)
-    fail("rename failed: " .. tostring(rerr))
+end
+
+local function write_outputs(outputs)
+  -- Write every temp file before renaming any final output so a failure does
+  -- not leave a partially updated set of C/meta/binary artifacts.
+  for i = 1, #outputs do
+    local o = outputs[i]
+    remove_output(o.path)
+    write_tmp_file(o.path .. ".tmp", o.data, o.path .. ".tmp")
+  end
+  for i = 1, #outputs do
+    local o = outputs[i]
+    local ok, err = os.rename(o.path .. ".tmp", o.path)
+    if not ok then
+      cleanup_outputs(outputs)
+      fail("rename failed: " .. tostring(err))
+    end
   end
 end
 
 local function main()
   if arg[1] == "--help" or arg[1] == "-h" then
-    io.stdout:write("usage: ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>]\n")
+    io.stdout:write(
+      "usage: ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>] " ..
+      "[--prog <out.vmprog>]\n" ..
+      "       ssa2c.lua <guest.lua> <out.vmprog> [--meta <out.txt>]\n" ..
+      "       ssa2c.lua <guest.lua> --prog <out.vmprog> [--meta <out.txt>]\n")
     os.exit(0)
   end
-  local input_path, output_path, meta_path
-  if #arg == 2 then
-    input_path, output_path = arg[1], arg[2]
-  elseif #arg == 4 and arg[3] == "--meta" then
-    input_path, output_path, meta_path = arg[1], arg[2], arg[4]
+  local positional = {}
+  local meta_path, prog_path
+  local i = 1
+  while i <= #arg do
+    local a = arg[i]
+    if a == "--meta" then
+      if meta_path ~= nil then fail("duplicate --meta option") end
+      if i + 1 > #arg then fail("--meta requires an output path") end
+      i = i + 1
+      meta_path = arg[i]
+    elseif a == "--prog" or a == "--program" then
+      if prog_path ~= nil then fail("duplicate --prog option") end
+      if i + 1 > #arg then fail("--prog requires an output path") end
+      i = i + 1
+      prog_path = arg[i]
+    elseif a:sub(1, 2) == "--" then
+      fail("unknown option: " .. a)
+    else
+      positional[#positional + 1] = a
+    end
+    i = i + 1
+  end
+
+  local input_path, c_path, bin_path
+  if #positional == 2 then
+    input_path = positional[1]
+    local out = positional[2]
+    if out:match("%.vmprog$") or out:match("%.lj3vm$") then
+      if prog_path ~= nil then
+        fail("program output path specified twice")
+      end
+      bin_path = out
+    else
+      c_path = out
+      bin_path = prog_path
+    end
+  elseif #positional == 1 then
+    input_path = positional[1]
+    if prog_path == nil then
+      fail("usage: ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>] " ..
+           "[--prog <out.vmprog>]")
+    end
+    bin_path = prog_path
   else
-    fail("usage: ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>]")
+    fail("usage: ssa2c.lua <guest.lua> <out.c> [--meta <out.txt>] " ..
+         "[--prog <out.vmprog>]")
   end
-  if meta_path ~= nil and meta_path == output_path then
-    fail("metadata output path must differ from C output path")
+  if c_path == nil and bin_path == nil then
+    fail("no output path specified")
   end
+  local outputs = {}
+  local seen_paths = {}
+  local function add_output(path, kind)
+    if path == nil then return end
+    if path == "" then fail("empty " .. kind .. " output path") end
+    if seen_paths[path] then
+      fail("output paths must be distinct (" .. kind .. " collision)")
+    end
+    seen_paths[path] = true
+    outputs[#outputs + 1] = { path = path, kind = kind }
+  end
+  add_output(c_path, "C")
+  add_output(meta_path, "metadata")
+  add_output(bin_path, "program binary")
   -- Never leave stale outputs behind if this (re)generation fails.
-  os.remove(output_path)
-  if meta_path ~= nil then os.remove(meta_path) end
-  local text, meta_text = generate(input_path, output_path)
-  if meta_path ~= nil then
-    -- Write both temp files before renaming either final output.
-    local out_tmp = output_path .. ".tmp"
-    local meta_tmp = meta_path .. ".tmp"
-    os.remove(out_tmp)
-    os.remove(meta_tmp)
-    local function write_tmp(path, data, what)
-      local f, err = io.open(path, "wb")
-      if not f then fail("cannot write " .. tostring(what) .. ": " .. tostring(err)) end
-      local okw, werr = f:write(data)
-      if not okw then
-        f:close(); os.remove(path)
-        fail("write failed: " .. tostring(werr))
-      end
-      local okc, cerr = f:close()
-      if not okc then os.remove(path); fail("close failed: " .. tostring(cerr)) end
+  for j = 1, #outputs do remove_output(outputs[j].path) end
+
+  local okgen, text, meta_text, binary = pcall(generate, input_path, c_path)
+  if not okgen then
+    cleanup_outputs(outputs)
+    error(text, 0)
+  end
+  for j = 1, #outputs do
+    local o = outputs[j]
+    if o.kind == "C" then
+      o.data = text
+    elseif o.kind == "metadata" then
+      o.data = meta_text
+    else
+      o.data = binary
     end
-    local okw, werr = pcall(function()
-      write_tmp(out_tmp, text, out_tmp)
-      write_tmp(meta_tmp, meta_text, meta_tmp)
-      local o1, e1 = os.rename(out_tmp, output_path)
-      if not o1 then
-        os.remove(out_tmp); os.remove(meta_tmp)
-        fail("rename failed: " .. tostring(e1))
-      end
-      local o2, e2 = os.rename(meta_tmp, meta_path)
-      if not o2 then
-        os.remove(output_path); os.remove(meta_tmp)
-        fail("rename failed: " .. tostring(e2))
-      end
-    end)
-    if not okw then
-      os.remove(out_tmp)
-      os.remove(meta_tmp)
-      os.remove(output_path)
-      os.remove(meta_path)
-      error(werr, 0)
-    end
-  else
-    write_atomic(output_path, text)
+  end
+  local okwrite, werr = pcall(write_outputs, outputs)
+  if not okwrite then
+    cleanup_outputs(outputs)
+    error(werr, 0)
   end
 end
 

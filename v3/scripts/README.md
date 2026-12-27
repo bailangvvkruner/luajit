@@ -25,12 +25,23 @@ Files:
 - `asan.sh` — independent `BUILDMODE=static` ASan+UBSan build and expanded key
   tests (pattern/gc/ffi/global+/instr/serializer/ctfe/xi/syntax/v3 jit tests),
   plus selfhost.
-- `doc_check.sh` — checks required V3 docs (including XI M0/M1/M2/preload and seed M0/M0B/proofs) and known stale documentation
+- `doc_check.sh` — checks required V3 docs (including XI M0/M1/M2/preload and seed M0/M0B/M0C/proofs) and known stale documentation
   claims; wired into `gate.sh` via `V3_CHECK_DOCS=1` and passing (0 failures).
-- `seed_build.sh` / `seed_check.sh` — standalone selfhost seed M0b build
-  (generic VM engine + build-time host LuaJIT `ssa2c.lua` data generator +
-  system C compiler; standalone binary links libc only) and implementation/
-  GC/ASan checks.
+- `seed_build.sh` / `seed_check.sh` — standalone selfhost seed M0b/M0c build
+  (generic VM engine + build-time host LuaJIT `ssa2c.lua` data/program
+  generator + system C compiler; standalone binary links libc only) and
+  implementation/GC/ASan checks. `seed_build.sh` supports optional
+  `SEED_PROG=<path>` to emit a canonical `LJ3VM` external program file;
+  `seed_check.sh` covers the unchanged default compiled-in M0b route, M0c
+  `--program` loaded vectors/custom guests/dump/stats/stress/repeat,
+  malformed/corrupt/out-of-range rejection, loaded strace/clean-env audit and
+  ASan/UBSan/LSan loader checks.
+- `../seed/test_m0c_loader.sh` + `../seed/vmprog_test_tool.lua` — standalone
+  M0c external `VmProgram` loader test entrypoint and build-time mutation
+  helper (host LuaJIT generator/oracle only); tests deterministic program
+  bytes, default/alternate/custom loaded execution vs compiled-in/stock,
+  malformed/truncated/corrupt/unknown/out-of-range rejection, isolated
+  clean-env runs and optional ASan/UBSan/LSan.
 - `../seed/verify_m0b/verify_m0b.sh` — independent H-T1–H-T8 M0b verifier
   (366 checks: reproducible/standalone ELF, linkage/symbol audit, genericity
   with 9 custom guests, differential oracle, call frames/multi-return/GC
@@ -105,7 +116,8 @@ V3_CROSS_TARGETS=arm64 ./v3/scripts/crossbuild.sh
 ./v3/scripts/test_platform_policy.sh  # manifest/helper/build-rejection/crossbuild policy tests
 
 # Documentation consistency check
-SEED_CHECK_ASAN=1 ./v3/scripts/seed_check.sh  # standalone seed M0b checks
+SEED_CHECK_ASAN=1 ./v3/scripts/seed_check.sh  # standalone seed M0b/M0c checks
+./v3/seed/test_m0c_loader.sh                  # M0c external program loader tests
 ./v3/seed/verify_m0b/verify_m0b.sh            # independent H-T1..H-T8 verifier
 # historical M0a (base e6e9477 snapshot only): ./v3/seed/verify/verify_seed.sh
 ./v3/scripts/doc_check.sh
@@ -324,12 +336,12 @@ syntax `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
 host-only tests). On the current tree the selector resolves to 55 files x 2 modes
-(110 invocations / PASS expected; static selector count, seed M0b has separate
-H-T1–H-T8 checks). `ctfe_memory.lua`, `test_bitop_metamethods.lua`,
-`test_ffi128_ops.lua`, and `dump_compat.lua` are covered by the normal gate only
-and are not selected by `asan.sh`; the eight `xi_ssa_*.lua` files (including
-`xi_ssa_preload_diff.lua`) are selected and included in the 55. Any
-`AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
+(110 invocations / PASS expected; static selector count, seed M0b/M0c have
+separate H-T1–H-T8 and M0c loader checks). `ctfe_memory.lua`,
+`test_bitop_metamethods.lua`, `test_ffi128_ops.lua`, and `dump_compat.lua` are
+covered by the normal gate only and are not selected by `asan.sh`; the eight
+`xi_ssa_*.lua` files (including `xi_ssa_preload_diff.lua`) are selected and
+included in the 55. Any `AddressSanitizer`/`LeakSanitizer` output or nonzero rc fails;
 `ASAN_DETECT_LEAKS=1` makes leak findings fail. UBSan recover-mode
 diagnostics are counted and tolerated unless `V3_ASAN_STRICT_UB=1`.
 
@@ -343,8 +355,8 @@ stale quick-mode/ASan-selector/sidecar-serialization/legacy-GC64 claims) and
 cross-checks current `test/v3` and ASan-selector counts against the tree.
 It is wired into the `gate` with `V3_CHECK_DOCS=1`; failures list exact
 `file:line:content`. It requires XI M0/M1/M2/preload (including proofs) and
-seed M0/M0B/proof docs and passes with 0 failures on the current tree (checks
-are not weakened).
+seed M0/M0B/M0C/proof docs and passes with 0 failures on the current tree
+(checks are not weakened).
 
 ## GitHub Actions
 
