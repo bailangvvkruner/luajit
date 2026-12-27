@@ -370,10 +370,13 @@ cross compiler), `expect-unimplemented rv64` prints
 `EXPECTED-UNIMPLEMENTED ... implemented=0`; default crossbuild `pass=4 skip=1
 fail=0 expected_removed=0 expected_unimplemented=0`; matrix `pass=60 skip=3
 fail=0`; `doc_check` 0 failures. Fix branch
-`v3/platform-baseline-probe-fix` remote validation runs the 70-check suite,
-clean build, `doc_check.sh`, default crossbuild and the independent verifier
-harness in workspace `luajit3_platform_c_fix`; logs are under
-`/workspace/luajit3/coord/platform_c_fix_logs/` (see
+`v3/platform-baseline-probe-fix` remote validation in workspace
+`luajit3_platform_c_fix`: policy tests `pass=70 fail=0`; clean x64 build 0
+warnings/errors (`LuaJIT 2.1.1798344039`); `doc_check.sh` 0 failures; default
+crossbuild `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0`;
+independent verifier harness (copied with only the hardcoded policy-test count
+expectation updated `55 -> 70`) `pass=156 fail=0`, `PLATFORM C VERIFICATION
+PASSED`. Logs are under `/workspace/luajit3/coord/platform_c_fix_logs/` (see
 `v3/docs/PLATFORM_BASELINE.md`).
 
 ## 8. `doc_check.sh`

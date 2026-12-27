@@ -186,11 +186,26 @@ Remote x64 Docker builder workspace `luajit3_platform_c_fix` (serialized with
 `/workspace/luajit3/coord/platform_c_fix_logs/`):
 
 - `bash v3/scripts/test_platform_policy.sh`: `pass=70 fail=0`,
-  `PLATFORM POLICY TESTS PASSED` (includes malformed/tampered manifest negative
-  tests and all obsolete-target rejection/override checks).
-- Full clean build, `doc_check.sh`, default `crossbuild.sh` and independent
-  verifier harness results are recorded in the fix report
-  `/workspace/luajit3/coord/platform_c_fix.md` and the corresponding logs.
+  `PLATFORM POLICY TESTS PASSED` (includes malformed/truncated/comment-only/
+  tampered/duplicate manifest negative tests and all obsolete-target rejection/
+  override checks).
+- `make clean && make -j8`: rc 0, 0 warning/error lines; runtime check reports
+  `x64` / `LuaJIT 2.1.1798344039` (not `ROLLING`).
+- `bash v3/scripts/doc_check.sh`: `failures=0`, `DOC CHECK PASSED`.
+- Default `V3_JOBS=2 bash v3/scripts/crossbuild.sh`:
+  `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0`,
+  `CROSSBUILD CHECKS PASSED` (x64 native full+smoke; arm64 full cross SKIP with
+  no cross toolchain, static dasc/buildvm generation PASS).
+- Independent verifier harness copied from verifier commit `daf1d852` with only
+  the hardcoded expected policy-test count updated `55 -> 70`:
+  `verify_platform_c: pass=156 fail=0`, `PLATFORM C VERIFICATION PASSED` (all
+  original 10 FAIL checks now PASS, including manifest schema/tampered-manifest
+  rejection, controlled probes, source freeze, build/crossbuild/matrix/doc
+  preservation and docs sync).
+- Logs: `/workspace/luajit3/coord/platform_c_fix_logs/` —
+  `platform_c_fix_build_final.log`, `platform_c_fix_policy_final2.log`,
+  `platform_c_fix_doc_final.log`, `platform_c_fix_crossbuild_final.log`,
+  `platform_c_fix_verify_final2.log`.
 
 ## 5. Honest boundaries / non-claims
 

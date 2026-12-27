@@ -551,9 +551,11 @@ policy tests 70 checks；Stage C 初始候选 55 checks、Stage A 历史 36 chec
     `/workspace/platform_policy_test.log`、`/workspace/crossbuild_policy.log`、
     `/workspace/matrix_policy.log`（远端容器）。
   - **Platform baseline Stage C 加固候选远程验证**（`v3/platform-baseline-probe-fix`）：
-    `test_platform_policy.sh` **pass=70 fail=0**；clean x64 build 0 warning；
-    `doc_check.sh` 0 failures；默认 `crossbuild.sh` `pass=4 skip=1 fail=0
-    expected_removed=0 expected_unimplemented=0`；日志
+    `test_platform_policy.sh` **pass=70 fail=0**；clean x64 build 0 warning
+    （`LuaJIT 2.1.1798344039`）；`doc_check.sh` 0 failures；默认 `crossbuild.sh`
+    `pass=4 skip=1 fail=0 expected_removed=0 expected_unimplemented=0`；独立
+    verifier harness（仅将硬编码 policy 测试数期望 55 更新为 70）
+    **pass=156 fail=0**、`PLATFORM C VERIFICATION PASSED`；日志
     `/workspace/luajit3/coord/platform_c_fix_logs/`（本地保存，远端工作区
     `luajit3_platform_c_fix`）。
 
