@@ -987,7 +987,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 - 所有测试/基准严格串行、单进程、timeout 保护并校验输出；最终树在 Docker builder
   中 `make clean && make -j1` 成功（`LuaJIT 2.1.1798294709`），随后完整门禁
   `V3_CHECK_LJ2=1 V3_CHECK_SELFHOST=1 V3_CHECK_BENCH=1 V3_CHECK_DOCS=1 V3_STRICT_EXTERNAL=1`
-  输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/gate_final2.log`）。
+  输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/logs/legacy_root/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
 - **`test/v3/*.lua`：60 个脚本**（分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
@@ -1032,7 +1032,7 @@ arm64 后端，不改变 `arm64-crypto`/RV64 `implemented=0` 边界。计数口�
 | binary-trees | 477 | 487 | 1.021 | 621 | 645 | 1.039 |
 | nsieve | 160 | 159 | 0.994 | 367 | 364 | 0.992 |
 - 上表为早期集成报告的历史数据；最终 gate 已再次验证六标准基准 default/`-joff` 输出
-  精确匹配（耗时见 `/workspace/luajit3/gate_final2.log`）。期望输出：spectral-norm `0.361967397`；
+  精确匹配（耗时见 `/workspace/luajit3/logs/legacy_root/gate_final2.log`）。期望输出：spectral-norm `0.361967397`；
   n-body `-0.169075164 -0.169092782`；mandelbrot `571628`；
   fannkuch-redux `38 73196`；binary-trees `32767 163830`；nsieve `98610`。
 
