@@ -74,10 +74,13 @@
 - **Stage B 的实验性必须保持清晰标签**：Stage B 删除 obsolete
   x86/arm/ppc/mips/mips64 VM/DynASM/emitter/disassembler 后端时，新的
   baseline 后端（x64-v3、ARM64 Crypto、RV64 RVA23）尚未实现（manifest 中
-  `implemented=0`），当前只保留 x64 GC64 与 provisional arm64 源/静态生成。
-  这是先删除旧后端、尚无替代实现的实验性政策分支，**非 #1092 共识，也不是
-  上游已采纳的删除声明**；文档和后续分支必须继续明确标注，不能把政策拒绝
-  或文件删除包装成上游决定。
+  `implemented=0`），当前只保留 x64 GC64 与 provisional arm64；后续
+  `v3/qemu-arm64-runtime` 分支已对现有 provisional arm64 后端完成远程 Docker
+  QEMU user-mode 运行期验证（见 `ARM64_QEMU_VALIDATION.md`），但这不是新的
+  ARM64 Crypto baseline 后端，也不改变 RV64 未验证/未实现。这是先删除旧后端、
+  尚无替代实现的实验性政策分支，**非 #1092 共识，也不是上游已采纳的删除
+  声明**；文档和后续分支必须继续明确标注，不能把政策拒绝或文件删除包装成
+  上游决定。
 - **缺少性能与 fallback 证据**：Mike Pall 对 SSA 解释器的公开权衡是
   “SSA 解释器会稍慢一些，但 JIT 会聪明得多、更少依赖解释器回退”。
   当前只有 M0 早期探测（约比 `-joff` 慢 3.7x、比 trace JIT 慢 28x 的报告），
@@ -97,7 +100,8 @@
   `test/v3/xi_ssa_*.lua`、`v3/verify_m3/`、`v3/verify_m4/`。
 - 平台政策与工具链：`PLATFORM_B_PROOF.md`、`platform_baseline.tsv`、
   `v3/scripts/`（`test/v3/run.sh`、`gate.sh`、`asan.sh`、`matrix.sh`、
-  `crossbuild.sh`、`doc_check.sh`）以及固定 committed SHA/epoch 记录。
+  `crossbuild.sh`、`doc_check.sh`）以及固定 committed SHA/epoch 记录；ARM64
+  QEMU 运行期验证与修复记录见 `ARM64_QEMU_VALIDATION.md`。
 - 候选与集成树分离：proof 文档保存候选 commit 的 PASS/FAIL 历史与集成树
   复验身份，审阅者可按固定提交与脚本复核，而不是只信摘要数字。
 
@@ -110,10 +114,14 @@
 - **没有形式化证明**：当前靠 CFG/SSA verifier、差分测试、trace audit、
   source/docs audit 和人工 invariants，不是 Coq/Isabelle 等机器检查的
   语义 soundness proof，也没有对所有 IR pass 的端到端翻译验证。
-- **运行期验证仍以 x64 为主**：现有 proof 的 clean build、运行时测试和
-  trace 验证都在远程 x64 Linux 上完成；ARM64 QEMU 运行期验证已在独立
-  工作树/分支启动，但当前集成 proof 仍不能把 ARM64/RV64 运行期算作已验证，
-  arm64 仅有静态 dasc/buildvm 生成。
+- **运行期验证仍以 x64 为主，但 provisional ARM64 已有 QEMU 首轮证据**：
+  现有 proof 的 clean build、运行时测试和 trace 验证都在远程 x64 Linux 上
+  完成；后续 `v3/qemu-arm64-runtime` 已完成保留的 provisional arm64 后端的
+  Docker/QEMU user-mode 验证（clean 跨构建 0 warnings/errors、`test/v3/run.sh`
+  58×2=116 RC=0、M0–M4/preload 差分全 PASS、同树 x64 回归 116/116，见
+  `ARM64_QEMU_VALIDATION.md`）。但尚未有物理 ARM64 硬件验证、ARM64 ASan/UBSan、
+  每提交自动化 ARM64/RV64 CI 运行矩阵；`arm64-crypto` 新 baseline 后端仍未实现，
+  RV64 仍未验证；历史 proof 保留其当时 x64 范围。
 - **UBSan 口径偏宽**：ASan/UBSan 任务允许既有 recover-mode UBSan 诊断行，
   仅统计 `lj_xi*` 零告警；严格的 zero-UB（`V3_ASAN_STRICT_UB` 独立任务）
   尚未作为常规门禁验证，因此不能宣称全局无 UB。
@@ -167,7 +175,9 @@
    增加随机化 Lua 子集差分 fuzz（含 bytecode/default/`-joff`/XI 交叉）；
    对 IR verifier 做属性/变异测试与拒绝矩阵；补 snapshot/deopt 翻译测试；
    单独设置 strict zero-UB（`V3_ASAN_STRICT_UB`）任务；把关键日志/摘要/哈希
-   以可提交工件或可重建脚本纳入仓库；继续推进 ARM64 QEMU 运行期矩阵。
+   以可提交工件或可重建脚本纳入仓库；继续推进 ARM64 QEMU 运行期矩阵自动化
+   （已有 provisional arm64 首轮全量验证记录，仍需物理硬件/ARM64 sanitizer/
+   RV64 与每提交 CI 矩阵）。
 5. **给 Stage B 独立实验标签，selfhost 只服务核心 VM/`dasc` 目标**
    Stage B 后端的政策删除保持独立实验分支/清晰标签，不当作上游共识或
    替代实现已经就绪；只有在新 baseline 后端、迁移与兼容策略存在时才推进
