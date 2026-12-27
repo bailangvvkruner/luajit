@@ -131,7 +131,8 @@ typedef struct XILoop {
   uint32_t flags;	/* XI_LOOP_* flags */
 } XILoop;
 
-#define XI_LOOP_SIMPLE	1u	/* header+latch closed simple loop shape */
+#define XI_LOOP_SIMPLE	1u	/* closed M3/M4 two-block header+latch loop */
+#define XI_LOOP_BODY_CFG	2u	/* M5 single natural loop, acyclic interior CFG */
 
 typedef struct XIPhi {
   uint32_t def;
@@ -187,7 +188,7 @@ typedef struct LXIR {
 #define XI_PREQ_TAB	2u	/* parameter must be table with no metatable */
 
 /* LXIR flags (transient, recomputed on verify/deserialize; not serialized). */
-#define XI_F_JIT_ELIGIBLE	1u	/* closed M4 numeric/table loop JIT shape */
+#define XI_F_JIT_ELIGIBLE	1u	/* closed M5 branch/PHI scalar loop JIT shape */
 
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
 {
