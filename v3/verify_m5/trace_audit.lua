@@ -109,7 +109,7 @@ do
   local w = assert(xi.jit.compile(f))
   local c0 = ju.stats().compiled
   local s0 = xi.jit.stats()
-  for _ = 1, 800 do assert(capture(w, argv(TBL, 0, 1)) == "0|0") end
+  for _ = 1, 800 do assert(capture(w, argv(TBL, 0, 1)) == "true|0|0") end
   expect(ju.stats().compiled, c0, "zero-trip no root trace")
   expect(xi.jit.stats().trace_built, s0.trace_built,
          "zero-trip no XI trace built")
@@ -131,7 +131,7 @@ do
   local w = assert(xi.jit.compile(f))
   local js0 = xi.jit.stats()
   local c0 = ju.stats().compiled
-  for _ = 1, 260 do assert(capture(w, argv(TBL, 5, 1)) == "35|5") end
+  for _ = 1, 260 do assert(capture(w, argv(TBL, 5, 1)) == "true|35|5") end
   local js1 = xi.jit.stats()
   expect(js1.compile_attempts, js0.compile_attempts, "trace attempts stable")
   expect(js1.compile_rejections, js0.compile_rejections,
@@ -173,6 +173,12 @@ do
         table_pcs[#table_pcs + 1] = pc
       end
       if op == 73 or op == 74 or op == 75 or op == 76 then ret_pc = pc end
+    end
+    local ret_start = ret_pc
+    while ret_start and ret_start > 0 do
+      local rop = bc_op(orig_bc[ret_start])
+      if rop == 18 or rop == 44 then ret_start = ret_start - 1
+      else break end
     end
     expect(#table_pcs, 5, "five table source PCs in branch function")
 
@@ -270,7 +276,9 @@ do
         ck(pos ~= loop_pc, "snapshot PC not patched BC_JLOOP")
         seen_pos[pos] = true
         if pos == entry_pc then entry_seen = true end
-        if ret_pc and pos == ret_pc then exit_seen = true end
+        if ret_pc and pos >= ret_start and pos <= ret_pc then
+          exit_seen = true
+        end
       end
     end
     ck(snaps >= 5, "enough snapshots for entry/table/branch/exit")
@@ -354,7 +362,7 @@ end
 do
   local f = fresh(TSRC)
   local w = assert(xi.jit.compile(f))
-  for _ = 1, 220 do assert(capture(w, argv({ a=2, b=3, [1]=2 }, 4, -1)) == "20|4") end
+  for _ = 1, 220 do assert(capture(w, argv({ a=2, b=3, [1]=2 }, 4, -1)) == "true|20|4") end
   local trace = ju.funcinfo(f).trace
   ck(trace > 0, "else-arm trace attached")
   local ti = ju.traceinfo(trace)
@@ -390,7 +398,7 @@ do
   local f = fresh(BSRC)
   local w = assert(xi.jit.compile(f))
   for _ = 1, 220 do
-    assert(capture(w, argv({ x=2 }, 4, 1)) == "8|true|4")
+    assert(capture(w, argv({ x=2 }, 4, 1)) == "true|8|true|4")
   end
   local trace = ju.funcinfo(f).trace
   ck(trace > 0, "boolean PHI trace attached")
@@ -417,7 +425,7 @@ do
   end]]
   local hf = fresh(HSRC)
   local hw = assert(xi.jit.compile(hf))
-  for _ = 1, 220 do assert(capture(hw, argv(6, 10)) == "15|6") end
+  for _ = 1, 220 do assert(capture(hw, argv(6, 10)) == "true|15|6") end
   local htrace = ju.funcinfo(hf).trace
   ck(htrace > 0, "short-circuit header trace attached")
   local hti = ju.traceinfo(htrace)
@@ -436,7 +444,7 @@ end
 do
   local f = fresh(TSRC)
   local w = assert(xi.jit.compile(f))
-  for _ = 1, 220 do assert(capture(w, argv(TBL, 5, 1)) == "35|5") end
+  for _ = 1, 220 do assert(capture(w, argv(TBL, 5, 1)) == "true|35|5") end
   local trace = ju.funcinfo(f).trace
   ck(trace > 0, "morph trace attached")
   local oracle = fresh(TSRC); jitmod.off(oracle)
@@ -492,15 +500,15 @@ do
   xi.jit.statsreset()
   local f = fresh(TSRC)
   local w = assert(xi.jit.compile(f))
-  for _ = 1, 220 do assert(capture(w, argv(TBL, 5, 1)) == "35|5") end
+  for _ = 1, 220 do assert(capture(w, argv(TBL, 5, 1)) == "true|35|5") end
   local t1 = ju.funcinfo(f).trace
   ck(t1 > 0, "lifecycle initial branch trace")
   local built1 = xi.jit.stats().trace_built
   local ab1 = xi.jit.stats().trace_aborts
   jitmod.flush(f)
   expect(ju.funcinfo(f).trace, 0, "flush detaches branch trace")
-  ck(capture(w, argv(TBL, 5, 1)) == "35|5", "flush wrapper result")
-  for _ = 1, 220 do assert(capture(w, argv(TBL, 5, 1)) == "35|5") end
+  ck(capture(w, argv(TBL, 5, 1)) == "true|35|5", "flush wrapper result")
+  for _ = 1, 220 do assert(capture(w, argv(TBL, 5, 1)) == "true|35|5") end
   local t2 = ju.funcinfo(f).trace
   ck(t2 > 0, "flush rebuilds branch trace")
   ck(xi.jit.stats().trace_built > built1, "rebuild increments trace_built")
@@ -512,27 +520,27 @@ do
   expect(ju.funcinfo(f).nojit, true, "jit.off sets nojit")
   expect(ju.funcinfo(f).trace, 0, "jit.off clears trace")
   local built2 = xi.jit.stats().trace_built
-  for _ = 1, 150 do assert(capture(w, argv(TBL, 5, 1)) == "35|5") end
+  for _ = 1, 150 do assert(capture(w, argv(TBL, 5, 1)) == "true|35|5") end
   expect(ju.funcinfo(f).trace, 0, "no trace while off")
   expect(xi.jit.stats().trace_built, built2, "no build while off")
   jitmod.on(f)
-  for _ = 1, 220 do assert(capture(w, argv(TBL, 5, 1)) == "35|5") end
+  for _ = 1, 220 do assert(capture(w, argv(TBL, 5, 1)) == "true|35|5") end
   ck(ju.funcinfo(f).trace > 0, "jit.on rebuilds branch trace")
 
   collectgarbage("collect"); collectgarbage("collect")
-  ck(capture(w, argv(TBL, 5, 1)) == "35|5", "GC wrapper result")
+  ck(capture(w, argv(TBL, 5, 1)) == "true|35|5", "GC wrapper result")
   ck(ju.funcinfo(f).trace > 0, "GC retains branch trace")
 
   local weak = setmetatable({ a=2, b=3,
                 [0]=1, [1]=2, [2]=3, [3]=4, [4]=5, [5]=6 }, { __mode = "v" })
-  ck(capture(w, argv(weak, 5, 1)) == "35|5", "weak branch table result")
+  ck(capture(w, argv(weak, 5, 1)) == "true|35|5", "weak branch table result")
   collectgarbage("collect"); collectgarbage("collect")
-  ck(capture(w, argv(weak, 5, 1)) == "35|5", "weak branch table GC result")
+  ck(capture(w, argv(weak, 5, 1)) == "true|35|5", "weak branch table GC result")
 
   local d = string.dump(f)
   local g = assert(loadstring(d))
   local wg = assert(xi.jit.compile(g))
-  for _ = 1, 220 do assert(capture(wg, argv(TBL, 5, 1)) == "35|5") end
+  for _ = 1, 220 do assert(capture(wg, argv(TBL, 5, 1)) == "true|35|5") end
   ck(ju.funcinfo(g).trace > 0, "dumped function builds branch trace")
   expect(string.dump(g), d, "dumped function dump stable")
 
@@ -559,7 +567,7 @@ do
   local ww, werr = xi.jit.compile(wf)
   ck(ww ~= nil, "wide frame branch compile: " .. tostring(werr))
   if ww then
-    for _ = 1, 200 do assert(capture(ww, argv(TBL, 5, 1)) == "215|5") end
+    for _ = 1, 200 do assert(capture(ww, argv(TBL, 5, 1)) == "true|215|5") end
     ck(ju.funcinfo(wf).trace > 0, "wide frame branch trace built")
     local wo = fresh(wsrc); jitmod.off(wo)
     expect(capture(ww, argv(TBL, 5, 1)), capture(wo, argv(TBL, 5, 1)),

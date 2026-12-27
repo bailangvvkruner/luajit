@@ -42,7 +42,7 @@ local function crc32(s)
       if lsb ~= 0 then c = bit.bxor(c, 0xedb88320) end
     end
   end
-  return bit.bxor(c, 0xffffffff)
+  return bit.bxor(c, 0xffffffff) % 4294967296
 end
 local function fix_crc(blob)
   return write32(blob, 16, crc32(blob:sub(49)))
@@ -104,7 +104,7 @@ jitmod.off(block); jitmod.off(phi); jitmod.off(insn)
 local ALLOWED_OPS = {}
 for _, op in ipairs({
   0, 1, 2, 5, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-  23, 27, 28, 29, 30, 31
+  23, 26, 27, 28, 29, 30, 31
 }) do ALLOWED_OPS[op] = true end
 
 local cases = {
@@ -135,7 +135,7 @@ local cases = {
 }
 
 for _, c in ipairs(cases) do
-  local label, src = c[1], c[2]
+  local label, src, args = c[1], c[2], c[3]
   local f = fresh(src)
   local blob = assert(xi.dump(f))
   local blob2 = assert(xi.dump(fresh(src)))
@@ -214,12 +214,12 @@ for _, c in ipairs(cases) do
     local b = block(d, blob, bi)
     block_ins_sum = block_ins_sum + b.ninsns
     for k = 0, b.ninsns - 1 do
-      local in = insn(d, blob, b.first_insn + k)
-      opcounts[in.op] = (opcounts[in.op] or 0) + 1
-      if in.op >= 32 then ins_ok = false end
-      if not ALLOWED_OPS[in.op] then badop = true end
-      if in.srcpc >= d.proto_sizebc then ins_ok = false end
-      if in.def ~= 0xffffffff and in.def >= d.ndefs then ins_ok = false end
+      local ins = insn(d, blob, b.first_insn + k)
+      opcounts[ins.op] = (opcounts[ins.op] or 0) + 1
+      if ins.op >= 32 then ins_ok = false end
+      if not ALLOWED_OPS[ins.op] then badop = true end
+      if ins.srcpc >= d.proto_sizebc then ins_ok = false end
+      if ins.def ~= 0xffffffff and ins.def >= d.ndefs then ins_ok = false end
     end
   end
   ck(ins_ok, label .. " instruction metadata ranges valid")
@@ -285,7 +285,7 @@ for _, c in ipairs(cases) do
   local w, err = xi.jit.compile(g)
   ck(w ~= nil, label .. " M5 compile after preload: " .. tostring(err))
   if w then
-    local ok = pcall(w, unpack(c.args))
+    local ok = pcall(w, unpack(args))
     ck(ok, label .. " wrapper call after preload")
   end
 

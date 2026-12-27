@@ -1294,6 +1294,7 @@ static int xi_compute_loops(lua_State *L, GCproto *pt, const LXIR *xi,
   const uint32_t *preds = xi_preds(xi);
   uint32_t n = xi->nblocks, nbc = pt->sizebc;
   uint32_t *minpc = NULL, *maxpc = NULL, *stack = NULL;
+  uint32_t *indeg = NULL;
   uint8_t *mark = NULL;
   uint32_t i, j, e;
   int ok = 0;
@@ -1301,6 +1302,7 @@ static int xi_compute_loops(lua_State *L, GCproto *pt, const LXIR *xi,
   minpc = lj_mem_newvec(L, n, uint32_t);
   maxpc = lj_mem_newvec(L, n, uint32_t);
   stack = lj_mem_newvec(L, n, uint32_t);
+  indeg = lj_mem_newvec(L, n, uint32_t);
   mark = lj_mem_newvec(L, n, uint8_t);
   for (i = 0; i < n; i++) {
     const XIBlock *bl = &blocks[i];
@@ -1404,14 +1406,68 @@ static int xi_compute_loops(lua_State *L, GCproto *pt, const LXIR *xi,
 	  simple = 1;
       }
       {
-	XILoop *lp = (XILoop *)xivec_push(L, out, LXIR_MAX_LOOPS,
-					  err, errsz);
-	if (!lp) goto done;
-	lp->header = h;
-	lp->latch = i;
-	lp->loop_pc = cand_pc;
-	lp->entry_pc = cand_pc + 1;
-	lp->flags = simple ? XI_LOOP_SIMPLE : 0;
+	int bodycfg = 0;
+	if (!simple && h != i && bl->nsucc == 1 && bl->succ[0] == h &&
+	    blocks[h].npreds == 2 && node_count >= 2) {
+	  uint32_t p0 = preds[blocks[h].first_pred];
+	  uint32_t p1 = preds[blocks[h].first_pred + 1];
+	  if (((p0 == i) != (p1 == i))) {
+	    uint32_t other = (p0 == i) ? p1 : p0;
+	    if (other < n && !mark[other]) {
+	      /* Acyclic interior check: Kahn topological order over marked
+	      ** blocks with the latch->header backedge removed.
+	      */
+	      uint32_t qh = 0, qt = 0, seen = 0, x;
+	      for (x = 0; x < n; x++) indeg[x] = 0;
+	      for (x = 0; x < n; x++) {
+		if (!mark[x]) continue;
+		{
+		  const XIBlock *xb = &blocks[x];
+		  uint32_t si;
+		  for (si = 0; si < xb->nsucc; si++) {
+		    uint32_t t = xb->succ[si];
+		    if (t >= n) { xierr(err, errsz, "bad loop successor"); goto done; }
+		    if (!mark[t]) continue;
+		    if (x == i && t == h) continue;
+		    indeg[t]++;
+		  }
+		}
+	      }
+	      if (indeg[h] == 0) stack[qt++] = h;
+	      while (qh < qt) {
+		uint32_t v = stack[qh++];
+		const XIBlock *vb = &blocks[v];
+		uint32_t si;
+		seen++;
+		for (si = 0; si < vb->nsucc; si++) {
+		  uint32_t t = vb->succ[si];
+		  if (!mark[t]) continue;
+		  if (v == i && t == h) continue;
+		  if (indeg[t] > 0) indeg[t]--;
+		  if (indeg[t] == 0) {
+		    if (qt >= n) {
+		      xierr(err, errsz, "loop worklist overflow");
+		      goto done;
+		    }
+		    stack[qt++] = t;
+		  }
+		}
+	      }
+	      if (seen == node_count) bodycfg = 1;
+	    }
+	  }
+	}
+	{
+	  XILoop *lp = (XILoop *)xivec_push(L, out, LXIR_MAX_LOOPS,
+					    err, errsz);
+	  if (!lp) goto done;
+	  lp->header = h;
+	  lp->latch = i;
+	  lp->loop_pc = cand_pc;
+	  lp->entry_pc = cand_pc + 1;
+	  lp->flags = simple ? XI_LOOP_SIMPLE :
+		      (bodycfg ? XI_LOOP_BODY_CFG : 0);
+	}
       }
     }
   }
@@ -1420,6 +1476,7 @@ done:
   if (minpc) lj_mem_freevec(G(L), minpc, n, uint32_t);
   if (maxpc) lj_mem_freevec(G(L), maxpc, n, uint32_t);
   if (stack) lj_mem_freevec(G(L), stack, n, uint32_t);
+  if (indeg) lj_mem_freevec(G(L), indeg, n, uint32_t);
   if (mark) lj_mem_freevec(G(L), mark, n, uint8_t);
   return ok;
 }
@@ -1438,7 +1495,7 @@ done:
 ** Everything else (stores, allocations, calls, upvalues, NOT, boolean
 ** PHIs, branches in the body, returns in the loop, nested loops) is rejected.
 */
-static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
+static int xi_compute_eligibility_m4(lua_State *L, GCproto *pt, const LXIR *xi)
 {
   const XIBlock *blocks = xi_blocks(xi);
   const XIInsn *insns = xi_insns(xi);
@@ -2134,6 +2191,1022 @@ done:
   if (to) lj_mem_freevec(G(L), to, edgecap ? edgecap : 1, uint32_t);
   if (next) lj_mem_freevec(G(L), next, edgecap ? edgecap : 1, uint32_t);
   if (q) lj_mem_freevec(G(L), q, ndefs ? ndefs : 1, uint32_t);
+  return eligible;
+}
+
+/* M5 generalized eligibility: single natural loop with acyclic interior CFG
+** (condition region before BC_LOOP, body region from loop_pc+1), forward
+** branches/diamonds/PHI merges, scalar numeric/boolean values, and M4 raw
+** read-only table loads. Effect-free vocabulary only; no table/function
+** values in loop-carried live PHIs, no table load escaping to exit or used
+** in equality/branch/key contexts, and no stores/calls/allocations/returns
+** inside the loop.
+*/
+enum {
+  XIK_NONE = 0, XIK_NUM, XIK_BOOL, XIK_TAB, XIK_DYN, XIK_SCALAR, XIK_OTHER
+};
+#define XI_PHI_OP 255u
+
+static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const XIPhi *phis = xi_phis(xi);
+  const uint32_t *phiargs = xi_phiargs(xi);
+  const XIConst *consts = xi_consts(xi);
+  const uint32_t *preds = xi_preds(xi);
+  const uint32_t *opargs = xi_opargs(xi);
+  const XIDefSlot *defslots = xi_defslots(xi);
+  const uint8_t *preq = xi_paramreq(xi);
+  const XILoop *lp;
+  uint32_t n = xi->nblocks, ndefs = xi->ndefs, nbc = pt->sizebc;
+  uint32_t nd = ndefs ? ndefs : 1;
+  uint32_t loop_pc, entry_pc, entry = XI_NODEF, other;
+  uint8_t *mark = NULL, *cond = NULL, *body = NULL, *entryblk = NULL;
+  uint8_t *reachE = NULL, *reachL = NULL, *reachH = NULL, *canE = NULL;
+  uint8_t *kind = NULL, *used = NULL, *exituse = NULL, *live = NULL;
+  uint8_t *outused = NULL;
+  uint32_t *dblock = NULL, *dop = NULL, *da = NULL, *db = NULL, *dimm = NULL;
+  uint32_t *minpc = NULL, *maxpc = NULL, *stack = NULL, *indeg = NULL;
+  uint32_t i, j, k, top, cnt;
+  int eligible = 0;
+
+  if (xi_compute_eligibility_m4(L, pt, xi)) return 1;
+  if (xi->nloops != 1) return 0;
+  lp = &xi_loops(xi)[0];
+  if ((lp->flags & ~(XI_LOOP_SIMPLE|XI_LOOP_BODY_CFG)) != 0 ||
+      !(lp->flags & (XI_LOOP_SIMPLE|XI_LOOP_BODY_CFG)))
+    return 0;
+  if (lp->loop_pc >= nbc || lp->entry_pc != lp->loop_pc + 1 ||
+      lp->entry_pc >= nbc)
+    return 0;
+  if (bc_op(lj_xi_norm_bc(L, pt, lp->loop_pc)) != BC_LOOP)
+    return 0;
+  if (lp->header >= n || lp->latch >= n || lp->header == lp->latch)
+    return 0;
+  loop_pc = lp->loop_pc;
+  entry_pc = lp->entry_pc;
+
+  mark = lj_mem_newvec(L, n ? n : 1, uint8_t);
+  cond = lj_mem_newvec(L, n ? n : 1, uint8_t);
+  body = lj_mem_newvec(L, n ? n : 1, uint8_t);
+  entryblk = lj_mem_newvec(L, n ? n : 1, uint8_t);
+  reachE = lj_mem_newvec(L, n ? n : 1, uint8_t);
+  reachL = lj_mem_newvec(L, n ? n : 1, uint8_t);
+  reachH = lj_mem_newvec(L, n ? n : 1, uint8_t);
+  canE = lj_mem_newvec(L, n ? n : 1, uint8_t);
+  kind = lj_mem_newvec(L, nd, uint8_t);
+  used = lj_mem_newvec(L, nd, uint8_t);
+  exituse = lj_mem_newvec(L, nd, uint8_t);
+  live = lj_mem_newvec(L, nd, uint8_t);
+  outused = lj_mem_newvec(L, nd, uint8_t);
+  dblock = lj_mem_newvec(L, nd, uint32_t);
+  dop = lj_mem_newvec(L, nd, uint32_t);
+  da = lj_mem_newvec(L, nd, uint32_t);
+  db = lj_mem_newvec(L, nd, uint32_t);
+  dimm = lj_mem_newvec(L, nd, uint32_t);
+  minpc = lj_mem_newvec(L, n ? n : 1, uint32_t);
+  maxpc = lj_mem_newvec(L, n ? n : 1, uint32_t);
+  stack = lj_mem_newvec(L, n ? n : 1, uint32_t);
+  indeg = lj_mem_newvec(L, n ? n : 1, uint32_t);
+  memset(mark, 0, n ? n : 1);
+  memset(cond, 0, n ? n : 1);
+  memset(body, 0, n ? n : 1);
+  memset(entryblk, 0, n ? n : 1);
+  memset(reachE, 0, n ? n : 1);
+  memset(reachL, 0, n ? n : 1);
+  memset(reachH, 0, n ? n : 1);
+  memset(canE, 0, n ? n : 1);
+  memset(kind, 0, nd);
+  memset(used, 0, nd);
+  memset(exituse, 0, nd);
+  memset(live, 0, nd);
+  memset(outused, 0, nd);
+  for (i = 0; i < nd; i++) {
+    dblock[i] = XI_NODEF;
+    dop[i] = XI_PHI_OP;
+    da[i] = db[i] = dimm[i] = XI_NODEF;
+  }
+
+  /* Block/insn metadata ranges and def ownership. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if ((uint64_t)bl->first_insn + bl->ninsns > xi->ninsns ||
+	(uint64_t)bl->first_phi + bl->nphis > xi->nphis ||
+	(uint64_t)bl->first_pred + bl->npreds > xi->npreds ||
+	bl->ninsns == 0 || bl->nsucc > 2)
+      goto done;
+    minpc[i] = UINT32_MAX;
+    maxpc[i] = 0;
+    for (j = 0; j < bl->nphis; j++) {
+      const XIPhi *p = &phis[bl->first_phi + j];
+      if (p->def >= ndefs || dblock[p->def] != XI_NODEF ||
+	  (uint64_t)p->arg_first + p->nargs > xi->nphiargs)
+	goto done;
+      dblock[p->def] = i;
+      dop[p->def] = XI_PHI_OP;
+      da[p->def] = db[p->def] = dimm[p->def] = XI_NODEF;
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t op = in->op;
+      if (op >= XI_OP__MAX || in->srcpc >= nbc) goto done;
+      if (in->srcpc < minpc[i]) minpc[i] = in->srcpc;
+      if (in->srcpc > maxpc[i]) maxpc[i] = in->srcpc;
+      if (in->def != XI_NODEF) {
+	if (in->def >= ndefs || dblock[in->def] != XI_NODEF) goto done;
+	dblock[in->def] = i;
+	dop[in->def] = op;
+	da[in->def] = in->a;
+	db[in->def] = in->b;
+	dimm[in->def] = in->imm;
+      }
+      if (op == XI_OP_PARAM) {
+	if (i != 0 || in->def == XI_NODEF || in->imm >= xi->numparams)
+	  goto done;
+      } else if (op == XI_OP_CONST) {
+	if (in->def == XI_NODEF || in->imm >= xi->nconsts) goto done;
+      }
+    }
+  }
+  for (i = 0; i < nd; i++)
+    if (i < ndefs && dblock[i] == XI_NODEF) goto done;
+
+  /* Natural loop mark: all blocks reaching latch without crossing header. */
+  mark[lp->header] = 1;
+  mark[lp->latch] = 1;
+  top = 0;
+  stack[top++] = lp->latch;
+  cnt = (lp->header == lp->latch) ? 1 : 2;
+  if (cnt == 2) cnt = 2;
+  while (top > 0) {
+    uint32_t x = stack[--top];
+    const XIBlock *bl = &blocks[x];
+    if ((uint64_t)bl->first_pred + bl->npreds > xi->npreds) goto done;
+    for (j = 0; j < bl->npreds; j++) {
+      uint32_t p = preds[bl->first_pred + j];
+      if (p >= n) goto done;
+      if (p == lp->header) continue;
+      if (!mark[p]) {
+	if (cnt >= n) goto done;
+	mark[p] = 1;
+	cnt++;
+	stack[top++] = p;
+      }
+    }
+  }
+  {
+    const XIBlock *hb = &blocks[lp->header];
+    const XIBlock *lb = &blocks[lp->latch];
+    int saw_latch = 0;
+    if (hb->npreds != 2 || lb->nsucc != 1 || lb->succ[0] != lp->header)
+      goto done;
+    for (j = 0; j < hb->npreds; j++) {
+      uint32_t p = preds[hb->first_pred + j];
+      if (p >= n) goto done;
+      if (p == lp->latch) {
+	if (saw_latch) goto done;
+	saw_latch = 1;
+      } else {
+	other = p;
+      }
+    }
+    if (!saw_latch || other >= n || other == lp->header || mark[other])
+      goto done;
+    for (j = 0; j < lb->npreds; j++) {
+      uint32_t p = preds[lb->first_pred + j];
+      if (p >= n || !mark[p]) goto done;
+    }
+  }
+
+  /* Partition marked blocks into condition/body regions by source PC. */
+  for (i = 0; i < n; i++) {
+    if (!mark[i]) continue;
+    if (maxpc[i] < loop_pc) {
+      cond[i] = 1;
+    } else if (minpc[i] >= entry_pc) {
+      body[i] = 1;
+    } else {
+      goto done;
+    }
+  }
+  if (!cond[lp->header] || !body[lp->latch]) goto done;
+
+  /* Condition edges: condition -> condition | body entry | outside exit.
+  ** Body edges: body -> body, except latch -> header. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (cond[i]) {
+      if (bl->nsucc == 0 || bl->nsucc > 2) goto done;
+      for (j = 0; j < bl->nsucc; j++) {
+	uint32_t s = bl->succ[j];
+	if (s >= n) goto done;
+	if (s == lp->header) goto done;
+	if (mark[s]) {
+	  if (!cond[s] && s != XI_NODEF) {
+	    if (i == lp->header && j < 2) {
+	      /* body entry candidate is validated below; reject other body */
+	      if (body[s] && minpc[s] != entry_pc) goto done;
+	    } else if (body[s] && minpc[s] != entry_pc) {
+	      goto done;
+	    }
+	  }
+	}
+      }
+    } else if (body[i]) {
+      if (i == lp->latch) continue;
+      for (j = 0; j < bl->nsucc; j++) {
+	uint32_t s = bl->succ[j];
+	if (s >= n || !mark[s] || !body[s]) goto done;
+      }
+    }
+  }
+
+  /* Select unique body entry block at entry_pc whose predecessors are all
+  ** condition blocks (excludes compiler BK_COPY aliases at the same srcpc). */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    int allcond = 1;
+    if (!body[i] || minpc[i] != entry_pc) continue;
+    if (bl->npreds == 0) continue;
+    for (j = 0; j < bl->npreds; j++) {
+      uint32_t p = preds[bl->first_pred + j];
+      if (p >= n || !mark[p] || !cond[p]) { allcond = 0; break; }
+    }
+    if (allcond) {
+      if (entry != XI_NODEF) goto done;
+      entry = i;
+    }
+  }
+  if (entry == XI_NODEF) goto done;
+  entryblk[entry] = 1;
+
+  /* Body forward reachability from entry and reverse reachability to latch. */
+  top = 0;
+  reachE[entry] = 1;
+  stack[top++] = entry;
+  while (top > 0) {
+    uint32_t x = stack[--top];
+    const XIBlock *bl = &blocks[x];
+    if (x == lp->latch) continue;
+    for (j = 0; j < bl->nsucc; j++) {
+      uint32_t s = bl->succ[j];
+      if (s < n && body[s] && !reachE[s]) {
+	reachE[s] = 1;
+	if (top >= n) goto done;
+	stack[top++] = s;
+      }
+    }
+  }
+  reachL[lp->latch] = 1;
+  {
+    int changed = 1;
+    while (changed) {
+      changed = 0;
+      for (i = 0; i < n; i++) {
+	const XIBlock *bl = &blocks[i];
+	if (!body[i] || reachL[i]) continue;
+	if (i != lp->latch) {
+	  for (j = 0; j < bl->nsucc; j++) {
+	    uint32_t s = bl->succ[j];
+	    if (s < n && body[s] && reachL[s]) {
+	      reachL[i] = 1; changed = 1; break;
+	    }
+	  }
+	}
+      }
+    }
+  }
+  for (i = 0; i < n; i++) {
+    if (body[i] && (!reachE[i] || !reachL[i])) goto done;
+  }
+
+  /* Condition forward reachability from header and reverse reachability to
+  ** entry; all condition blocks must be on header->...->entry paths. */
+  reachH[lp->header] = 1;
+  top = 0;
+  stack[top++] = lp->header;
+  while (top > 0) {
+    uint32_t x = stack[--top];
+    const XIBlock *bl = &blocks[x];
+    for (j = 0; j < bl->nsucc; j++) {
+      uint32_t s = bl->succ[j];
+      if (s < n && cond[s] && !reachH[s]) {
+	reachH[s] = 1;
+	if (top >= n) goto done;
+	stack[top++] = s;
+      }
+    }
+  }
+  for (i = 0; i < n; i++)
+    if (cond[i] && !reachH[i]) goto done;
+  {
+    int changed = 1;
+    for (i = 0; i < n; i++) {
+      const XIBlock *bl = &blocks[i];
+      if (!cond[i]) continue;
+      for (j = 0; j < bl->nsucc; j++) {
+	if (bl->succ[j] == entry) canE[i] = 1;
+      }
+    }
+    while (changed) {
+      changed = 0;
+      for (i = 0; i < n; i++) {
+	const XIBlock *bl = &blocks[i];
+	if (!cond[i] || canE[i]) continue;
+	for (j = 0; j < bl->nsucc; j++) {
+	  uint32_t s = bl->succ[j];
+	  if (s < n && cond[s] && canE[s]) {
+	    canE[i] = 1; changed = 1; break;
+	  }
+	}
+      }
+    }
+    for (i = 0; i < n; i++)
+      if (cond[i] && !canE[i]) goto done;
+  }
+
+  /* Acyclicity of condition and body regions excluding latch->header. */
+  for (i = 0; i < n; i++) indeg[i] = 0;
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (!cond[i]) continue;
+    for (j = 0; j < bl->nsucc; j++) {
+      uint32_t s = bl->succ[j];
+      if (s < n && cond[s]) indeg[s]++;
+    }
+  }
+  top = 0;
+  for (i = 0; i < n; i++)
+    if (cond[i] && indeg[i] == 0) stack[top++] = i;
+  cnt = 0;
+  for (k = 0; k < top; ) {
+    uint32_t x = stack[k++];
+    const XIBlock *bl = &blocks[x];
+    cnt++;
+    for (j = 0; j < bl->nsucc; j++) {
+      uint32_t s = bl->succ[j];
+      if (s < n && cond[s] && --indeg[s] == 0) stack[top++] = s;
+    }
+  }
+  {
+    uint32_t cc = 0;
+    for (i = 0; i < n; i++) if (cond[i]) cc++;
+    if (cnt != cc) goto done;
+  }
+  for (i = 0; i < n; i++) indeg[i] = 0;
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (!body[i]) continue;
+    for (j = 0; j < bl->nsucc; j++) {
+      uint32_t s = bl->succ[j];
+      if (i != lp->latch && s < n && body[s]) indeg[s]++;
+    }
+  }
+  top = 0;
+  for (i = 0; i < n; i++)
+    if (body[i] && indeg[i] == 0) stack[top++] = i;
+  cnt = 0;
+  for (k = 0; k < top; ) {
+    uint32_t x = stack[k++];
+    const XIBlock *bl = &blocks[x];
+    cnt++;
+    if (x == lp->latch) continue;
+    for (j = 0; j < bl->nsucc; j++) {
+      uint32_t s = bl->succ[j];
+      if (s < n && body[s] && --indeg[s] == 0) stack[top++] = s;
+    }
+  }
+  {
+    uint32_t bc = 0;
+    for (i = 0; i < n; i++) if (body[i]) bc++;
+    if (cnt != bc) goto done;
+  }
+
+  /* Validate PHI arg shapes and block/insn vocabulary; gather initial kinds. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    for (j = 0; j < bl->nphis; j++) {
+      const XIPhi *p = &phis[bl->first_phi + j];
+      if (p->def >= ndefs || dblock[p->def] != i || p->nargs != bl->npreds)
+	goto done;
+      for (k = 0; k < p->nargs; k++) {
+	uint32_t a = phiargs[p->arg_first + k];
+	if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+      }
+    }
+    if (mark[i]) {
+      const XIInsn *last = &insns[bl->first_insn + bl->ninsns - 1];
+      uint32_t op = last->op, data_end;
+      uint32_t cmpdef_here = XI_NODEF;
+      int paired_cmp = 0;
+      if (op == XI_OP_BR) {
+	if (last->def != XI_NODEF || bl->nsucc != 1 ||
+	    bl->succ[0] >= n)
+	  goto done;
+	if (i == lp->latch && bl->succ[0] != lp->header) goto done;
+	data_end = bl->ninsns - 1;
+      } else if (op == XI_OP_BRTRUE || op == XI_OP_BRFALSE) {
+	if (last->def != XI_NODEF || last->a >= ndefs ||
+	    bl->nsucc != 2 || bl->succ[0] >= n || bl->succ[1] >= n ||
+	    bl->succ[0] == bl->succ[1])
+	  goto done;
+	data_end = bl->ninsns - 1;
+	if (bl->ninsns >= 2) {
+	  const XIInsn *prev = &insns[bl->first_insn + bl->ninsns - 2];
+	  if (prev->op >= XI_OP_EQ && prev->op <= XI_OP_GE) {
+	    if (op != XI_OP_BRTRUE || prev->def == XI_NODEF ||
+		prev->def >= ndefs || last->a != prev->def)
+	      goto done;
+	    paired_cmp = 1;
+	    cmpdef_here = prev->def;
+	    data_end = bl->ninsns - 2;
+	  }
+	}
+      } else {
+	goto done;
+      }
+      for (j = 0; j < data_end; j++) {
+	const XIInsn *in = &insns[bl->first_insn + j];
+	uint32_t op = in->op;
+	if (in->def == XI_NODEF || in->def >= ndefs) goto done;
+	switch (op) {
+	case XI_OP_CONST:
+	  if (in->imm >= xi->nconsts) goto done;
+	  break;
+	case XI_OP_MOV: case XI_OP_UNM: case XI_OP_NOT:
+	  if (in->a >= ndefs) goto done;
+	  break;
+	case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+	case XI_OP_DIV: case XI_OP_MOD:
+	  if (in->a >= ndefs || in->b >= ndefs) goto done;
+	  break;
+	case XI_OP_TGETV:
+	  if (in->a >= ndefs || in->b >= ndefs) goto done;
+	  break;
+	case XI_OP_TGETS:
+	  if (in->a >= ndefs) goto done;
+	  if (in->imm >= pt->sizekgc ||
+	      xi_kgc(pt, in->imm)->gch.gct != ~LJ_TSTR)
+	    goto done;
+	  break;
+	case XI_OP_TGETB:
+	  if (in->a >= ndefs || in->imm > 0xffu) goto done;
+	  break;
+	default:
+	  goto done;
+	}
+      }
+      if (paired_cmp && cmpdef_here != XI_NODEF) {
+	const XIInsn *prev = &insns[bl->first_insn + bl->ninsns - 2];
+	if (prev->a >= ndefs || prev->b >= ndefs) goto done;
+      }
+    } else {
+      for (j = 0; j < bl->ninsns; j++) {
+	const XIInsn *in = &insns[bl->first_insn + j];
+	uint32_t op = in->op;
+	switch (op) {
+	case XI_OP_PARAM:
+	  if (i != 0 || in->def == XI_NODEF || in->imm >= xi->numparams)
+	    goto done;
+	  break;
+	case XI_OP_CONST:
+	  if (in->def == XI_NODEF || in->imm >= xi->nconsts) goto done;
+	  break;
+	case XI_OP_MOV: case XI_OP_UNM:
+	  if (in->def == XI_NODEF || in->a >= ndefs) goto done;
+	  break;
+	case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+	case XI_OP_DIV: case XI_OP_MOD:
+	  if (in->def == XI_NODEF || in->a >= ndefs || in->b >= ndefs)
+	    goto done;
+	  break;
+	case XI_OP_BR:
+	  if (in->def != XI_NODEF || bl->nsucc != 1 || bl->succ[0] >= n)
+	    goto done;
+	  break;
+	case XI_OP_RET0:
+	  if (in->def != XI_NODEF) goto done;
+	  break;
+	case XI_OP_RET1:
+	  if (in->def != XI_NODEF || in->a >= ndefs) goto done;
+	  break;
+	case XI_OP_RETN:
+	  if (in->def != XI_NODEF ||
+	      (uint64_t)in->a + in->imm > xi->nopargs)
+	    goto done;
+	  break;
+	default:
+	  goto done;
+	}
+      }
+    }
+  }
+
+  /* Initial def kinds. */
+  for (i = 0; i < ndefs; i++) {
+    uint32_t op = dop[i];
+    if (op == XI_PHI_OP) {
+      kind[i] = XIK_NONE;
+    } else if (op == XI_OP_PARAM) {
+      uint8_t r = preq[dimm[i]];
+      if ((r & ~(XI_PREQ_NUM|XI_PREQ_TAB)) != 0 ||
+	  ((r & XI_PREQ_NUM) != 0 && (r & XI_PREQ_TAB) != 0))
+	goto done;
+      if (r & XI_PREQ_TAB) kind[i] = XIK_TAB;
+      else if (r & XI_PREQ_NUM) kind[i] = XIK_NUM;
+      else kind[i] = XIK_SCALAR;
+    } else if (op == XI_OP_CONST) {
+      uint8_t tag = consts[dimm[i]].tag;
+      if (tag == XI_C_NUM) kind[i] = XIK_NUM;
+      else if (tag == XI_C_NIL || tag == XI_C_FALSE || tag == XI_C_TRUE)
+	kind[i] = XIK_BOOL;
+      else kind[i] = XIK_OTHER;
+    } else if (op == XI_OP_MOV) {
+      kind[i] = XIK_NONE;
+    } else if (op >= XI_OP_ADD && op <= XI_OP_UNM) {
+      kind[i] = XIK_NUM;
+    } else if (op == XI_OP_NOT) {
+      kind[i] = XIK_BOOL;
+    } else if (op >= XI_OP_EQ && op <= XI_OP_GE) {
+      kind[i] = XIK_BOOL;
+    } else if (op >= XI_OP_TGETV && op <= XI_OP_TGETB) {
+      kind[i] = XIK_DYN;
+    } else {
+      kind[i] = XIK_OTHER;
+    }
+  }
+
+  /* Kind fixed point through MOV and PHI. */
+  {
+    int changed = 1, rounds = 0;
+    while (changed && rounds < (int)nd + 4) {
+      changed = 0;
+      rounds++;
+      for (i = 0; i < ndefs; i++) {
+	uint32_t op = dop[i];
+	if (op == XI_OP_MOV) {
+	  uint32_t s = da[i];
+	  uint8_t ks;
+	  if (s >= ndefs || dblock[s] == XI_NODEF) goto done;
+	  ks = kind[s];
+	  if (ks == XIK_NONE) continue;
+	  if (kind[i] == XIK_NONE) {
+	    kind[i] = ks; changed = 1;
+	  } else if (kind[i] != ks && kind[i] != XIK_OTHER) {
+	    kind[i] = XIK_OTHER; changed = 1;
+	  }
+	}
+      }
+      for (i = 0; i < n; i++) {
+	const XIBlock *bl = &blocks[i];
+	for (j = 0; j < bl->nphis; j++) {
+	  const XIPhi *p = &phis[bl->first_phi + j];
+	  uint32_t d = p->def, kk;
+	  uint8_t cand = XIK_NONE;
+	  int conflict = 0;
+	  if (kind[d] == XIK_OTHER) continue;
+	  for (kk = 0; kk < p->nargs; kk++) {
+	    uint32_t a = phiargs[p->arg_first + kk];
+	    if (kind[a] == XIK_NONE) continue;
+	    if (cand == XIK_NONE) cand = kind[a];
+	    else if (kind[a] != cand) conflict = 1;
+	  }
+	  if (cand == XIK_NONE) continue;
+	  cand = conflict ? XIK_OTHER : cand;
+	  if (kind[d] == XIK_NONE) {
+	    kind[d] = cand;
+	    changed = 1;
+	  } else if (kind[d] != cand && kind[d] != XIK_OTHER) {
+	    kind[d] = XIK_OTHER;
+	    changed = 1;
+	  }
+	}
+      }
+    }
+  }
+
+  /* Validate instructions and operand kinds/consumption; mark operand uses. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t data_end, cmpdef_here = XI_NODEF;
+    int paired_cmp = 0;
+    const XIInsn *last;
+    if (!mark[i]) continue;
+    last = &insns[bl->first_insn + bl->ninsns - 1];
+    data_end = bl->ninsns - 1;
+    if (last->op == XI_OP_BRTRUE || last->op == XI_OP_BRFALSE) {
+      if (bl->ninsns >= 2) {
+	const XIInsn *prev = &insns[bl->first_insn + bl->ninsns - 2];
+	if (prev->op >= XI_OP_EQ && prev->op <= XI_OP_GE) {
+	  paired_cmp = 1;
+	  cmpdef_here = prev->def;
+	  data_end = bl->ninsns - 2;
+	}
+      }
+    }
+#define XI_USE(u_, usei_) do { \
+      uint32_t u__ = (u_); \
+      uint32_t ub__; \
+      if (u__ >= ndefs || dblock[u__] == XI_NODEF || kind[u__] == XIK_NONE) \
+	goto done; \
+      if (kind[u__] == XIK_OTHER) goto done; \
+      ub__ = dblock[u__]; \
+      if (mark[ub__]) { \
+	if (dop[u__] >= XI_OP_EQ && dop[u__] <= XI_OP_GE) { \
+	  if (!(usei_) || u__ != cmpdef_here) goto done; \
+	} \
+	if (cond[ub__] && !(dop[u__] == XI_PHI_OP && ub__ == lp->header) && \
+	    body[i]) \
+	  goto done; \
+	if (body[ub__] && cond[i]) goto done; \
+      } \
+      used[u__] = 1; \
+    } while (0)
+
+    for (j = 0; j < data_end; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t op = in->op, d = in->def;
+      if (d >= ndefs || dblock[d] != i) goto done;
+      switch (op) {
+      case XI_OP_CONST:
+	if (in->imm >= xi->nconsts) goto done;
+	if (kind[d] != XIK_NUM && kind[d] != XIK_BOOL) goto done;
+	break;
+      case XI_OP_MOV:
+	if (in->a >= ndefs) goto done;
+	XI_USE(in->a, 0);
+	if (kind[d] != kind[in->a] ||
+	    !(kind[d] == XIK_NUM || kind[d] == XIK_BOOL ||
+	      kind[d] == XIK_DYN || kind[d] == XIK_SCALAR))
+	  goto done;
+	break;
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+	if (in->a >= ndefs || in->b >= ndefs) goto done;
+	XI_USE(in->a, 0); XI_USE(in->b, 0);
+	if (kind[d] != XIK_NUM) goto done;
+	if (!((kind[in->a] == XIK_NUM || kind[in->a] == XIK_DYN) &&
+	      (kind[in->b] == XIK_NUM || kind[in->b] == XIK_DYN)))
+	  goto done;
+	break;
+      case XI_OP_UNM:
+	if (in->a >= ndefs) goto done;
+	XI_USE(in->a, 0);
+	if (kind[d] != XIK_NUM ||
+	    !(kind[in->a] == XIK_NUM || kind[in->a] == XIK_DYN))
+	  goto done;
+	break;
+      case XI_OP_NOT:
+	if (in->a >= ndefs) goto done;
+	XI_USE(in->a, 0);
+	if (kind[d] != XIK_BOOL ||
+	    !(kind[in->a] == XIK_NUM || kind[in->a] == XIK_BOOL ||
+	      kind[in->a] == XIK_SCALAR))
+	  goto done;
+	break;
+      case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB: {
+	uint32_t bd = in->a;
+	const XIDefSlot *bs;
+	if (bd >= ndefs || in->def != d) goto done;
+	XI_USE(bd, 0);
+	if (kind[d] != XIK_DYN || kind[bd] != XIK_TAB || mark[dblock[bd]]) {
+	  goto done;
+	}
+	if (dop[bd] != XI_OP_PARAM && dop[bd] != XI_OP_MOV) goto done;
+	bs = &defslots[bd];
+	if (bs->slot == XI_NOSLOT || bs->nslots != 1 ||
+	    bs->slot >= xi->framesize)
+	  goto done;
+	if (op == XI_OP_TGETS &&
+	    (in->imm >= pt->sizekgc ||
+	     xi_kgc(pt, in->imm)->gch.gct != ~LJ_TSTR))
+	  goto done;
+	if (op == XI_OP_TGETB && in->imm > 0xffu) goto done;
+	if (op == XI_OP_TGETV) {
+	  uint32_t kd = in->b;
+	  if (kd >= ndefs) goto done;
+	  XI_USE(kd, 0);
+	  if (!(kind[kd] == XIK_NUM || kind[kd] == XIK_SCALAR))
+	    goto done;
+	  if (dop[kd] == XI_OP_CONST) {
+	    if (consts[dimm[kd]].tag != XI_C_NUM) goto done;
+	  } else if (dblock[kd] == lp->header && dop[kd] == XI_PHI_OP) {
+	    /* live numeric header-PHI key */
+	  } else if (!mark[dblock[kd]]) {
+	    /* outside scalar slot key */
+	  } else {
+	    goto done;
+	  }
+	}
+	break;
+      }
+      default:
+	goto done;
+      }
+    }
+    if (paired_cmp) {
+      const XIInsn *prev = &insns[bl->first_insn + bl->ninsns - 2];
+      uint32_t op = prev->op;
+      if (prev->a >= ndefs || prev->b >= ndefs) goto done;
+      XI_USE(prev->a, 0); XI_USE(prev->b, 0);
+      if (op == XI_OP_EQ || op == XI_OP_NE) {
+	if (!(kind[prev->a] == XIK_NUM || kind[prev->a] == XIK_BOOL ||
+	      kind[prev->a] == XIK_SCALAR) ||
+	    !(kind[prev->b] == XIK_NUM || kind[prev->b] == XIK_BOOL ||
+	      kind[prev->b] == XIK_SCALAR))
+	  goto done;
+      } else {
+	if (!(kind[prev->a] == XIK_NUM || kind[prev->a] == XIK_DYN) ||
+	    !(kind[prev->b] == XIK_NUM || kind[prev->b] == XIK_DYN))
+	  goto done;
+      }
+      if (kind[cmpdef_here] != XIK_BOOL) goto done;
+      XI_USE(cmpdef_here, 1);
+    } else if (last->op == XI_OP_BRTRUE || last->op == XI_OP_BRFALSE) {
+      uint32_t a = last->a;
+      XI_USE(a, 0);
+      if (!(kind[a] == XIK_NUM || kind[a] == XIK_BOOL ||
+	    kind[a] == XIK_SCALAR))
+	goto done;
+    }
+#undef XI_USE
+  }
+
+  /* Uses in blocks outside the loop: only live header PHIs may escape to
+  ** exit code; all other loop defs must stay inside the loop. Dead compiler
+  ** temp merge PHIs in exit blocks (not used by exit instructions or other
+  ** live exit PHIs) do not escape their args. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (mark[i]) continue;
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t uses[3], nu = 0;
+      if (in->op == XI_OP_RETN) {
+	for (k = 0; k < in->imm; k++) {
+	  uint32_t a = opargs[in->a + k];
+	  if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+	  outused[a] = 1;
+	}
+	continue;
+      }
+      if (in->op == XI_OP_MOV || in->op == XI_OP_UNM ||
+	  in->op == XI_OP_RET1 || in->op == XI_OP_BRTRUE ||
+	  in->op == XI_OP_BRFALSE) {
+	uses[nu++] = in->a;
+      } else if ((in->op >= XI_OP_ADD && in->op <= XI_OP_GE) ||
+		 in->op == XI_OP_TGETV) {
+	uses[nu++] = in->a; uses[nu++] = in->b;
+      } else if (in->op == XI_OP_TGETS || in->op == XI_OP_TGETB ||
+		 in->op == XI_OP_NOT) {
+	uses[nu++] = in->a;
+      }
+      for (k = 0; k < nu; k++) {
+	uint32_t a = uses[k];
+	if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+	outused[a] = 1;
+      }
+    }
+  }
+  {
+    int changed = 1;
+    while (changed) {
+      changed = 0;
+      for (i = 0; i < n; i++) {
+	const XIBlock *bl = &blocks[i];
+	if (mark[i]) continue;
+	for (j = 0; j < bl->nphis; j++) {
+	  const XIPhi *p = &phis[bl->first_phi + j];
+	  if (!outused[p->def]) continue;
+	  for (k = 0; k < p->nargs; k++) {
+	    uint32_t a = phiargs[p->arg_first + k];
+	    if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+	    if (!outused[a]) { outused[a] = 1; changed = 1; }
+	  }
+	}
+      }
+    }
+  }
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (mark[i]) continue;
+    for (j = 0; j < bl->nphis; j++) {
+      const XIPhi *p = &phis[bl->first_phi + j];
+      if (!outused[p->def]) continue;
+      for (k = 0; k < p->nargs; k++) {
+	uint32_t a = phiargs[p->arg_first + k];
+	if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+	if (mark[dblock[a]]) {
+	  if (dblock[a] == lp->header && dop[a] == XI_PHI_OP) exituse[a] = 1;
+	  else goto done;
+	}
+      }
+    }
+  }
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (mark[i]) continue;
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t uses[3], nu = 0;
+      if (in->op == XI_OP_RETN) {
+	for (k = 0; k < in->imm; k++) {
+	  uint32_t a = opargs[in->a + k];
+	  if (mark[dblock[a]]) {
+	    if (dblock[a] == lp->header && dop[a] == XI_PHI_OP) exituse[a] = 1;
+	    else goto done;
+	  }
+	}
+	continue;
+      }
+      if (in->op == XI_OP_MOV || in->op == XI_OP_UNM ||
+	  in->op == XI_OP_RET1 || in->op == XI_OP_BRTRUE ||
+	  in->op == XI_OP_BRFALSE) {
+	uses[nu++] = in->a;
+      } else if ((in->op >= XI_OP_ADD && in->op <= XI_OP_GE) ||
+		 in->op == XI_OP_TGETV) {
+	uses[nu++] = in->a; uses[nu++] = in->b;
+      } else if (in->op == XI_OP_TGETS || in->op == XI_OP_TGETB ||
+		 in->op == XI_OP_NOT) {
+	uses[nu++] = in->a;
+      }
+      for (k = 0; k < nu; k++) {
+	uint32_t a = uses[k];
+	if (mark[dblock[a]]) {
+	  if (dblock[a] == lp->header && dop[a] == XI_PHI_OP) exituse[a] = 1;
+	  else goto done;
+	}
+      }
+    }
+  }
+
+  /* Liveness propagation through loop PHIs (header PHIs escaping to exit
+  ** count as live so traces update their slots correctly). */
+  {
+    int changed = 1;
+    while (changed) {
+      changed = 0;
+      for (i = 0; i < n; i++) {
+	const XIBlock *bl = &blocks[i];
+	if (!mark[i]) continue;
+	for (j = 0; j < bl->nphis; j++) {
+	  const XIPhi *p = &phis[bl->first_phi + j];
+	  uint32_t d = p->def;
+	  int islive = used[d] || (i == lp->header && exituse[d]);
+	  if (!islive || live[d]) continue;
+	  live[d] = 1;
+	  changed = 1;
+	  for (k = 0; k < p->nargs; k++) {
+	    uint32_t a = phiargs[p->arg_first + k];
+	    if (a >= ndefs || dblock[a] == XI_NODEF) goto done;
+	    used[a] = 1;
+	  }
+	}
+      }
+    }
+  }
+
+  /* Validate loop PHIs and their args; dynamic load results may only feed
+  ** dead (non-live, non-exit) header PHIs, matching M4. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (!mark[i]) continue;
+    for (j = 0; j < bl->nphis; j++) {
+      const XIPhi *p = &phis[bl->first_phi + j];
+      uint32_t d = p->def;
+      int islive = live[d] || (i == lp->header && exituse[d]);
+      if (p->def >= ndefs || dblock[d] != i || p->nargs != bl->npreds)
+	goto done;
+      if (islive) {
+	if (!(kind[d] == XIK_NUM || kind[d] == XIK_BOOL)) goto done;
+	for (k = 0; k < p->nargs; k++) {
+	  uint32_t a = phiargs[p->arg_first + k];
+	  if (a >= ndefs || kind[a] != kind[d]) goto done;
+	  if (i == lp->header && dblock[a] == lp->header) goto done;
+	  if (dblock[a] == lp->latch && i != lp->header) {
+	    /* latch may only feed header PHIs */
+	  }
+	}
+      } else {
+	for (k = 0; k < p->nargs; k++) {
+	  uint32_t a = phiargs[p->arg_first + k];
+	  if (a >= ndefs) goto done;
+	  if (kind[a] == XIK_TAB) goto done;
+	  if (kind[a] == XIK_DYN && exituse[d]) goto done;
+	}
+      }
+      /* Region ordering for PHI args. */
+      for (k = 0; k < p->nargs; k++) {
+	uint32_t a = phiargs[p->arg_first + k];
+	uint32_t ub = dblock[a];
+	if (!mark[ub]) continue;
+	if (dop[a] >= XI_OP_EQ && dop[a] <= XI_OP_GE) goto done;
+	if (cond[ub] &&
+	    !(dop[a] == XI_PHI_OP && ub == lp->header) && body[i])
+	  goto done;
+	if (body[ub] && cond[i] && i != lp->header) goto done;
+      }
+    }
+  }
+
+  /* Table load result consumption: only numeric/ordered ops, MOVs, and
+  ** dead-header PHI args; reject in EQ/NE, keys, bases, branch tests, NOT. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (!mark[i]) continue;
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t op = in->op;
+      if (op == XI_OP_EQ || op == XI_OP_NE) {
+	if (kind[in->a] == XIK_DYN || kind[in->b] == XIK_DYN) goto done;
+	if (kind[in->a] == XIK_TAB || kind[in->b] == XIK_TAB) goto done;
+      } else if (op == XI_OP_BRTRUE || op == XI_OP_BRFALSE) {
+	if (kind[in->a] == XIK_DYN || kind[in->a] == XIK_TAB) goto done;
+      } else if (op == XI_OP_NOT) {
+	if (kind[in->a] == XIK_DYN || kind[in->a] == XIK_TAB) goto done;
+      } else if (op == XI_OP_TGETV || op == XI_OP_TGETS || op == XI_OP_TGETB) {
+	if (kind[in->def] != XIK_DYN) goto done;
+	if (op == XI_OP_TGETV &&
+	    (kind[in->b] == XIK_DYN || kind[in->b] == XIK_TAB)) goto done;
+      }
+    }
+  }
+
+  /* Outside defs referenced by live loop code/PHIs must be constants or have
+  ** a scalar destination slot; table bases handled separately above. */
+  for (i = 0; i < ndefs; i++) {
+    uint32_t b;
+    if (!used[i]) continue;
+    b = dblock[i];
+    if (b == XI_NODEF) goto done;
+    if (mark[b]) {
+      if (kind[i] == XIK_NONE || kind[i] == XIK_TAB ||
+	  kind[i] == XIK_OTHER)
+	goto done;
+      if (kind[i] == XIK_SCALAR && dop[i] == XI_OP_CONST)
+	goto done;
+      continue;
+    }
+    if (kind[i] == XIK_NUM || kind[i] == XIK_BOOL) {
+      if (dop[i] != XI_OP_CONST) {
+	const XIDefSlot *ds = &defslots[i];
+	if (ds->slot == XI_NOSLOT || ds->nslots != 1 ||
+	    ds->slot >= xi->framesize)
+	  goto done;
+      }
+    } else if (kind[i] == XIK_SCALAR || kind[i] == XIK_TAB) {
+      const XIDefSlot *ds = &defslots[i];
+      if (kind[i] == XIK_TAB && dop[i] != XI_OP_PARAM &&
+	  dop[i] != XI_OP_MOV && dop[i] != XI_PHI_OP)
+	goto done;
+      if (ds->slot == XI_NOSLOT || ds->nslots != 1 ||
+	  ds->slot >= xi->framesize)
+	goto done;
+    } else {
+      goto done;
+    }
+  }
+  /* Live loop defs/PHIs must have a usable scalar kind; dead compiler-temp
+  ** PHIs may carry mixed/nil/load kinds (as in M4 dead header PHIs) but may
+  ** never be table-valued. */
+  for (i = 0; i < ndefs; i++) {
+    uint32_t b = dblock[i];
+    int islive;
+    if (b == XI_NODEF || !mark[b]) continue;
+    islive = live[i] || (b == lp->header && exituse[i]);
+    if (dop[i] == XI_PHI_OP) {
+      if (kind[i] == XIK_TAB) goto done;
+      if (islive && !(kind[i] == XIK_NUM || kind[i] == XIK_BOOL)) goto done;
+    } else if (!(kind[i] == XIK_NUM || kind[i] == XIK_BOOL ||
+		 kind[i] == XIK_DYN || kind[i] == XIK_SCALAR)) {
+      goto done;
+    }
+  }
+  eligible = 1;
+done:
+  if (mark) lj_mem_freevec(G(L), mark, n ? n : 1, uint8_t);
+  if (cond) lj_mem_freevec(G(L), cond, n ? n : 1, uint8_t);
+  if (body) lj_mem_freevec(G(L), body, n ? n : 1, uint8_t);
+  if (entryblk) lj_mem_freevec(G(L), entryblk, n ? n : 1, uint8_t);
+  if (reachE) lj_mem_freevec(G(L), reachE, n ? n : 1, uint8_t);
+  if (reachL) lj_mem_freevec(G(L), reachL, n ? n : 1, uint8_t);
+  if (reachH) lj_mem_freevec(G(L), reachH, n ? n : 1, uint8_t);
+  if (canE) lj_mem_freevec(G(L), canE, n ? n : 1, uint8_t);
+  if (kind) lj_mem_freevec(G(L), kind, nd, uint8_t);
+  if (used) lj_mem_freevec(G(L), used, nd, uint8_t);
+  if (exituse) lj_mem_freevec(G(L), exituse, nd, uint8_t);
+  if (live) lj_mem_freevec(G(L), live, nd, uint8_t);
+  if (outused) lj_mem_freevec(G(L), outused, nd, uint8_t);
+  if (dblock) lj_mem_freevec(G(L), dblock, nd, uint32_t);
+  if (dop) lj_mem_freevec(G(L), dop, nd, uint32_t);
+  if (da) lj_mem_freevec(G(L), da, nd, uint32_t);
+  if (db) lj_mem_freevec(G(L), db, nd, uint32_t);
+  if (dimm) lj_mem_freevec(G(L), dimm, nd, uint32_t);
+  if (minpc) lj_mem_freevec(G(L), minpc, n ? n : 1, uint32_t);
+  if (maxpc) lj_mem_freevec(G(L), maxpc, n ? n : 1, uint32_t);
+  if (stack) lj_mem_freevec(G(L), stack, n ? n : 1, uint32_t);
+  if (indeg) lj_mem_freevec(G(L), indeg, n ? n : 1, uint32_t);
   return eligible;
 }
 

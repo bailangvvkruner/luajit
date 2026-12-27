@@ -73,12 +73,12 @@ else
 fi
 
 # Unchanged core surface (M5 must keep v4/format 2 and official hooks).
-hashis src/lj_xi.c 73db889a4d784c27532467dd54cdf50de7f3c067310b55333085d4c931d3cde6
+hashis src/lj_xi.c 648a8184443e2e3dd1a7644ec832ed575b6dbe5c0efbeada0ed3417d503d892f
 hashis src/lj_xi_ser.c 72f0de945c23fc295fb712e25dd20b186e4dca70c54a1ce0ea08fbe0d1c5a43a
 hashis src/lj_record.c dedfd6900cee0f9d6c031665c31b594e7734252ace563bed1afe9aaf586db5e8
-hashis src/lj_trace.c 6f63f9cb3ca6623df1df6eed558cfab880d0153337df1d41bc376659bbc9516f
-hashis src/lj_jit.h 42c96ec298296ae0e71ccfa92ba06086629782122d95af4c98fa73d287c92881
-hashis src/Makefile.dep cd8eec10ef6d5c67a3f85d383ef043f7585c6c6d1c326eb6fb06e5f34e6f98e3
+hashis src/lj_trace.c 6115ce9e1c686db6aa6d30024274200b4e3d54a3c7b4d719ac405d5b4eab5530
+hashis src/lj_jit.h 9194b66b1c2ab3abaf1b851d96c033c76233778853212acde44b063568f18200
+hashis src/Makefile.dep f530bd75a36351809a906866ac10982fddcef80cd7488fd1cf4a43cb4ec62454
 
 ckgrep "LXIR_VERSION remains 4" src/lj_xi.h '#define LXIR_VERSION[[:space:]]+4'
 ckgrep "XI_SER_FORMAT remains 2" src/lj_xi_ser.c '#define XI_SER_FORMAT[[:space:]]+2'

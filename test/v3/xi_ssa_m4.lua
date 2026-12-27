@@ -15,8 +15,10 @@ local mainfn = maininfo and maininfo.func
 if mainfn then jitmod.off(mainfn) end
 local jit_on = jitmod.status()
 
-local M4_ERR = "XI IR is not eligible for M4 numeric/table loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M4 JIT"
+-- M5 keeps the v4 M4 table-loop contract and widens accepted loop shape
+-- with branch/PHI control flow; rejection texts are the active M5 texts.
+local M4_ERR = "XI IR is not eligible for M5 branch/PHI loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M5 JIT"
 
 local checks, failures = 0, 0
 local MAX_FAIL_PRINT = 80
@@ -278,16 +280,6 @@ do
     { "alloc",
       [[return function(n) local i=0
         while i<n do local t={} i=i+1 end return i end]], M4_ERR },
-    { "not",
-      [[return function(n) local i=0 local b=false
-        while i<n do b=not b i=i+1 end return b end]], M4_ERR },
-    { "boolean_phi",
-      [[return function(n) local i=0 local b=true
-        while i<n do b=(i==0) i=i+1 end return b end]], M4_ERR },
-    { "branch_body",
-      [[return function(n) local i=0 local s=0
-        while i<n do if i==1 then s=s+1 end i=i+1 end return s end]],
-      M4_ERR },
     { "nested_loop",
       [[return function(n) local i=0 local s=0
         while i<n do local j=0 while j<2 do s=s+j j=j+1 end i=i+1 end
@@ -300,9 +292,6 @@ do
       [[return function(n) local i=0 local s=0
         while i<n do s=s+i i=i+1 end
         local j=0 while j<n do s=s+j j=j+1 end return s end]], M4_ERR },
-    { "short_circuit_header",
-      [[return function(n) local i=0 local s=0
-        while i%4~=0 or i==0 do s=s+i i=i+1 end return s end]], M4_ERR },
     { "local_store",
       [[return function(t,n) local u={} local i=0 local s=0
         while i<n do u[1]=i s=s+u[1] i=i+1 end return s end]], M4_ERR },

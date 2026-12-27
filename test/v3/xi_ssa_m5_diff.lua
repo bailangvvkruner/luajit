@@ -905,6 +905,12 @@ do
             ret_pc = pc
           end
         end
+        local ret_start = ret_pc
+        while ret_start and ret_start > 0 do
+          local rop = bc_op(orig_bc[ret_start])
+          if rop == 18 or rop == 44 then ret_start = ret_start - 1
+          else break end
+        end
         verify(#table_pcs >= 3, "guard function has >=3 table source PCs")
         local snaps, seen_pos, entry_seen, exit_seen = 0, {}, false, false
         local table_seen = 0
@@ -917,7 +923,9 @@ do
             verify(pos ~= loop_pc, "guard snapshot PC not patched BC_JLOOP")
             seen_pos[pos] = true
             if pos == entry_pc then entry_seen = true end
-            if ret_pc and pos == ret_pc then exit_seen = true end
+            if ret_pc and pos >= ret_start and pos <= ret_pc then
+              exit_seen = true
+            end
           end
         end
         verify(snaps >= 4, "guard trace has entry/table/exit snapshots")
@@ -952,7 +960,7 @@ do
 
   -- Branch guard exit: opposite condition arm and repeated progress.
   local want_else = diff_call("branch_else_guard_exit", base, 4, -1)
-  same(want_else, "20|4", "branch else oracle shape")
+  same(want_else, "true|20|4", "branch else oracle shape")
   local okrep = true
   for _ = 1, 300 do
     local r = invoke_capture(w, arglist(base, 4, -1))
@@ -1439,7 +1447,7 @@ do
         if lsb ~= 0 then c = bit.bxor(c, 0xedb88320) end
       end
     end
-    return bit.bxor(c, 0xffffffff)
+    return bit.bxor(c, 0xffffffff) % 4294967296
   end
   local function fix_crc(blob)
     return write32(blob, 16, crc32(blob:sub(49)))
@@ -1672,10 +1680,19 @@ do
     end
   end
   verify(flip_off ~= nil, "branch blob has numeric/table paramreq byte")
-  -- bad defslot metadata (first param slot changed)
-  local ds0 = read32(blob, lay.defslots_off)
-  expect_reject(fix_crc(write32(blob, lay.defslots_off, ds0 + 1)),
-                "metadata bad defslot", "def slot metadata mismatch")
+  -- bad defslot metadata (PARAM def slot changed; PHIs precede PARAM)
+  local pdef = nil
+  for ii = 0, lay.ni - 1 do
+    local io = lay.ins_off + ii * 28
+    if read32(blob, io) == 0 then pdef = read32(blob, io + 4) break end
+  end
+  verify(pdef ~= nil and pdef < lay.ndefs, "branch blob has PARAM def")
+  if pdef ~= nil then
+    local dso = lay.defslots_off + pdef * 8
+    local ds0 = read32(blob, dso)
+    expect_reject(fix_crc(write32(blob, dso, ds0 + 1)),
+                  "metadata bad defslot", "def slot metadata mismatch")
+  end
 
   -- Debug line-only mutation remains accepted.
   local line_mut = fix_crc(write32(blob, lay.ins_off + 24, 777))

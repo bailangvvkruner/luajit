@@ -246,7 +246,7 @@ do
       [[local u=1
         return function(n) local i=0 local s=0
         while i<n do s=s+u i=i+1 end return s end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
+      "XI IR is not eligible for M5 branch/PHI loop JIT" },
     { "call",
       [[local function id(x) return x end
         return function(n) local i=0 local s=0
@@ -254,32 +254,20 @@ do
     { "alloc",
       [[return function(n) local i=0
         while i<n do local t={} i=i+1 end return i end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
-    { "not",
-      [[return function(n) local i=0 local b=false
-        while i<n do b=not b i=i+1 end return b end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
-    { "boolean_phi",
-      [[return function(n) local i=0 local b=true
-        while i<n do b=(i==0) i=i+1 end return b end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
-    { "branch_body",
-      [[return function(n) local i=0 local s=0
-        while i<n do if i==1 then s=s+1 end i=i+1 end return s end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
+      "XI IR is not eligible for M5 branch/PHI loop JIT" },
     { "nested_loop",
       [[return function(n) local i=0 local s=0
         while i<n do local j=0
           while j<2 do s=s+j j=j+1 end
           i=i+1
         end return s end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
+      "XI IR is not eligible for M5 branch/PHI loop JIT" },
     { "return_in_loop",
       [[return function(n) local i=0 local s=0
         while i<n do if i==2 then return s end
           s=s+i i=i+1
         end return s end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
+      "XI IR is not eligible for M5 branch/PHI loop JIT" },
     { "for_loop",
       [[return function(n) local s=0
         for i=1,n do s=s+i end return s end]], nil },
@@ -288,21 +276,17 @@ do
         while i<n do s=s+i i=i+1 end
         local j=0 while j<n do s=s+j j=j+1 end
         return s end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
-    { "short_circuit_header",
-      [[return function(n) local i=0 local s=0
-        while i%4~=0 or i==0 do s=s+i i=i+1 end return s end]],
-      "XI IR is not eligible for M4 numeric/table loop JIT" },
+      "XI IR is not eligible for M5 branch/PHI loop JIT" },
     { "vararg",
       [[return function(n,...) local i=0 local s=0
         while i<n do s=s+i i=i+1 end return s end]],
-      "prototype has unsupported flags for M4 JIT" },
+      "prototype has unsupported flags for M5 JIT" },
     { "child_proto",
       [[return function(n)
         local function inner() return n end
         local i=0 local s=0
         while i<n do s=s+i i=i+1 end return s end]],
-      "prototype has unsupported flags for M4 JIT" },
+      "prototype has unsupported flags for M5 JIT" },
   }
   local function reject_loop_body(f)
     for k = 1, 100 do f(3) end
@@ -349,7 +333,7 @@ do
   local before_bc = bc_snapshot(f)
   local before_dump = string.dump(f)
   local w, err = xi.jit.compile(f)
-  check(w == nil and err == "XI IR is not eligible for M4 numeric/table loop JIT",
+  check(w == nil and err == "XI IR is not eligible for M5 branch/PHI loop JIT",
         "M2 non-loop shape rejected")
   check(bc_equal(bc_snapshot(f), before_bc) and
         string.dump(f) == before_dump,

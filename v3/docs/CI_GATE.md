@@ -39,8 +39,8 @@ follow-up branch `v3/qemu-arm64-runtime` (based on `9990ca23`, code/test fix
 provisional ARM64 backend: clean cross build 0 warnings/errors, QEMU
 `test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload differentials PASS, and same-tree
 x64 regression 116/116 (`ARM64_QEMU_VALIDATION.md`); this is not a new baseline
-backend and RV64 remains untested. Counts below are the real current-tree counts (59 scripts / 13 xi /
-quick 57 / default 118 invocations / ASan 60 files x2 = 120). Lead integrated
+backend and RV64 remains untested. Counts below are the real current-tree counts (60 scripts / 14 xi /
+quick 58 / default 120 invocations / ASan 61 files x2 = 122). Lead integrated
 tree validation at `ce48013e` (`LuaJIT 2.1.1798359117`, binary SHA-256
 `77b9f53e…10b3`): clean build 0 warnings/errors, `run.sh` 116/116 RC=0,
 trace audit 1343/0, doc_check 0, policy 72/0, matrix 60/3/0, crossbuild 4/1/0,
@@ -137,20 +137,20 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The current M4/M5 verifier tree has **59 scripts**:
+`pattern_redos.lua`). The current combined M5 verifier tree has **60 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 + `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
 `global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
-`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 13
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 14
 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`,
 `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`,
-`xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5_diff` [M5 verifier branch]).
+`xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`).
 The two internal benchmarks are `pattern_bench.lua` and
-`global_plus_microbench.lua`; default gate runs all 59 in both modes
-(118 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 57 in both
-modes (114 invocations) and prints `SKIP` lines for the two benchmarks.
+`global_plus_microbench.lua`; default gate runs all 60 in both modes
+(120 invocations), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 58 in both
+modes (116 invocations) and prints `SKIP` lines for the two benchmarks.
 
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
 default and `-joff` modes; mismatches fail the gate. `v3/tests/jit_*.lua` has
@@ -203,7 +203,7 @@ Modes:
 - Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
   `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
   `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
-  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 57 non-benchmark
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 58 non-benchmark
   `test/v3/*.lua` scripts in default + `-joff` (internal benchmarks print
   `SKIP`).
 
@@ -242,8 +242,8 @@ Notes:
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 60 files x 2 modes (120 invocations/
-  PASS expected on the current verifier tree; including the thirteen `xi_ssa_*.lua` files;
+  the slow ~469s suite). This resolves to 61 files x 2 modes (122 invocations/
+  PASS expected on the current combined verifier tree; including the fourteen `xi_ssa_*.lua` files;
   implementation-owned `xi_ssa_m4_diff.lua` is replaced/owned by the independent
   verifier branch on verification).
   `ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and
