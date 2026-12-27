@@ -464,7 +464,7 @@ honest `SKIP` rows for unset reference binaries or rejected XI shapes.
 | `LUAJIT_CUR` | `$ROOT/src/luajit` | current-tree binary |
 | `LUAJIT_REF` | unset | official LuaJIT 2.1 baseline binary; unset/unusable makes `ref.*` rows `SKIP` |
 | `V3_JOBS` / `BUILD_TIMEOUT` / `WORKLOAD_TIMEOUT` | `2` / `600` / `120` | make jobs and per-command timeout seconds |
-| `WORKLOADS` | four repo workloads | optional space-separated workload basename override |
+| `WORKLOADS` | nine repo workloads (`numeric_loop table_read_loop fallback_coercion mixed_workload branch_phi_loop table_store_loop table_alloc_loop call_helper_loop string_ops_loop`) | optional space-separated workload basename override |
 
 Timing output is only meaningful on a quiet host; `QUICK=1` is for functional
 validation and never a performance claim. The script does not acquire a lock;

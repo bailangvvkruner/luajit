@@ -19,9 +19,11 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
   Use `QUICK=1` for functional validation; run the repeat/timing mode only on a
   quiet host.
 - No dedicated-hardware performance claim is made. Functional smoke evidence
-  lives outside the repository in `/workspace/luajit3/coord/x64/bench_smoke.log`;
-  the first low-load shared-builder timing run is recorded under
-  `v3/bench/results/` and summarized below with explicit host/load caveats.
+  lives outside the repository under `/workspace/luajit3/coord/x64/bench_logs/`
+  (`bench_smoke.log` for the initial W1 smoke and `c1_*.log` for the W1b C1
+  runs); the low-load shared-builder timing runs and their raw TSV/meta/
+  summary/digest files are recorded under `v3/bench/results/` and summarized
+  below with explicit host/load caveats.
 
 ## Files
 
@@ -41,6 +43,24 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
   deliberately lies outside the closed XI subset: XI modes should report an
   honest compile rejection/SKIP while default JIT and `-joff` run with trace
   and fallback telemetry.
+- `v3/bench/branch_phi_loop.lua` — numeric loop with an acyclic branch diamond
+  and a merged scalar PHI (loop-invariant `mode > 0` arm selection so the M5
+  XI JIT path builds a stable root trace). Intended M5 XI JIT eligibility
+  coverage workload.
+- `v3/bench/table_store_loop.lua` — local table stores inside a numeric loop
+  with immediate read-back; isolates the store blocker from per-iteration
+  allocation, calls, and strings. M2 supports local table stores; closed M5
+  XI JIT rejects the loop shape.
+- `v3/bench/table_alloc_loop.lua` — per-iteration local table allocation,
+  writes, and read-back; separates allocation from store-to-existing-table.
+  M2 supports it; closed M5 XI JIT rejects the loop shape.
+- `v3/bench/call_helper_loop.lua` — numeric loop calling a local Lua helper
+  through an upvalue; isolates the helper-call blocker. M2 compiles the call
+  but falls back/deopts when the helper is not an XI wrapper; closed M5 XI JIT
+  rejects calls inside the loop.
+- `v3/bench/string_ops_loop.lua` — bounded string concatenation + length loop
+  (`CAT` + `LEN`, no `string.format`/global/CALL confound); deterministic
+  checksum depends on every generated length.
 - `v3/bench/driver.lua` — single-invocation Lua driver: loads a workload,
   optionally resets and queries `xi.stats`/`xi.jit.stats`/`jit.util.stats`/
   `jit.util.vmstats`, runs `base`, `xi_interp` (`xi.compile`), or `xi_jit`
@@ -123,12 +143,20 @@ driver and standalone. Current constants:
 | `table_read_loop` | 1000 | 1000000 | `(n*(n+1)) % 1000000007` (table value `2*i`) |
 | `fallback_coercion` | 1000 | 500000 | `(n*(n+1)/2) % 1000000007` (numeric-string values) |
 | `mixed_workload` | 200 | 100000 | periodic helper + digit-length oracle modulo `1000000007` |
+| `branch_phi_loop` | 1000 | 1000000 | `3*sum(i) + n` mod `1000000007` (`mode=1` diamond arm) |
+| `table_store_loop` | 1000 | 200000 | periodic `(i*7) mod 101` sum modulo `1000000007` |
+| `table_alloc_loop` | 1000 | 200000 | `3*n*(n+1)/2` modulo `1000000007` |
+| `call_helper_loop` | 1000 | 500000 | periodic `helper((i*13) mod 101)` sum modulo `1000000007` |
+| `string_ops_loop` | 1000 | 100000 | `2*n + decimal_digits(1..n)` modulo `1000000007` |
 
 Mode matrix per workload: current default JIT, current `-joff`, current XI
 interpreter with JIT on/off, current XI JIT with JIT on/off, and the same
 reference default/`-joff`/XI combinations when `LUAJIT_REF` is configured.
 Official LuaJIT 2.1 has no `jit.xi`, so reference XI rows are expected to be
-`SKIP` with `jit_xi_unavailable` rather than fabricated.
+`SKIP` with `jit_xi_unavailable` rather than fabricated. `xi.compile` rows
+report M2 sidecar acceptance/fallback/deopt; `xi_jit` rows report the current
+M5-branch/PHI bridge's static eligibility acceptance/rejection and trace
+build/abort counters.
 
 ## Environment requirements and remote workflow
 
@@ -148,10 +176,15 @@ Official LuaJIT 2.1 has no `jit.xi`, so reference XI rows are expected to be
 
 ## Current limitations and next steps
 
-- Four small self-contained workloads only; no external arena/suite programs
+- Nine small self-contained workloads only; no external arena/suite programs
   or I/O/file-system workloads are included.
-- XI coverage is limited to the current M2/M4 closed shapes; the harness
+- XI coverage is limited to the current M2/M4/M5 closed shapes; the harness
   intentionally reports rejects/skips instead of widening semantics.
+- `string_ops_loop` uses `CAT` + `LEN` only (no `string.format`/global/CALL)
+  so it isolates string-op rejection rather than the call/global blocker;
+  `branch_phi_loop` uses a loop-invariant diamond selector so the root trace
+  builds without alternation guard exits (dynamic branch transitions remain
+  covered by M5 tests, not this microbenchmark).
 - Trace/fallback/deopt telemetry comes from the existing process-local APIs;
   counters reset per driver process, and compile-time/mcode/memory fields are
   limited to what existing APIs expose (`jit.util.stats`, `jit.util.vmstats`,
@@ -160,10 +193,15 @@ Official LuaJIT 2.1 has no `jit.xi`, so reference XI rows are expected to be
 - Timing mode is for a quiet host only; compare medians/minima across repeats
   and record host conditions. An initial low-load shared-builder run is
   recorded below; it is indicative and is not a dedicated quiet-host benchmark.
-- Recommended next measurement: after a semantic slice lands, repeat
-  `BUILD=0 LUAJIT_CUR=... LUAJIT_REF=... QUICK=0 REPEAT=5` on an idle x64 host
-  under the shared lock, archive the raw TSV, and compare fallbacks/deopts/
-  trace aborts alongside wall time.
+- The lead baseline raw copies moved to `/workspace/luajit3/coord/x64/bench_logs/`
+  (`baseline.tsv`, `meta.txt`, `summary.txt`, `bench_lead_ref_smoke.log`,
+  `bench_quiet_baseline*.log`); the committed baseline raw remains under
+  `v3/bench/results/`. The W1b C1 evidence is in `v3/bench/results/x64_c1_*`
+  and logs are in `/workspace/luajit3/coord/x64/bench_logs/c1_*`.
+- Recommended next measurement after M6: rerun the C1 timing suite on a quiet
+  x64 host with the new slice, using the same `QUICK=0 REPEAT=3` (or more)
+  discipline and comparing against `x64_c1_timing.tsv` including compile
+  rejections, fallback/midfallback/deopt, trace build/abort, and checksums.
 
 ## Initial recorded low-load baseline (lead follow-up, 2026-12-27)
 
@@ -190,7 +228,9 @@ performance claim.
 - **Raw artifacts** (committed):
   `v3/bench/results/x64_quiet_baseline.tsv`,
   `v3/bench/results/x64_quiet_meta.txt`,
-  `v3/bench/results/x64_quiet_summary.txt`.
+  `v3/bench/results/x64_quiet_summary.txt`; lead copies/logs live in
+  `/workspace/luajit3/coord/x64/bench_logs/` (`baseline.tsv`, `meta.txt`,
+  `summary.txt`, `bench_lead_ref_smoke.log`, `bench_quiet_baseline*.log`).
 - **Run result**: `runs=144 ok=84 skip=60 fail=0 scale=timing repeat=3`,
   `RESULT=PASS`; checksum verification succeeded for every OK row. All current
   default/`-joff` rows (24) and all reference `ref.jit`/`ref.joff` rows (24)
@@ -229,3 +269,198 @@ performance claim.
   first quantitative evidence for the C1 fallback/performance workstream, not
   proof of net benefit; larger real workloads and quieter/isolated host runs
   are still required before any C2-C5 promotion.
+
+## W1b C1 evidence extension (2026-12-27)
+
+This section records the W1b C1 evidence run that extended the workload suite
+from 4 to 9 workloads and measured the current tree against an isolated build
+of the official LuaJIT 2.1 base tree. It is evidence for blocker ranking, not
+a complete C1 exit or a dedicated-hardware performance claim.
+
+### Identities, host conditions, and commands
+
+- **Candidate tree**: worktree `/workspace/luajit3/wt_x64_bench_c1`, branch
+  `v3/x64-bench-c1`, base `09d0dbee`. Clean remote x64 build with
+  `LJ3_RELVER=1798379408` (base commit epoch materialized for the synced tree):
+  `LuaJIT 2.1.1798379408`, binary SHA-256
+  `4f7f503432fd4e6bc48a62fddda70ac3b3d4b8b75e4b099a8187cbf98b0d8274`.
+- **Reference tree**: `/workspace/luajit3/base` commit `b82d612f`, built
+  isolated in remote workspace `luajit3_x64_bench_c1_ref` with
+  `LJ3_RELVER=1795877850` (base commit epoch): `LuaJIT 2.1.1795877850`,
+  binary SHA-256
+  `36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998`.
+  The lead's pre-existing `/ref` was not reused; the isolated reference
+  workspace was mounted read-only at `/ref` for the candidate runs.
+- **Remote workflow**: all remote commands went through
+  `/home/node/.pi/agent/skills/openwrt-docker-build/scripts/owbuild.py` on the
+  unique workspace `luajit3_x64_bench_c1` / `luajit3_x64_bench_c1_ref`, wrapped
+  with shared `flock /workspace/luajit3/run.lock` and internal `timeout`.
+  No CNB was used and no local compilation was performed.
+- **Host conditions**: shared remote `owbuild-builder:bookworm` x64 Docker host
+  (16 CPUs). Precheck observed no running containers and load average
+  `0.66 0.73 2.08 1/312 3269`; timing ran with load before
+  `0.56 0.70 2.06 1/336 9` and after `0.62 0.71 2.05 1/335 3692`. Timing is
+  **low-load shared-host indicative**, not a dedicated-hardware benchmark.
+- **Raw artifacts**:
+  - Repo: `v3/bench/results/x64_c1_quick.tsv`,
+    `v3/bench/results/x64_c1_quick_summary.txt`,
+    `v3/bench/results/x64_c1_timing.tsv`,
+    `v3/bench/results/x64_c1_timing_summary.txt`,
+    `v3/bench/results/x64_c1_meta.txt`,
+    `v3/bench/results/x64_c1_digests.txt`.
+  - Logs: `/workspace/luajit3/coord/x64/bench_logs/c1_quick_clean.log`,
+    `c1_quick_clean_meta.log`, `c1_timing.log`, `c1_timing_meta.log`,
+    `c1_host_precheck.log`, `c1_ref_sync.log`, `c1_ref_build.log`,
+    `c1_sync.log`, and `c1_quick.log`.
+- **Functional smoke** (`BUILD=clean QUICK=1 ... bash v3/scripts/x64_perf.sh`):
+  `runs=108 ok=58 skip=50 fail=0 scale=smoke repeat=1`, `RESULT=PASS`. All
+  9 standalone runs printed `PASS` at smoke size (`numeric_loop 1498497`,
+  `table_read_loop 1001000`, `fallback_coercion 500500`, `mixed_workload 10072`,
+  `branch_phi_loop 1502500`, `table_store_loop 49906`,
+  `table_alloc_loop 1501500`, `call_helper_loop 46686`,
+  `string_ops_loop 4893`). All `ref.jit`/`ref.joff` rows verified; all
+  `ref.xi_*` rows were honest `SKIP jit_xi_unavailable`.
+- **Timing mode** (`BUILD=0 QUICK=0 REPEAT=3 ... bash v3/scripts/x64_perf.sh`):
+  `runs=324 ok=174 skip=150 fail=0 scale=timing repeat=3`, `RESULT=PASS`.
+  Every `OK` row verified its deterministic checksum (`verify=ok`); no `FAIL`
+  rows. Reference XI rows (108) were `SKIP jit_xi_unavailable`; current XI
+  rejects were 24 rows for `unsupported_bytecode_opcode` (`string_ops_loop`
+  and `mixed_workload`, interp and XI JIT, JIT/joff) and 18 rows for
+  `XI IR is not eligible for M5 branch/PHI loop JIT` (`table_store_loop`,
+  `table_alloc_loop`, and `call_helper_loop`, XI JIT JIT/joff) — see
+  per-workload telemetry below for exact counts.
+
+### Indicative min `exec_wall_sec` across 3 repeats
+
+All values are `min(exec_wall_sec)` in seconds from `x64_c1_timing.tsv`
+(shared low-load host, indicative only). `xi_interp` and `xi_jit` columns are
+`cur.xi_interp.jit` and `cur.xi_jit.jit`; `SKIP` means compile rejection or
+unavailable reference API. Outer `wall_sec` includes process startup and
+`make_args` setup; for `table_read_loop`/`fallback_coercion` the setup builds
+large tables/string tables, so outer wall is much larger than execution time
+(see raw TSV and `TIMING_MIN_EXEC_CPU_SEC` in summary).
+
+| workload | ref.jit | cur.jit | cur/ref | ref.joff | cur.joff | xi_interp | xi_jit |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `numeric_loop` | 0.016343 | 0.016295 | 1.00x | 0.039832 | 0.039903 | 0.181611 (~11.1x) | 0.022620 (~1.39x) |
+| `table_read_loop` | 0.001143 | 0.001569 | 1.37x* | 0.006471 | 0.006879 | 0.026681 | 0.001154 |
+| `fallback_coercion` | 0.005014 | 0.004648 | 0.93x | 0.008926 | 0.008578 | 0.008659 (~1.86x) | 0.008600 (~1.85x) |
+| `mixed_workload` | 0.012940 | 0.009964 | 0.77x | 0.014460 | 0.016009 | SKIP | SKIP |
+| `branch_phi_loop` | 0.000785 | 0.001354 | 1.73x | 0.011025 | 0.010322 | 0.053975 (~39.9x) | 0.000740 (~0.55x) |
+| `table_store_loop` | 0.001855 | 0.001875 | 1.01x | 0.005603 | 0.004963 | 0.009675 (~5.2x) | SKIP |
+| `table_alloc_loop` | 0.000461 | 0.000465 | 1.01x | 0.010828 | 0.010664 | 0.014216 (~30.6x) | SKIP |
+| `call_helper_loop` | 0.002098 | 0.001179 | 0.56x | 0.012662 | 0.009435 | 0.001198 (med 0.002207) | SKIP |
+| `string_ops_loop` | 0.010374 | 0.011782 | 1.14x | 0.010199 | 0.010723 | SKIP | SKIP |
+
+`*` For `table_read_loop` `cur.jit`, min `exec_wall_sec` was `0.001569` while
+min `exec_cpu_sec` was `0.001122` (reference `exec_cpu_sec` `0.001142`):
+this is shared-host scheduling/timer noise, so do not interpret the wall ratio
+as a performance claim. Only indicative data is recorded here; ratios are not
+C4 promotion evidence.
+
+### Per-workload XI fallback/abort behavior (timing, repeat 1 representative)
+
+Every row below had an exact checksum (`verify=ok`); `xi_interp` is
+`cur.xi_interp.jit`, and `xi_jit` is `cur.xi_jit.jit` unless noted. The `-joff`
+variants verified the same checksum; `xi_jit.joff` has `trace_built=0` and
+`trace_aborts=0` (when accepted) and `ref.xi_*` is always `SKIP
+jit_xi_unavailable`.
+
+| workload | M2 `xi_interp` (`compiled/rejected/fallbacks/mid/deopts/executed/insns`) | M5 `xi_jit` acceptance / trace (`attempts/rejections/trace_built/trace_aborts`) | blocker observed |
+|---|---|---|---|
+| `numeric_loop` | `1/0/0/0/0/1/75000015` | accept `1/0/1/0` (JIT), `1/0/0/0` (joff) | baseline eligible |
+| `table_read_loop` | `1/0/0/0/0/1/10000015` | accept `1/0/1/0` (JIT), `1/0/0/0` (joff) | baseline eligible |
+| `fallback_coercion` | `1/0/1/1/1/0/14` | accept `1/0/0/11` (JIT), `1/0/0/0` (joff); JIT blacklisted=1 penalties=11 | M2 whole-call fallback/deopt; XI JIT clean trace aborts |
+| `mixed_workload` | `0/1/0/0/0/0/0` (`xi_rejected_unsupported_bytecode_opcode`) | reject `1/1/0/0` (`xi_jit_rejected_unsupported_bytecode_opcode`) | store + call + concat; lowerer reject |
+| `branch_phi_loop` | `1/0/0/0/0/1/21000016` | accept `1/0/1/0` (JIT), `1/0/0/0` (joff) | **M5 coverage measured**, no blocker |
+| `table_store_loop` | `1/0/0/0/0/1/3200016` | reject `1/1/0/0` (`XI IR is not eligible for M5 branch/PHI loop JIT`) | table store blocker |
+| `table_alloc_loop` | `1/0/0/0/0/1/3800016` | reject `1/1/0/0` (same M5 ineligible reason) | per-iteration allocation blocker |
+| `call_helper_loop` | `1/0/1/1/1/0/18` | reject `1/1/0/0` (same M5 ineligible reason) | helper call blocker + whole-call fallback |
+| `string_ops_loop` | `0/1/0/0/0/0/0` (`xi_rejected_unsupported_bytecode_opcode`) | reject `1/1/0/0` (`xi_jit_rejected_unsupported_bytecode_opcode`) | `CAT`/`LEN` lowerer reject |
+
+Smoke counts are smaller (`fallback_coercion` `trace_aborts=5` at `n=1000`)
+because the abort/penalty cycle count grows with the warm run at timing `n`;
+the `-joff` variants report 0 trace aborts in both cases.
+
+### M5 branch/PHI coverage assessment
+
+M5 branch/PHI trace visibility is now measured: `branch_phi_loop` is accepted
+by `xi.jit.compile` (`compile_attempts=1`, `compile_rejections=0`) and builds
+a root loop trace in JIT mode (`trace_built=1`, `trace_aborts=0`,
+`jit_compiled=1`; `trace_built=0` under `-joff`) with exact checksum. Its
+`cur.xi_jit.jit` min execution time (`0.000740s`) is below `cur.jit`
+(`0.001354s`) and near `ref.jit` (`0.000785s`) in this low-load run; that is
+coverage evidence, not a performance claim.
+
+M5 does **not** reduce the pre-existing measured blockers on this suite:
+`table_store_loop`, `table_alloc_loop`, and `call_helper_loop` are still
+rejected by `xi.jit.compile` (`compile_rejections=1`), `string_ops_loop` and
+`mixed_workload` still fail the lowerer with `unsupported_bytecode_opcode` in
+both M2 and XI JIT, and `fallback_coercion` still records M2
+fallback/midfallback/deopt=1 and XI JIT `trace_built=0`/`trace_aborts=11`.
+Thus M5 is a closed branch/PHI coverage prerequisite, not fallback/abort
+reduction evidence; the freeze rule still applies to any further
+template-only expansion.
+
+### C1 blocker ranking and G2 recommendation
+
+1. **Table stores / effect-safe writes (`table_store_loop`, also a component of
+   `mixed_workload`)** — highest structural coverage impact. M5 `xi_jit` is
+   rejected in both JIT and `-joff` (`compile_attempts=1`,
+   `compile_rejections=1`, `trace_built=0`); M2 accepts and executes it with
+   zero fallbacks (`3,200,016` XI insns) but its min exec time is `0.009675s`
+   vs `0.001875s` cur.jit (~5.2x; median `0.014219s`, shared-host jitter)
+   while default cur/ref is ~`1.01x`. `mixed_workload` also contains a table
+   store and remains rejected. The write contract must be effect-safe:
+   guard-before-effect or per-effect snapshot/deopt with no partial observable
+   effects on abort, not whole-call restart.
+2. **Helper Lua calls / whole-call fallback-deopt (`call_helper_loop`, also a
+   component of `mixed_workload`)** — M2 compiles the call and then records
+   `fallbacks=1 midfallbacks=1 deopts=1 executed=0` after only `18` XI insns,
+   restarting the whole call; M5 `xi_jit` rejects with
+   `compile_attempts=1 compile_rejections=1`. Default JIT handles the call
+   (`cur.jit` `0.001179s` vs `ref.jit` `0.002098s`; `cur.joff` `0.009435s`,
+   ~8.0x cur.jit), showing the default JIT path is not the bottleneck. This is
+   the strongest **runtime fallback** blocker and the best alternate G2 slice
+   if a store contract cannot be proved safe in the wave budget; it also
+   requires a per-effect guard/deopt contract before invoking the helper.
+3. **Coercion/type-guard fallback and trace aborts (`fallback_coercion`)** —
+   M2 records `fallbacks=1 midfallbacks=1 deopts=1 executed=0` (`14` insns);
+   M5 statically accepts (`compile_attempts=1`, `compile_rejections=0`) but
+   the trace build cleanly aborts 11 times (`trace_built=0`, `trace_aborts=11`,
+   `jit_blacklisted=1`, `penalties=11`; `-joff` aborts=0), with exact result
+   under original bytecode. Timing is ~`1.85-1.86x` cur.jit
+   (`0.00860s`/`0.00866s` vs `0.004648s`). This is real runtime abort evidence,
+   but it is a single coercion-specific workload and fixing it needs
+   string-to-number coercion semantics in the XI trace/interpreter, not just a
+   structural guard; keep it behind stores/calls.
+4. **Per-iteration local table allocation (`table_alloc_loop`)** — M2 accepts
+   and executes with zero fallbacks (`3,800,016` XI insns) at `0.014216s`
+   (~30.6x cur.jit `0.000465s`); M5 `xi_jit` rejects
+   (`compile_attempts=1`, `compile_rejections=1`, `trace_built=0`); default
+   cur/ref ~`1.01x`. Related to the effect-safe table family and likely the
+   follow-on after local store support, but kept separate because per-iteration
+   `TNEW`/GC/escape behavior is a distinct semantic surface.
+5. **Generic string `CAT`/`LEN` ops (`string_ops_loop`, also `mixed_workload`)**
+   — both M2 and M5 reject at lowering with
+   `unsupported_bytecode_opcode` (`xi_rejected=1` / `compile_rejections=1`;
+   no fallback/deopt/trace counters), because M2 has no `CAT`/`LEN` lowering.
+   Default cur/ref min is ~`1.14x` (`0.011782s` vs `0.010374s`). This is a
+   broad front-end string-semantics gap, not the next effect-safe slice.
+
+**Recommendation for G2 (M6 plan)**: select **#1 table stores / effect-safe
+writes** as the next measured semantic slice, scoped to local/non-escaping
+table store loops with explicit guard-before-effect / snapshot-or-deopt
+ordering. Pre-register the gate before implementation: `table_store_loop` must
+move from M5 compile rejection to an accepted/measured XI JIT path (at least
+`trace_built>=1` with exact checksum, or a sound documented deopt with lower
+fallback/abort counts) while `numeric_loop`, `table_read_loop`,
+`branch_phi_loop`, and `fallback_coercion` keep exact differential checksums
+and no new observable-side-effect-on-abort failures; `mixed_workload` should
+at least lose its store-specific blocker (remaining call/string blockers are
+expected). If the contract cannot demonstrate that reduction on this benchmark,
+freeze the slice rather than adding another closed template. If the lead
+prefers to target the already-measured active runtime fallback first, choose
+#2 helper-call effect/guard-deopt instead and apply the analogous gate to
+`call_helper_loop`. Do not promote to default before C2-C4 gates; no default
+behavior change is proposed here.

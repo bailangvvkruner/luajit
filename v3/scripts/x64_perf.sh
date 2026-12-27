@@ -5,7 +5,7 @@
 # LuaJIT modes:
 #   cur.jit / cur.joff                         (default JIT, -joff)
 #   cur.xi_interp.jit / cur.xi_interp.joff     (xi.compile M2 sidecar)
-#   cur.xi_jit.jit / cur.xi_jit.joff           (xi.jit.compile M4 trace path)
+#   cur.xi_jit.jit / cur.xi_jit.joff           (xi.jit.compile M4/M5 trace path)
 #   ref.jit / ref.joff                         (LUAJIT_REF, official 2.1)
 #   ref.xi_*.{jit,joff}                        (only if reference has jit.xi;
 #                                               otherwise SKIP honestly)
@@ -20,7 +20,9 @@
 #   LUAJIT_CUR=path  current-tree binary (default $ROOT/src/luajit)
 #   LUAJIT_REF=path  official LuaJIT 2.1 baseline binary (optional; skip if unset)
 #   WORKLOAD_TIMEOUT=120, BUILD_TIMEOUT=600, V3_JOBS=2
-#   WORKLOADS="numeric_loop table_read_loop fallback_coercion mixed_workload"
+#   WORKLOADS="numeric_loop table_read_loop fallback_coercion mixed_workload
+#              branch_phi_loop table_store_loop table_alloc_loop
+#              call_helper_loop string_ops_loop"
 #
 # Output: comment metadata (# key=value) plus fixed-schema TSV rows (45 columns;
 # see v3/docs/X64_BENCH_BASELINE.md). Timing wall_sec is only meaningful on a
@@ -71,7 +73,7 @@ BUILD="${BUILD:-auto}"
 JOBS="${V3_JOBS:-2}"
 BUILD_TIMEOUT="${BUILD_TIMEOUT:-600}"
 WORKLOAD_TIMEOUT="${WORKLOAD_TIMEOUT:-120}"
-WORKLOADS="${WORKLOADS:-numeric_loop table_read_loop fallback_coercion mixed_workload}"
+WORKLOADS="${WORKLOADS:-numeric_loop table_read_loop fallback_coercion mixed_workload branch_phi_loop table_store_loop table_alloc_loop call_helper_loop string_ops_loop}"
 TMP_ROOT="${TMPDIR:-/tmp}"
 
 BACKUP_REL=""

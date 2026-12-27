@@ -1,0 +1,16 @@
+# sha256 digests for x64_c1_* benchmark raw artifacts (repo)
+7733ab6b61f7d29e73cff39a0711b5a7156d2feb2be0ca98a8c6dad51ee8cce7  v3/bench/results/x64_c1_quick.tsv
+c78710c3d52a78a22420c9bc9a2cd47cdef789c20c6c5a2c3b9a38ded336f212  v3/bench/results/x64_c1_quick_summary.txt
+4f12488f6eba68a0c50f284474a064a5c1f8325ceaf1b14cf7a92e0c5d3ac508  v3/bench/results/x64_c1_timing.tsv
+0a849c9ed0fe0d273c6a94fcb384abe68349b6ff8f9814fe9960ff1b33a35c2c  v3/bench/results/x64_c1_timing_summary.txt
+52359249c86a967a7c1f2b925e7859450855293d1c81db444d7a912bfde37b86  v3/bench/results/x64_c1_meta.txt
+# coord/x64/bench_logs/c1_* (outside repo)
+7733ab6b61f7d29e73cff39a0711b5a7156d2feb2be0ca98a8c6dad51ee8cce7  /workspace/luajit3/coord/x64/bench_logs/c1_quick_clean.log
+4e4ba54f06b5d799be818cd83b050a909520222e5d4175e3d7614d2b5c0d0cdf  /workspace/luajit3/coord/x64/bench_logs/c1_quick_clean_meta.log
+4f12488f6eba68a0c50f284474a064a5c1f8325ceaf1b14cf7a92e0c5d3ac508  /workspace/luajit3/coord/x64/bench_logs/c1_timing.log
+f4a4c408bd6db7a8d254690b9abbf84ab197e9f8e89293e2fb42a551f8282e1d  /workspace/luajit3/coord/x64/bench_logs/c1_timing_meta.log
+1f1fd8565429502c11949e08e480f81eb87f0b78331eebc0d2e32e0194727b48  /workspace/luajit3/coord/x64/bench_logs/c1_host_precheck.log
+c1bccb83a5e66cc0a80624ac402753b10976b1981036875612a15a8a2339fae8  /workspace/luajit3/coord/x64/bench_logs/c1_ref_sync.log
+71120958c5d8a55903a1b676fe6d9e07b8f4635f7b23a95ee99ac98b335cb8ff  /workspace/luajit3/coord/x64/bench_logs/c1_ref_build.log
+12446607b235f852fba1e8b40c030f96d77ee72b48f0430761757a77595ba7ac  /workspace/luajit3/coord/x64/bench_logs/c1_sync.log
+dfb4c9caf83224c1649fc410d638c0c9bd9ae139ecfaf943cc0d141777123d03  /workspace/luajit3/coord/x64/bench_logs/c1_quick.log
