@@ -337,7 +337,7 @@ local function parse_blob(blob)
   local P = 48
   local plen = get_u32(blob, 12)
   if plen ~= #blob - P then return nil, "length mismatch" end
-  if plen < 36 then return nil, "short payload" end
+  if plen < 44 then return nil, "short payload" end
   local h = {
     magic = blob:sub(1, 4),
     format = get_u32(blob, 4),
@@ -352,8 +352,8 @@ local function parse_blob(blob)
   }
   h.fp_lo, h.fp_hi = get_u64_lo_hi(blob, 40)
   local counts = {}
-  for i = 0, 8 do counts[i] = get_u32(blob, P + i * 4) end
-  local pos = P + 36
+  for i = 0, 10 do counts[i] = get_u32(blob, P + i * 4) end
+  local pos = P + 44
   local off = {}
   local function need(n, what)
     if pos + n > P + plen then return false, "truncated " .. what end
@@ -442,6 +442,35 @@ local function parse_blob(blob)
   local paramreq = {}
   for i = 1, npar do paramreq[i] = string.byte(blob, pos + i) end
   pos = pos + npar
+  off.defslots = pos
+  local nds = counts[9]
+  if not need(nds * 8, "defslots") then return nil, "truncated defslots" end
+  local defslots = {}
+  for i = 1, nds do
+    local base = pos + (i - 1) * 8
+    defslots[i] = {
+      slot = get_u32(blob, base),
+      nslots = get_u32(blob, base + 4),
+      _base = base,
+    }
+  end
+  pos = pos + nds * 8
+  off.loops = pos
+  local nlp = counts[10]
+  if not need(nlp * 20, "loops") then return nil, "truncated loops" end
+  local loops = {}
+  for i = 1, nlp do
+    local base = pos + (i - 1) * 20
+    loops[i] = {
+      header = get_u32(blob, base),
+      latch = get_u32(blob, base + 4),
+      loop_pc = get_u32(blob, base + 8),
+      entry_pc = get_u32(blob, base + 12),
+      flags = get_u32(blob, base + 16),
+      _base = base,
+    }
+  end
+  pos = pos + nlp * 20
   if pos ~= P + plen then return nil, "trailing payload bytes" end
   return {
     header = h,
@@ -454,6 +483,8 @@ local function parse_blob(blob)
     consts = consts,
     opargs = opargs,
     paramreq = paramreq,
+    defslots = defslots,
+    loops = loops,
     off = off,
     endpos = pos,
   }
@@ -566,8 +597,8 @@ local function validate_blob(blob, fn, label)
   local h = p.header
   local c = p.counts
   check(h.magic == "XIB1", label .. ": magic XIB1")
-  check(h.format == 1, label .. ": format 1")
-  check(h.version == 3, label .. ": LXIR version 3")
+  check(h.format == 2, label .. ": format 2")
+  check(h.version == 4, label .. ": LXIR version 4")
   check(h.flags == 0, label .. ": flags 0")
   check(h.payload_len == #blob - 48, label .. ": payload length exact")
   local payload = blob:sub(49)
@@ -582,6 +613,8 @@ local function validate_blob(blob, fn, label)
   check(c[6] <= LXIR_MAX.consts, label .. ": nconsts in limits")
   check(c[7] <= LXIR_MAX.defs, label .. ": ndefs in limits")
   check(c[8] <= LXIR_MAX.opargs, label .. ": nopargs in limits")
+  check(c[9] == c[7], label .. ": ndefslots == ndefs")
+  check(c[10] <= 4096, label .. ": nloops in limits")
   check(c[5] <= c[1] * 2, label .. ": npreds <= 2*nblocks")
   local info = ok_jutil and jutil.funcinfo(fn) or nil
   if info then
@@ -820,7 +853,7 @@ do
       preload_reject(g, m, needle, label)
     end
     hm(0, 0x31424959, "header magic", "magic")
-    hm(4, 2, "header format", "format")
+    hm(4, 1, "header format", "format")
     hm(8, 99, "header version", "version")
     hm(12, p.header.payload_len + 1, "header payload_len", "length")
     hm(16, (p.header.crc + 1) % 4294967296, "header crc", "checksum")
@@ -1338,7 +1371,7 @@ do
   if p then
     local payload = blob:sub(49)
     local nb, ni = p.counts[1], p.counts[2]
-    local pre_end = 36 + nb * 44 + ni * 28
+    local pre_end = 44 + nb * 44 + ni * 28
     local pre = payload:sub(1, pre_end)
     local post = payload:sub(pre_end + 1)
     local extra = u32le(0xff) .. u32le(0) .. u32le(0) .. u32le(0) ..
