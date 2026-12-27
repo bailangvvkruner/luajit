@@ -224,12 +224,15 @@ Validated on the mandated remote Docker builder in exclusive workspace
 `*.o`, `src/luajit`, `*.a`; numeric `.relver` written from HEAD epoch; host
 LuaJIT `2.1.1798340170` built cleanly with `make clean && make -j8`):
 
-- Implementation commit `e941b0d` (base `b7f064a`), full
-  `SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh` exited `CHECK_RC=0`,
-  35 `PASS` groups, 0 `FAIL`, ending
-  `PASS: all seed M0b/M0c checks passed`.  Remote logs:
+- Candidate tree at `127efe4` (implementation commits `dc8374f`,`e941b0d`;
+  base `b7f064a`), full `SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh`
+  exited `CHECK_RC=0`, 35 `PASS` groups, 0 `FAIL`, ending
+  `PASS: all seed M0b/M0c checks passed`; `bash v3/scripts/doc_check.sh`
+  exited 0 (`doc_check: failures=0`).  Remote logs:
   `/workspace/seed_m0c_check.log`, `/workspace/seed_m0c_host_build.log`,
-  `/workspace/seed_m0c_evidence.txt` in workspace `luajit3_seed_m0c`.
+  `/workspace/seed_m0c_evidence.txt`, `/workspace/seed_m0c_doc_check.log` in
+  workspace `luajit3_seed_m0c` (local copies under
+  `/workspace/luajit3/coord/seed_m0c_*.log|txt`).
 - Default generated C is unchanged from M0b: 13,046 bytes SHA-256
   `6c301830daca998dfd68dda21c22548cf88a8b55a42ccdeec24de4c877aec2f5`.
 - Default generated program file: 6,598 bytes SHA-256
@@ -245,7 +248,7 @@ LuaJIT `2.1.1798340170` built cleanly with `make clean && make -j8`):
   `env -i` and strace loaded/default runs match stock with only the expected
   program-file open for `--program`.
 - ASan/UBSan/LSan standalone ELF `v3/seed/lj3_seed_asan`: 1,157,544 bytes
-  SHA-256 `a1e77e0b9fdfd5bd3c31956e2512a59d550b485df876471561bac5e7f9b06fc3`;
+  SHA-256 `4300d901be71ba03ab4a3836cf23fce2c9b375dedd98677c1c3407dd13e5da9c`;
   loaded vectors/stress/repeat and malformed rejection clean (no sanitizer/
   leak diagnostics; malformed cases exit 2 without executing).
 

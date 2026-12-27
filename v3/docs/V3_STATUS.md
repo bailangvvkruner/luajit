@@ -472,7 +472,7 @@
   `7c724c5a...802a1fef`，alternate program 3,509 B SHA-256
   `a1f428e7...d6776b94`，ELF 78,560 B SHA-256
   `b52745c0...c15a95e`，ASan ELF 1,157,544 B SHA-256
-  `a1e77e0b...9b06fc3`；日志 `/workspace/seed_m0c_check.log`、
+  `4300d901...13e5da9c`；日志 `/workspace/seed_m0c_check.log`、
   `/workspace/seed_m0c_host_build.log`、`/workspace/seed_m0c_evidence.txt`（远端
   `luajit3_seed_m0c`）。
 - **诚实边界**：M0c 仅是本 seed 窄 IR 子集的可选外部 `VmProgram` 文件 loader，
@@ -575,8 +575,8 @@
     warning；独立 `verify_m0b.sh` **checks=366 failures=0**、`SEED M0b INDEPENDENT
     VERIFICATION PASSED`（H-T1–H-T8）；`SEED_CHECK_ASAN=1 seed_check.sh` RC=0；日志
     `/workspace/seed_m0b_verify_final.log`、`/workspace/seed_m0b_impl_final.log`（远端）。
-  - **Seed M0c 工作树远程验证**（`v3/core-seed-m0c`，实现提交 `e941b0d`，宿主
-    LuaJIT `2.1.1798340170`）：clean build 0 warning；`SEED_CHECK_ASAN=1
+  - **Seed M0c 工作树远程验证**（`v3/core-seed-m0c`，候选树 `127efe4`，实现提交 `dc8374f`/`e941b0d`，宿主
+    LuaJIT `2.1.1798340553`）：clean build 0 warning；`SEED_CHECK_ASAN=1
     seed_check.sh` **CHECK_RC=0、35 PASS、0 FAIL**（默认 M0b 全部保持通过，新增
     M0c loader/程序文件/负例/ASan 组）；默认生成 C 哈希仍
     `6c301830...aec2f5`；日志 `/workspace/seed_m0c_check.log`、
