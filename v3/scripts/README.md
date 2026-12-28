@@ -113,14 +113,14 @@ fixes `ce48013e`:
 `test/v3/` at the current M9 merged integration tree (`v3-integ` `a2b7c0db`
 tree `911e5f9e`; base `fc35335e` + frozen W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` +
 verifier diff; W3 PASS + lead merge/remote integration validation in
-`XI_SSA_M9_PROOF.md`/`coord/x64/lead_logs/m9_*.log`) has **68 scripts** (66 correctness/wrapper scripts + 2
+Post-M9 fix candidate-cycle verification prep planned counts (branch `v3/x64-postm9-fix-verify`, base `4b43a13d`; candidate W2 freeze pending, verification prep only, no PASS/merge/push acceptance recorded) are **70 scripts** (68 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
-`xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`/`xi_ssa_m4`/`xi_ssa_m4_diff`/`xi_ssa_m5`/`xi_ssa_m5_diff`/`xi_ssa_m6`/`xi_ssa_m6_diff`/`xi_ssa_m7`/`xi_ssa_m7_diff`/`xi_ssa_m8`/`xi_ssa_m8_diff`/`xi_ssa_m9` (frozen W2 candidate)/`xi_ssa_m9_diff` (verifier-owned independent harness); current merged integration tree 68 scripts / xi 22 / quick 66 / default 136 / ASan 69x2=138, historical W2 M9 candidate-alone 67/21/65/134/68x2=136, historical M8 combined tree was 66/20/64/132/67x2=134, historical candidate-only 65/19/63/130/66x2=132; historical verified M7 tree was 64/18/62/128/65x2=130 and M6 tree was 62),
+`xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`/`xi_ssa_m4`/`xi_ssa_m4_diff`/`xi_ssa_m5`/`xi_ssa_m5_diff`/`xi_ssa_m6`/`xi_ssa_m6_diff`/`xi_ssa_m7`/`xi_ssa_m7_diff`/`xi_ssa_m8`/`xi_ssa_m8_diff`/`xi_ssa_m9` (frozen W2 candidate)/`xi_ssa_m9_diff` (verifier-owned independent harness)/`xi_ssa_postm9_fix` (candidate, freeze pending)/`xi_ssa_postm9_fix_diff` (verifier-owned independent harness); planned candidate-cycle counts 70 scripts / xi 24 / quick 68 / default 140 / ASan 71x2=142; historical M9 merged integration tree 68 scripts / xi 22 / quick 66 / default 136 / ASan 69x2=138, historical W2 M9 candidate-alone 67/21/65/134/68x2=136, historical M8 combined tree was 66/20/64/132/67x2=134, historical candidate-only 65/19/63/130/66x2=132; historical verified M7 tree was 64/18/62/128/65x2=130 and M6 tree was 62),
 `v3/tests/jit_*.lua` has 9 JIT tests, and
 `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
-`19_stack_tco.lua`; full suite ~469s). Default gate runs all 68 scripts in both modes (136 invocations) plus
-9 JIT tests in both modes; quick mode skips the two benchmarks (66 x 2 = 132) and
-selfhost by default; ASan selector is 69 files x2 = 138.
+`19_stack_tco.lua`; full suite ~469s). Default gate runs all 70 scripts in both modes (140 invocations; historical M9 tree 68 / 136) plus
+9 JIT tests in both modes; quick mode skips the two benchmarks (68 x 2 = 136), historical M9 tree (66 x 2 = 132), and
+selfhost by default; ASan selector is 71 files x2 = 142 (historical M9 tree 69 files x2 = 138).
 `xi_ssa_m3_diff.lua`, `xi_ssa_m4_diff.lua`, `xi_ssa_m5_diff.lua`, `xi_ssa_m6_diff.lua`,
 `xi_ssa_m7_diff.lua`, `xi_ssa_m8_diff.lua` and `xi_ssa_m9_diff.lua` are verifier-owned historical/active harnesses;
 `xi_ssa_m9.lua` is the frozen W2 M9 candidate (W3 PASS `d1ffb97d` tree `911e5f9e`, lead merge `a2b7c0db`, candidate blobs preserved; candidate-only historical count 67/21/65/134/68x2=136); `xi_ssa_m8.lua` (verified candidate `b9129a08`, merge `17008d55`) and synchronized M3/M4/M5/M6/M7 implementation tests are W2-owned; unused non-claims remain no general #2/#4-general/#5/default-promotion/C4/C5/speedup/unified IR/full-3.0/ARM64/RV64/hook-aware/selfhost-ASan/strict-zero-UB.
@@ -262,9 +262,9 @@ executable binary the gate exits 2; test failures exit 1.
 `test/v3/*.lua` runs in default and `-joff` modes; deterministic tests require
 identical output across modes. Timing-based `pattern_redos.lua` and the two
 internal benchmarks are excluded from stdio equality (benchmarks are also
-skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 68-script breakdown is:
+skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 70-script breakdown (post-M9 fix candidate-cycle prep planned; historical M9 tree 68-script) is:
 syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
-ctfe 2, xi 22). `v3/tests/jit_*.lua` (9 files) run default and `-joff` and
+ctfe 2, xi 24, including candidate `xi_ssa_postm9_fix` and verifier `xi_ssa_postm9_fix_diff`; historical M9 tree xi 22). `v3/tests/jit_*.lua` (9 files) run default and `-joff` and
 compare output byte-for-byte, except the explicit mode-specific allowlist
 `jit_syntax_record.lua` and `jit_telemetry.lua` (per-mode stats/output), which
 are checked for rc only. `jit_hotpaths.lua` uses deterministic workload bodies
@@ -459,14 +459,14 @@ captures recover-mode UBSan stderr would contaminate), instrumentation
 syntax `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
-host-only tests). On the current M9 merged integration tree (`v3-integ` `a2b7c0db` tree `911e5f9e`, base `fc35335e` + frozen W2 `xi_ssa_m9.lua` + verifier `xi_ssa_m9_diff.lua`; W3 PASS `d1ffb97d` + lead merge/remote integration validation PASS) the selector resolves to 69 files x 2 modes
-(138 invocations / static selector count; historical W2 M9 candidate-alone was 68 files x2=136; historical M8 combined tree was 67 files x2=134, candidate-only 66 files x2=132,
+host-only tests). On the post-M9 fix candidate-cycle verification prep tree (branch `v3/x64-postm9-fix-verify`, base `4b43a13d`; candidate W2 freeze pending, verification prep only, no PASS/merge/push acceptance recorded) the selector resolves to 71 files x 2 modes
+(142 invocations / static selector count; historical M9 merged integration tree `v3-integ` `a2b7c0db` tree `911e5f9e`, base `fc35335e` + frozen W2 `xi_ssa_m9.lua` + verifier `xi_ssa_m9_diff.lua`, W3 PASS `d1ffb97d` + lead merge/remote integration validation PASS remains 69 files x2=138; historical W2 M9 candidate-alone was 68 files x2=136; historical M8 combined tree was 67 files x2=134, candidate-only 66 files x2=132,
 historical verified M7 tree was 65x2=130 and M6 tree was 63x2=126; seed M0b/M0c have
 separate H-T1–H-T8 and M0c loader checks). `ctfe_memory.lua`,
 `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`, and `dump_compat.lua` are
-covered by the normal gate only and are not selected by `asan.sh`; the twenty-two
+covered by the normal gate only and are not selected by `asan.sh`; the twenty-four
 `xi_ssa_*.lua` files (including `xi_ssa_preload_diff.lua`, M3, M4, M5, M6, M7, M8,
-frozen `xi_ssa_m9.lua`, and verifier-owned `xi_ssa_m3_diff.lua`/`xi_ssa_m4_diff.lua`/`xi_ssa_m5_diff.lua`/`xi_ssa_m6_diff.lua`/`xi_ssa_m7_diff.lua`/`xi_ssa_m8_diff.lua`/`xi_ssa_m9_diff.lua`) are selected and included in the 69;
+frozen `xi_ssa_m9.lua`, candidate `xi_ssa_postm9_fix.lua` (freeze pending), and verifier-owned `xi_ssa_m3_diff.lua`/`xi_ssa_m4_diff.lua`/`xi_ssa_m5_diff.lua`/`xi_ssa_m6_diff.lua`/`xi_ssa_m7_diff.lua`/`xi_ssa_m8_diff.lua`/`xi_ssa_m9_diff.lua`/`xi_ssa_postm9_fix_diff.lua`) are selected and included in the 71; historical M9 merged tree selected 69;
 historical integrated M6 ASan/UBSan run recorded 63x2=126; historical at
 `ce48013e` passed 59×2=118 (0 ASan/LSan, 2151 recover-mode UBSan tolerated,
 `V3_ASAN_SKIP_SELFHOST=1`); M4
@@ -559,7 +559,7 @@ no secrets/caches are used. CI relies on apt/network access for toolchains.
   selfhost test files (16 guest + 3 host-only; full suite ~469s, gate defaults
   300/900s; historical M8 merged tree was 66 scripts, M7 tree was 64 scripts and M6 tree was 62 scripts; historical W2 M9 candidate-alone 67 scripts). Quick mode
   (`ci.sh --quick`/`V3_QUICK=1` or `V3_CHECK_INTERNAL_BENCH=0`) skips the two
-  internal benchmarks with clear SKIP lines (66 scripts x 2 modes = 132).
+  internal benchmarks with clear SKIP lines (68 scripts x 2 modes = 136); historical M9 tree (66 scripts x 2 modes = 132).
 - `doc_check.sh` passes on the final tree after `v3/docs-final-sync`; keep it enabled in
   the gate. Use `V3_CHECK_DOCS=0` only for focused local code runs.
 - `Makefile.dep` is manually maintained; `make depend` is not run by these

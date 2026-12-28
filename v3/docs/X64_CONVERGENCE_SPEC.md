@@ -63,9 +63,16 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
   `coord/x64/`. G2e confirms the bounded M9 #4 `table_alloc_loop` slice is
   accepted (`1501500`/`299580`) with exact M8/M7/M6 regressions and honest #5
   `string_ops_loop`/`mixed_workload` rejects; artifacts
-  `v3/bench/results/x64_m9_*`, logs `coord/x64/bench_logs/m9_*`. Current tree counts 68 scripts / xi 22 / quick 66 / default 136
-  / ASan 69 files x2=138 (historical W2 candidate-alone
-  67/21/65/134/68x2=136; historical M8 merged tree
+  `v3/bench/results/x64_m9_*`, logs `coord/x64/bench_logs/m9_*`. Post-M9 fix
+  candidate-cycle verification prep (branch `v3/x64-postm9-fix-verify`, base
+  `4b43a13d`; new namespace `v3/verify_postm9_fix/`, verifier diff
+  `test/v3/xi_ssa_postm9_fix_diff.lua`, proof scaffold
+  `XI_SSA_POSTM9_FIX_PROOF.md` `STATUS=PREP_PENDING`; candidate W2 freeze
+  pending, verification prep only, no PASS/merge/push acceptance recorded)
+  planned counts are 70 scripts / xi 24 / quick 68 / default 140 /
+  ASan 71 files x2=142. Historical M9 merged integration tree counts remain
+  68 scripts / xi 22 / quick 66 / default 136 / ASan 69 files x2=138
+  (historical W2 candidate-alone 67/21/65/134/68x2=136; historical M8 merged tree
   66/20/64/132/67x2=134).
 - **Remaining blockers**: #2 general call-frame/whole-call fallback-deopt
   remains open (M8 resolves only the isolated effect-free pure-helper shape);

@@ -10,6 +10,8 @@
 数字标明为 **reported**（分支报告测量；最终集成树已由主代理完成 Docker 串行
 构建/门禁/matrix/crossbuild/ASan 验证，结果见 §3 与 `coord/STATUS.md`）。
 
+Post-M9 fix 候选周期验证准备（branch `v3/x64-postm9-fix-verify`，base `4b43a13d`）已建立 verifier-owned namespace `v3/verify_postm9_fix/`、独立 diff `test/v3/xi_ssa_postm9_fix_diff.lua`、proof scaffold `v3/docs/XI_SSA_POSTM9_FIX_PROOF.md`（`STATUS=PREP_PENDING`）；规划计数 **70 个脚本** / xi 24 / quick 68 / default 140 / ASan 71 文件×2=142。候选 W2 冻结待完成；本准备状态仅记录验证准备，无 PASS/合并/推送验收结论。
+
 XI-SSA M9 已由 W3 独立验证 `STATUS=PASS`，并由 lead 接受后合入 `v3-integ` 为当前集成头 `a2b7c0db`：W2 冻结候选 `bddb91d5a8564d6f7a1a071219d33ab090d0a456`（tree `e605ab9b9c1df94f765ccb109b88d6fd1d80e501`，branch `v3/x64-m9`，base `fc35335e1737dede025a9a77ef3993459f2ebd27`）；W3 分支 `v3/x64-m9-verify` final HEAD `d1ffb97d72ff9538197c6b265ab117b26a5a3bc5`（tree `911e5f9e740872eeff29cbb9295c06831a22cd9b`），W3 merge candidate `82036f62e1ceaf75d693a9dc8f8a96e220cf6abd` 保留候选 blob。批准范围仅 #4 bounded body-local fresh `TNEW` plain fixed array（`hbits==0`、fixed in-capacity keys、straight-line numeric loop、preceding-store forwarding；no escape/TDUP/dynamic keys/hash growth/calls/branches/PHIs with allocation/barriers/metamethods/strings/FFI/coroutines/varargs/child/nojit/ILOOP），`table_alloc_loop.lua` 未改（SHA-256 `11ad5d090a98f28ff2dd188270a7ef32e6338fb25faa0eb8184ff7554b69820e`）。proof `v3/docs/XI_SSA_M9_PROOF.md` SHA-256 `046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962`（`STATUS=PASS`）；track `coord/x64/m9_verify_track.md` SHA `7a729a7ba3505c889b473fceb51b353fd1ce70a69a016d4a5faf6f58f6e671d1`；独立验证/结果与 lead 远程集成复核见 §0、§3、`XI_SSA_M9_PROOF.md`、`coord/x64/m9_verify_logs/` 与 `coord/x64/lead_logs/m9_*.log`。
 
 入口索引与快速构建/兼容性说明见 [`../README.md`](../README.md)；设计边界见
@@ -1035,16 +1037,17 @@ XI-SSA M9 已由 W3 独立验证 `STATUS=PASS`，并由 lead 接受后合入 `v3
 - **M8 lead 最终集成复核**：clean build 同 binary `LuaJIT 2.1.1798373001` sha `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283` 0 warnings/errors；core `PASS xi_m8_verify_core failures=0`（M8 diff 425/0 双模式同 stdout SHA `76eba05b…ce0e`、trace 153/0、IR 138/0、source/docs 139/0、pre-S2 46/0、M7–M5 历史审计回归）；probe/entry-safety/aux full `run.sh` RC=0、doc_check 0、platform 72/0、seed PASS；gate selfhost+docs `ALL GATE CHECKS PASSED`；logs `coord/x64/lead_logs/m8_*.log`；W3 名称过滤漏掉的孤儿容器已记录并清除（`m8_cleanup.log`，mount/process 无残留），proof cleanup correction 见 `XI_SSA_M8_PROOF.md`。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：68 个脚本**（当前 M9 merged integration 计数：`v3-integ` `a2b7c0db` tree `911e5f9e`，base `fc35335e` + 冻结 W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier `xi_ssa_m9_diff.lua`；W3 独立验证 PASS 见 `XI_SSA_M9_PROOF.md`，lead 合并 `a2b7c0db` 并远程集成复核 PASS；历史 W2 候选单独 67 脚本/xi 21；历史 W3 M8 合并树计数 66 脚本/xi 20，已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 与 verifier `xi_ssa_m8_diff.lua` 已合入并经 W3 独立验证 PASS；历史候选单独计数 65 脚本/xi 19；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 22：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+- **`test/v3/*.lua`：70 个脚本**（Post-M9 fix 候选周期验证准备规划计数：branch `v3/x64-postm9-fix-verify`，base `4b43a13d`；候选 W2 冻结待完成，verification prep only，无 PASS/合并/推送验收结论；新 namespace `v3/verify_postm9_fix/`、verifier `xi_ssa_postm9_fix_diff.lua`、proof scaffold `XI_SSA_POSTM9_FIX_PROOF.md` `STATUS=PREP_PENDING` 已存在；历史 M9 merged integration 树 `v3-integ` `a2b7c0db` tree `911e5f9e` 计数保留 68 脚本/xi 22/quick 66/default 136/ASan 69 文件×2=138；历史 W2 候选单独 67 脚本/xi 21；历史 W3 M8 合并树计数 66 脚本/xi 20；历史候选单独计数 65 脚本/xi 19；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 24：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
   `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
   `xi_ssa_preload_diff`、`xi_ssa_m3`、`xi_ssa_m3_diff`、`xi_ssa_m4`、
   `xi_ssa_m4_diff`、`xi_ssa_m5`、`xi_ssa_m5_diff`、`xi_ssa_m6`、`xi_ssa_m6_diff`、
   `xi_ssa_m7`、`xi_ssa_m7_diff`、`xi_ssa_m8`、`xi_ssa_m8_diff`、
-  `xi_ssa_m9`（冻结 W2 候选）、`xi_ssa_m9_diff`（verifier-owned 独立 harness；W3 PASS `d1ffb97d`，lead merge `a2b7c0db`，lead 远程集成验证 68 scripts x2=136 PASS；历史 M7 实现自有测试与独立 verifier harness 均已验证合并；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
+  `xi_ssa_m9`（冻结 W2 候选）、`xi_ssa_m9_diff`（verifier-owned 独立 harness；W3 PASS `d1ffb97d`，lead merge `a2b7c0db`，lead 远程集成验证 68 scripts x2=136 PASS；历史 M7 实现自有测试与独立 verifier harness 均已验证合并；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks）、`xi_ssa_postm9_fix`（候选，冻结待完成）、`xi_ssa_postm9_fix_diff`（verifier-owned 独立 harness））。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 68×default/`-joff` = **136 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 66×2 = **132 次调用**。
+  `run_gc_tests.lua` 是包装器。Post-M9 fix 候选周期验证准备规划计数：默认 gate 运行 70×default/`-joff` = **140 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 68×2 = **136 次调用**；
+  ASan selector 71 文件×2 = **142 次调用**。历史 M9 merged integration 树计数保留 68×default/`-joff` = 136 次调用、quick 66×2 = 132 次调用、ASan 69 文件×2=138。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
   基准。历史 Preload 合并树（`a21c347`）远程全量实测 **53×2=106 次调用 RC=0、
   0 FAIL**（当时七个 xi 测试）；M3 候选分支核心测试与全量验证记录见

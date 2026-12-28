@@ -46,6 +46,13 @@ historical W2 candidate-alone count is 67/21/65/134/68×2=136; historical
 `v3-integ` tree **`74d3e9a4`** (M8 merge `17008d55`, W3 cleanup correction
 `2b186c5e`, lead docs `1693ccd5`, post-M8 G2d merge `9c0b8763`, G4 docs cleanup
 merge `74d3e9a4`) preserved M8 counts 66/20/64/132/67×2=134. Not #1092 consensus.
+Post-M9 fix candidate-cycle verification prep (branch `v3/x64-postm9-fix-verify`,
+base `4b43a13d`): new verifier namespace `v3/verify_postm9_fix/`, verifier-owned
+diff `test/v3/xi_ssa_postm9_fix_diff.lua`, and proof scaffold
+`v3/docs/XI_SSA_POSTM9_FIX_PROOF.md` (`STATUS=PREP_PENDING`); planned prep counts
+are **70 scripts / xi 24 / quick 68 / default 140 / ASan 71×2=142**. Candidate
+W2 freeze is pending; verification prep only, no PASS/merge/push acceptance
+claim is recorded here.
 This tree includes the enhancement, docs-sync, selfhost TCO/host-reentry merges,
 XI-SSA M0–M9/preload, standalone seed M0a/M0b/M0c, and platform policy Stage A/C
 history plus Stage B removal (obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/
@@ -165,7 +172,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 66 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 68 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -199,14 +206,17 @@ for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
 sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 ```
 
-Test counts at the current M9 merged integration tree (`v3-integ` `a2b7c0db`,
-tree `911e5f9e`; base `fc35335e` + frozen W2 candidate
-`xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier-owned `test/v3/xi_ssa_m9_diff.lua`;
-W3 independent verification PASS in `docs/XI_SSA_M9_PROOF.md`, track
-`coord/x64/m9_verify_track.md`, and lead remote integration validation in
-`coord/x64/lead_logs/m9_*.log`) are 68 scripts / xi 22 /
-quick 66 / default 136 invocations / ASan 69 files x2 = 138; historical M9
-candidate-alone count without verifier diff is 67/21/65/134/68x2=136.
+Post-M9 fix candidate-cycle verification prep planned counts (branch
+`v3/x64-postm9-fix-verify`, base `4b43a13d`; candidate W2 freeze pending,
+verification prep only, no PASS/merge/push acceptance recorded) are 70 scripts /
+xi 24 / quick 68 / default 140 invocations / ASan 71 files x2 = 142; the new
+verifier namespace `v3/verify_postm9_fix/`, verifier-owned
+`test/v3/xi_ssa_postm9_fix_diff.lua`, and proof scaffold
+`docs/XI_SSA_POSTM9_FIX_PROOF.md` (`STATUS=PREP_PENDING`) are present while
+candidate-owned `xi_ssa_postm9_fix.lua`/`XI_SSA_POSTM9_FIX.md` await freeze.
+Historical M9 merged integration counts remain 68 scripts / xi 22 / quick 66 /
+default 136 invocations / ASan 69 files x2 = 138; historical M9 candidate-alone
+count without verifier diff is 67/21/65/134/68x2=136.
 Historical verified M8 combined merged-tree counts were 66 scripts / xi 20 /
 quick 64 / default 132 invocations / ASan 67 files x2 = 134 (candidate-only
 65/19/63/130/66x2=132; historical M7 tree 64/18/62/128/65x2=130; historical M6
@@ -214,17 +224,22 @@ tree 62/16/60/124/63x2=126); runtime pass results are recorded in
 `XI_SSA_M9_PROOF.md`, `XI_SSA_M8_PROOF.md`, `XI_SSA_M7_PROOF.md` and
 `XI_SSA_M6_PROOF.md`:
 
-- `test/v3/*.lua`: **68 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 22 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
-  `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
-  `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
-  `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`,
-  `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`, `xi_ssa_m8_diff`,
-  `xi_ssa_m9` (frozen W2 candidate), `xi_ssa_m9_diff` (verifier-owned independent
-  harness). Two are internal benchmarks
-  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 68
-  x default/`-joff` (136 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 66 x2 (132) and skips
-  the benchmarks; ASan selector 69 files x2 = 138.
+- `test/v3/*.lua`: **70 scripts** (post-M9 fix candidate-cycle verification
+  prep planned count; candidate-owned `xi_ssa_postm9_fix.lua` awaits freeze) =
+  syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
+  ctfe 2, xi 24 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`,
+  `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`,
+  `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`,
+  `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`, `xi_ssa_m7`,
+  `xi_ssa_m7_diff`, `xi_ssa_m8`, `xi_ssa_m8_diff`, `xi_ssa_m9` (frozen W2
+  candidate), `xi_ssa_m9_diff` (verifier-owned independent harness),
+  `xi_ssa_postm9_fix` (candidate, freeze pending) and
+  `xi_ssa_postm9_fix_diff` (verifier-owned). Two are internal benchmarks
+  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 70
+  x default/`-joff` (140 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 68 x2 (136) and skips
+  the benchmarks; ASan selector 71 files x2 = 142. Historical M9 merged
+  integration tree counts remain 68 scripts / xi 22 / quick 66 / default 136 /
+  ASan 69 files x2 = 138.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print

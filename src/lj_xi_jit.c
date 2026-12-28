@@ -1122,8 +1122,6 @@ static void xi_emit_m8_getupval(jit_State *J, XIRecScratch *sc,
   const LXIR *hxi = NULL;
   TRef fn, uref, loaded;
   uint32_t uv;
-  if (!sc->m8hfn && in->def >= sc->ndefs)
-    lj_trace_err(J, LJ_TRERR_BADTYPE);
   if (in->def >= sc->ndefs || in->a != XI_NODEF || in->b != XI_NODEF)
     lj_trace_err(J, LJ_TRERR_BADTYPE);
   if (imm >= (uint32_t)sc->pt->sizeuv ||
@@ -1538,15 +1536,10 @@ static int xi_cmp_known(XIRecScratch *sc, const XIInsn *cmp, int *known_true)
 {
   const XICVal *ca = &sc->cv[cmp->a], *cb = &sc->cv[cmp->b];
   if (cmp->op >= XI_OP_LT && cmp->op <= XI_OP_GE) {
-    lua_Number a, b;
     if (ca->tag != XICV_NUM || cb->tag != XICV_NUM) return 0;
-    a = ca->num; b = cb->num;
-    switch (cmp->op) {
-    case XI_OP_LT: *known_true = (a < b); break;
-    case XI_OP_LE: *known_true = (a <= b); break;
-    case XI_OP_GT: *known_true = (a > b); break;
-    default: *known_true = (a >= b); break;
-    }
+    /* Both concrete values are numbers: use the same IR predicate as the
+    ** executor/runtime (GT = !(a <= b), GE = !(a < b) for unordered NaN). */
+    *known_true = lj_ir_numcmp(ca->num, cb->num, xi_cmp_irop(cmp->op));
     return 1;
   }
   if (cmp->op == XI_OP_EQ || cmp->op == XI_OP_NE) {
@@ -2355,6 +2348,10 @@ int lj_xi_jit_record_loop(jit_State *J)
   J->pc = bc + entry_pc;
   /* Snapshot #0: empty slot map at loop body entry. */
   lj_snap_add(J);
+#ifdef LUAJIT_ENABLE_CHECKHOOK
+  /* Pre-body volatile hookmask guard bound to snapshot #0. */
+  lj_record_emit_checkhook_guard(J);
+#endif
 
   /* Initial values of live header and body-entry PHIs from stack slots. */
 #define XI_LOAD_INIT_PHIS(blk_) do { \

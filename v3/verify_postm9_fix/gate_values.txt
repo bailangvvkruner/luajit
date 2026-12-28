@@ -1,0 +1,40 @@
+# LuaJIT v3 XI-SSA post-M9 fix frozen trace/gate expectation file.
+# Frozen for candidate commit 75deb7cc8eb7eac5dc1368228e997169b2dffa4b
+# (tree 930f9a3a35340f996d211f051eff7772ad354a10, relver 1798471361).
+# Default-build values are the unchanged frozen M9 table_alloc_loop defaults
+# (independently checked by the M9 historical trace/IR audits on the default
+# build). Checkhook values are measured from the actual checkhook clean build
+# and ordinary+XI IR audit (ordinary trace nins=35/nexit=5; XI trace
+# nins=38/nk=16/nexit=10, snapshot #0 pos=6 nslots=8; two complete volatile
+# hookmask guard chains per trace: entry rows 1-3 before first body effect and
+# loop-body copy rows 19-21 after IR_LOOP); no value is invented. core03_nan_known_branches is
+# the count of NaN cases in the candidate test's known constant-lane matrix
+# (3 per ordered operator). make_dep values record the actual BLD-02 direct
+# header dependencies added to src/Makefile.dep for each object target.
+schema=postm9-fix-gate-values-v1
+status=FROZEN
+workload=table_alloc_loop
+loop_patch_pc=5
+loop_entry_pc=6
+default_ir_instructions=32
+default_ir_nk=12
+default_mcode_bytes=410
+default_exit_count=10
+default_snapshot_count=10
+default_ir_loop=1
+default_ir_phi=5
+default_ir_tnew=2
+default_ir_aref=4
+default_ir_aload=0
+default_ir_astore=4
+checkhook_binary_version=LuaJIT 2.1.1798471361
+checkhook_binary_sha256=1a4305a0d89b17adb2e879ed7d91bce64376465a70de5e523754aa1f88715588
+checkhook_xload_count=2
+checkhook_band_mask=12
+checkhook_eq_guard_count=2
+checkhook_snapshot_pos=6
+checkhook_snapshot_nslots=8
+checkhook_hook_probe_checks=10
+core03_nan_known_branches=12
+make_dep_lj_xi_o=lj_strscan.h
+make_dep_lj_xi_jit_o=lj_state.h,lj_tab.h,lj_strscan.h
