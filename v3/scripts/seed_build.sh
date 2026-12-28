@@ -4,16 +4,19 @@
 # Build-time vs runtime boundary:
 #   * host repo LuaJIT (default src/luajit) runs v3/seed/ssa2c.lua to turn
 #     the guest source into deterministic immutable guest data C
-#     (default v3/seed/generated_guest.c);
+#     (default v3/seed/generated_guest.c; v3/seed/.gitignore covers all
+#     default generated/build outputs, while explicit env overrides win);
 #   * the generated guest data + generic v3/seed/vm_engine.c +
 #     v3/seed/seed_main.c + owned v3/kernel/*.c are compiled and linked only
 #     with the system C compiler; no host LuaJIT object, library or source
 #     header participates in the final ELF.
 #
 # Environment overrides:
-#   CC, MAKE, LUAJIT (host generator path), SEED_BIN (output path)
+#   CC, MAKE, LUAJIT (host generator path), SEED_BIN (output path; default
+#     v3/seed/lj3_seed, ignored by v3/seed/.gitignore)
 #   SEED_GUEST (default v3/seed/guest.lua), SEED_GEN (default
-#     v3/seed/generated_guest.c), SEED_GEN_SCRIPT (default v3/seed/ssa2c.lua)
+#     v3/seed/generated_guest.c; ignored by v3/seed/.gitignore),
+#     SEED_GEN_SCRIPT (default v3/seed/ssa2c.lua)
 #   SEED_META (optional metadata output path passed to generator --meta)
 #   SEED_PROG (optional M0c serialized program binary output path; generator
 #     --prog; emitted in SEED_REGEN=1 mode and cleaned on failure)

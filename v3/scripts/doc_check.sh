@@ -169,6 +169,9 @@ v3/README.md
 v3/docs/V3_STATUS.md
 v3/docs/V3_DESIGN.md
 v3/docs/CI_GATE.md
+v3/docs/C2_VERIFICATION.md
+v3/docs/X64_CONVERGENCE_SPEC.md
+v3/docs/X64_BENCH_BASELINE.md
 v3/docs/JIT_FALLBACK.md
 v3/docs/CTFE_PROTOTYPE.md
 v3/docs/SERIALIZER_ENVELOPE.md
@@ -183,8 +186,11 @@ v3/docs/XI_SSA_PRELOAD_PROOF.md
 v3/docs/XI_SSA_M3.md
 v3/docs/XI_SSA_M3_PROOF.md
 v3/docs/XI_SSA_M4.md
+v3/docs/XI_SSA_M4_PROOF.md
 v3/docs/XI_SSA_M5.md
+v3/docs/XI_SSA_M5_PROOF.md
 v3/docs/XI_SSA_M6.md
+v3/docs/XI_SSA_M6_PROOF.md
 v3/docs/XI_SSA_M7_PROOF.md
 v3/docs/XI_SSA_M8.md
 v3/docs/XI_SSA_M8_PROOF.md
@@ -197,7 +203,10 @@ v3/docs/SELFHOST_SEED_M0_PROOF.md
 v3/docs/SELFHOST_SEED_M0B.md
 v3/docs/SELFHOST_SEED_M0B_PROOF.md
 v3/docs/SELFHOST_SEED_M0C.md
+v3/docs/SELFHOST_SEED_M0C_PROOF.md
 v3/docs/PLATFORM_BASELINE.md
+v3/docs/PLATFORM_B_PROOF.md
+v3/docs/PLATFORM_C_PROOF.md
 v3/docs/PATTERN_REWRITE.md
 v3/docs/FFI_V3.md
 v3/docs/GLOBAL_PLUS.md
@@ -208,6 +217,7 @@ v3/selfhost/README.md
 v3/scripts/README.md
 v3/ctfe/README.md
 v3/serializer/README.md
+v3/seed/m0a_legacy/README.md
 "
 for rel in $REQUIRED_DOCS; do
   if [ -f "$ROOT/$rel" ]; then
@@ -216,6 +226,50 @@ for rel in $REQUIRED_DOCS; do
     fail_line "missing required V3 doc: $rel"
   fi
 done
+
+section "seed ignore and .relver hygiene"
+SEED_IGNORE="$ROOT/v3/seed/.gitignore"
+if [ -f "$SEED_IGNORE" ]; then
+  echo "PASS seed ignore file exists: v3/seed/.gitignore"
+  for pat in 'generated_guest*.c' 'generated_guest_meta.c' \
+             'generated_guest*.vmprog' 'generated_seed*.c' \
+             'lj3_seed' 'lj3_seed_asan' '*.o'; do
+    if grep -Fxq -- "$pat" "$SEED_IGNORE"; then
+      echo "PASS seed ignore rule: $pat"
+    else
+      fail_line "missing seed ignore rule in v3/seed/.gitignore: $pat"
+    fi
+  done
+  if grep -v '^[[:space:]]*#' "$SEED_IGNORE" | \
+       grep -Eq '(^|/)\.relver([[:space:]]|$)'; then
+    fail_line "v3/seed/.gitignore must not ignore .relver (tracked archive template; only numeric .relver is forbidden)"
+  else
+    echo "PASS seed .relver not ignored (tracked git-archive template preserved; only numeric .relver forbidden)"
+  fi
+else
+  fail_line "missing seed ignore file: v3/seed/.gitignore"
+fi
+for rel in v3/seed/generated_guest.c v3/seed/generated_guest.c.tmp \
+           v3/seed/generated_guest_meta.c v3/seed/generated_guest_meta.c.tmp \
+           v3/seed/generated_guest.vmprog v3/seed/generated_guest.vmprog.tmp \
+           v3/seed/generated_seed.c v3/seed/generated_seed.c.tmp \
+           v3/seed/lj3_seed v3/seed/lj3_seed_asan; do
+  if grep -Fq -- "$rel" "$ROOT/v3/seed/verify_m0b/verify_m0b.sh" 2>/dev/null; then
+    echo "PASS verify_m0b hygiene path coverage: $rel"
+  else
+    fail_line "verify_m0b hygiene check missing seed artifact path: $rel"
+  fi
+done
+if [ -f "$ROOT/.relver" ] && [ "$(cat "$ROOT/.relver" 2>/dev/null)" = '$Format:%ct$' ]; then
+  echo "PASS tracked .relver archive template intact: \$Format:%ct\$"
+else
+  fail_line "tracked .relver must remain the git-archive template \$Format:%ct\$ (not numeric/materialized)"
+fi
+if grep -Fxq '/.relver export-subst' "$ROOT/.gitattributes" 2>/dev/null; then
+  echo "PASS .gitattributes marks /.relver export-subst"
+else
+  fail_line "missing /.relver export-subst rule in .gitattributes"
+fi
 # Candidate-owned M7 implementation doc: required once frozen manifest is filled;
 # narrowly exempt only on the prep branch while manifest placeholders remain.
 if [ -f "$ROOT/v3/docs/XI_SSA_M7.md" ]; then

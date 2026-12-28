@@ -8,7 +8,10 @@ this is a runnable vertical slice of syntax, GC, pattern, JIT, FFI, debug,
 self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
-Current integration branch is `v3-integ` at code/merge head
+Current integration branch is `v3-integ` at tree head
+`e34641fa286813188e0bf07a12f337d430718778` (tree
+`d9704fd780c65f01ec29766b5b0abf505d112eba`, lead final G2e/M9 docs closeout;
+org 98 refs; M9+G2e closed), with code/merge head
 `a2b7c0dbba48ceab6b6445d8817bd5484d700b33` (tree
 `911e5f9e740872eeff29cbb9295c06831a22cd9b`), after lead accepted W3's exact-SHA
 `STATUS=PASS` and merged `v3/x64-m9-verify` into `v3-integ` with `--no-ff`
@@ -31,7 +34,9 @@ follow-up; low-load shared-host indicative only, no speedup/C4/
 default-promotion/full-3.0 claim; artifacts `v3/bench/results/x64_m9_*`, logs
 `coord/x64/bench_logs/m9_*`, report `coord/x64/bench.md`). The current
 integration code head remains `a2b7c0db`; current integration tree head after
-those follow-up merges is `8a00ebcd`.
+those follow-up merges and lead final docs closeout is
+`e34641fa286813188e0bf07a12f337d430718778` (tree
+`d9704fd780c65f01ec29766b5b0abf505d112eba`; org 98 refs; M9+G2e closed).
 Current integration counts are 68 scripts / xi 22 / quick 66 / default 136 / ASan
 69×2=138 (candidate test `xi_ssa_m9.lua` + verifier-owned `xi_ssa_m9_diff.lua`);
 historical W2 candidate-alone count is 67/21/65/134/68×2=136; historical
@@ -140,7 +145,10 @@ reported validation provenance, and detailed remaining gaps.
 
 Prerequisites: Linux, `bash`, GNU `make`, a C compiler (`gcc` or `clang`),
 coreutils `timeout`, and `git` for version derivation (or a pre-materialized
-numeric `.relver`). No network access is needed except to install toolchains.
+numeric `.relver`). The tracked repo-root `.relver` is the git-archive
+template `$Format:%ct$`, not a generated numeric artifact; only numeric/
+materialized `.relver` is forbidden to commit. No network access is needed
+except to install toolchains.
 When sharing a builder host, wrap invocations in an external lock/timeout
 (for example `flock /path/to/run.lock ...`); scripts are serial internally and
 only `make` uses `-j$V3_JOBS`.
@@ -168,8 +176,10 @@ V3_CHECK_LJ2=1 ./v3/scripts/gate.sh ./src/luajit
 ./src/luajit test/v3/ctfe_core.lua && ./src/luajit -joff test/v3/ctfe_memory.lua
 ./src/luajit v3/tests/jit_fallback_budget.lua
 LUAJIT=./src/luajit sh v3/selfhost/run_tests.sh
-SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh  # standalone seed M0b/M0c + kernel/GC checks
+SEED_CHECK_ASAN=1 bash v3/scripts/seed_check.sh  # standalone seed M0b/M0c + kernel/GC checks (builds under $WORK)
 bash v3/seed/test_m0c_loader.sh                  # M0c external program loader tests (built seed)
+# Seed outputs (generated_guest*.c/.vmprog, lj3_seed*) are covered by
+# v3/seed/.gitignore; `make -C v3/seed clean` removes any explicit-path leftovers.
 bash v3/seed/verify_m0b/verify_m0b.sh            # independent M0b verifier (H-T1..H-T8)
 # historical M0a verifier (base e6e9477 snapshot only): v3/seed/verify/verify_seed.sh
 
@@ -237,7 +247,9 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
   Global+ numeric dump).
 - **Versioning**: no official 3.0 version is claimed; builds report
   `2.1.<commit-epoch>` (scripts refuse `ROLLING`/unexpanded `.relver` in
-  isolated copies).
+  isolated copies; the tracked repo-root `.relver` remains the git-archive
+  template `$Format:%ct$`, and only numeric/materialized `.relver` is
+  forbidden to commit).
 - **Syntax/bytecode**: v3-only syntax extensions are additive; ordinary source
   dumps remain `BCDUMP_VERSION` 2 and append-only. Dumps using extended
   opcodes set `BCDUMP_F_EXT` and require a v3-aware loader; old v3 loaders

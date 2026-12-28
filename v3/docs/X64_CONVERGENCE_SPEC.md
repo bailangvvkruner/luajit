@@ -7,8 +7,12 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
 
 ## Current status snapshot (post-M9; authoritative pointer for this spec)
 
-- **Current integration**: `v3-integ` = `a2b7c0dbba48ceab6b6445d8817bd5484d700b33`
-  (tree `911e5f9e740872eeff29cbb9295c06831a22cd9b`); lead accepted W3 exact-SHA
+- **Current integration**: `v3-integ` tree head =
+  `e34641fa286813188e0bf07a12f337d430718778` (tree
+  `d9704fd780c65f01ec29766b5b0abf505d112eba`, lead final G2e/M9 docs closeout;
+  org 98 refs; M9+G2e closed), code/merge head =
+  `a2b7c0dbba48ceab6b6445d8817bd5484d700b33` (tree
+  `911e5f9e740872eeff29cbb9295c06831a22cd9b`); lead accepted W3 exact-SHA
   M9 `STATUS=PASS` and merged `v3/x64-m9-verify` (HEAD
   `d1ffb97d72ff9538197c6b265ab117b26a5a3bc5`, tree `911e5f9e...`) `--no-ff` into
   `v3-integ`, candidate blobs preserved, integ clean. W2 frozen candidate is
@@ -26,7 +30,9 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
   lead, W3 verification N/A for bench/docs-only, low-load shared-host
   indicative only, no speedup/C4/default/full-3.0 claim). Current integration
   code head remains `a2b7c0db`; current integration tree head after follow-ups
-  is `8a00ebcd`.
+  and lead final docs closeout is
+  `e34641fa286813188e0bf07a12f337d430718778` (tree
+  `d9704fd780c65f01ec29766b5b0abf505d112eba`; org 98 refs; M9+G2e closed).
   Historical integration head `74d3e9a4` (M8 merge `17008d55` + W3
   cleanup-correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge
   `9c0b8763` + G4 docs-cleanup merge `74d3e9a4` + lead docs; M8 frozen

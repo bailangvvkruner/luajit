@@ -42,8 +42,11 @@ echo "date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # ---------------------------------------------------------------------------
 # 0. Snapshot hygiene / presence
 # ---------------------------------------------------------------------------
-for f in v3/seed/generated_guest.c v3/seed/generated_seed.c v3/seed/lj3_seed \
-         v3/seed/lj3_seed_asan v3/seed/generated_guest.c.tmp v3/seed/generated_seed.c.tmp; do
+for f in v3/seed/generated_guest.c v3/seed/generated_guest.c.tmp \
+         v3/seed/generated_guest_meta.c v3/seed/generated_guest_meta.c.tmp \
+         v3/seed/generated_guest.vmprog v3/seed/generated_guest.vmprog.tmp \
+         v3/seed/generated_seed.c v3/seed/generated_seed.c.tmp \
+         v3/seed/lj3_seed v3/seed/lj3_seed_asan; do
   if [ -e "$ROOT/$f" ]; then fail "prebuilt artifact present in candidate snapshot: $f"; else pass "no prebuilt $f in snapshot"; fi
 done
 for f in v3/docs/SELFHOST_SEED_M0B.md v3/seed/guest.lua v3/seed/guest_alt.lua \
