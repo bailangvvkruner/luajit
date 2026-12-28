@@ -21,8 +21,8 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
 - No dedicated-hardware performance claim is made. Functional smoke evidence
   lives outside the repository under `/workspace/luajit3/coord/x64/bench_logs/`
   (`bench_smoke.log` for the initial W1 smoke, `c1_*.log` for the W1b C1
-  runs, `m6_*.log` for the post-M6 G2b follow-up, and `m7_*.log` for the
-  post-M7 G2c follow-up); the low-load
+  runs, `m6_*.log` for the post-M6 G2b follow-up, `m7_*.log` for the
+  post-M7 G2c follow-up, and `m8_*.log` for the post-M8 G2d follow-up); the low-load
   shared-builder timing runs and their raw TSV/meta/
   summary/digest files are recorded under `v3/bench/results/` and summarized
   below with explicit host/load caveats.
@@ -57,12 +57,13 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
   rejected the shape; M6 effect-safe raw table-store loop JIT accepts it.
 - `v3/bench/table_alloc_loop.lua` — per-iteration local table allocation,
   writes, and read-back; separates allocation from store-to-existing-table.
-  M2 supports it; closed M5/M6/M7 XI JIT reject this loop shape (M7 rejects
-  with its coercion/table-store loop eligibility message).
+  M2 supports it; closed M5/M6/M7/M8 XI JIT reject this loop shape (M8 uses
+  the active helper-call/coercion/table-store eligibility literal).
 - `v3/bench/call_helper_loop.lua` — numeric loop calling a local Lua helper
-  through an upvalue; isolates the helper-call blocker. M2 compiles the call
-  but falls back/deopts when the helper is not an XI wrapper; closed
-  M5/M6/M7 XI JIT reject calls inside the loop.
+  through an upvalue; isolates the helper-call blocker. M2 historically
+  fell back/deopted and M5/M6/M7 XI JIT rejected calls inside the loop; M8
+  accepts the bounded effect-free pure-helper slice (see M8/G2d below),
+  while general/effectful call shapes remain outside the closed subset.
 - `v3/bench/string_ops_loop.lua` — bounded string concatenation + length loop
   (`CAT` + `LEN`, no `string.format`/global/CALL confound); deterministic
   checksum depends on every generated length.
@@ -852,7 +853,7 @@ default promotion, full-3.0, speedup, or C4 claim is made. W1 self-run
 evidence was reviewed and merged by lead; W3 review is not applicable to
 this bench/docs-only follow-up.
 
-## M8 gate result (pure-helper call slice; W1 post-M8 timing follow-up pending)
+## M8 gate result (pure-helper call slice; W1 post-M8 G2d follow-up recorded)
 
 M8 (bounded #2 helper Lua call in an effect-free outer loop with a pure
 numeric helper; frozen candidate `b9129a0827ade4ea739e86346712b29415dda8bf`,
@@ -895,7 +896,135 @@ Remaining ranked blockers after M8: #2 general helper-call / whole-call
 fallback-deopt (only the isolated effect-free pure-helper shape is resolved),
 #4 per-iteration local table allocation/GC escape, and #5 string `CAT`/`LEN`.
 W1's post-M8 benchmark/timing follow-up (G2d, per
-`coord/x64/m8_bench_gate.md`) remains pending; it must use the unchanged
-workload/driver/schema, new `x64_m8_*` artifacts and `m8_*` logs, record host
-load, and make no speedup/C4/default-promotion claim. No default promotion,
+`coord/x64/m8_bench_gate.md`) is recorded below with unchanged
+workload/driver/schema, new `x64_m8_*` artifacts and `m8_*` logs, host load
+recording, and no speedup/C4/default-promotion claim. No default promotion,
 full-3.0, or C4 claim is made.
+
+### W1 G2d post-M8 benchmark/timing follow-up (2026-12-28)
+
+- **Identity/scope**: worktree `/workspace/luajit3/wt_x64_bench_m8`, branch
+  `v3/x64-bench-m8`, base `1693ccd5` (M8 candidate `b9129a08`, merge
+  `17008d55`, W3 cleanup correction `2b186c5e`). Changed only
+  `v3/bench/results/x64_m8_*` artifacts and this documentation; workload,
+  driver, `x64_perf.sh`, schema, source, and tests are unchanged
+  (`call_helper_loop.lua` SHA-256
+  `5b76ca755c99db98b7b28359f940323f84e8886f21670a83dd62a45d9b794431`,
+  identical to M7).
+- **Build identity**: clean remote build with `LJ3_RELVER=1798373001` in
+  workspace `luajit3_x64_bench_m8`, 0 warnings/errors:
+  `LuaJIT 2.1.1798373001 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/`,
+  SHA-256
+  `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283`
+  (matches lead/W3 merged-build identity). Isolated reference clean build
+  from `/workspace/luajit3/base` `b82d612f` in workspace
+  `luajit3_x64_bench_m8_ref` (`.relver=1795877850`), 0 warnings/errors:
+  `LuaJIT 2.1.1795877850`, SHA-256
+  `36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998`.
+  All remote commands used `owbuild.py` on the x64 Docker builder under
+  `flock /workspace/luajit3/run.lock` with internal `timeout`; no local
+  compile/tests, no CNB/tokens/push.
+- **Host conditions**: shared 16-CPU x64 Docker host; precheck load
+  `0.04 0.19 0.75 1/307 28470`; timing before `0.45 0.29 0.73 1/312 31540`
+  and after `0.46 0.31 0.73 1/311 2916`; no concurrent running container
+  observed. Timing is **low-load shared-host indicative only**.
+- **Repo artifacts**: `v3/bench/results/x64_m8_quick.tsv`,
+  `x64_m8_quick_summary.txt`, `x64_m8_timing.tsv`,
+  `x64_m8_timing_summary.txt`, `x64_m8_meta.txt`, `x64_m8_digests.txt`.
+  Logs only under `/workspace/luajit3/coord/x64/bench_logs/`:
+  `m8_host_precheck.log`, `m8_ref_sync.log`, `m8_ref_build.log`,
+  `m8_sync.log`, `m8_build.log`, `m8_quick.log`, `m8_standalone.log`,
+  `m8_timing_host_before.log`, `m8_timing.log`,
+  `m8_timing_host_after.log`, `m8_probe.log`, `m8_cleanup.log`.
+- **Run counts matched pre-registered predictions**:
+  `QUICK=1` `runs=108 ok=62 skip=46 fail=0`, `RESULT=PASS`;
+  `QUICK=0 REPEAT=3` `runs=324 ok=186 skip=138 fail=0`, `RESULT=PASS`;
+  every OK row `verify=ok`, no `FAIL` rows; all reference XI rows honest
+  `SKIP jit_xi_unavailable`.
+- **M8 helper-call gate (`call_helper_loop`, unchanged workload)**:
+  - standalone default and `-joff` `n=1000` PASS checksum `46686`,
+    `n=500000` PASS checksum `23316951`; driver rows exact in all modes and
+    repeats (smoke n=1000 `46686`, timing n=500000 `23316951`).
+  - M2 `cur.xi_interp.jit` and `.joff`: `compiled=1 rejected=0 fallbacks=0
+    midfallbacks=0 deopts=0 executed=1 reused=0`, `xi_insns=26015` (smoke) /
+    `13000015` (timing), deterministic identical both modes and all repeats,
+    strictly above the M7 fallback baseline 18; `.jit` default-JIT
+    interaction `jit_trace_aborts=0 jit_blacklisted=0 jit_penalties=0` with
+    no default trace started (`jit_started=0 jit_compiled=0 trace_count=0`).
+  - XI JIT `cur.xi_jit.jit`: `compile_attempts=1 rejections=0 trace_built=1
+    trace_aborts=0 jit_on=1 jit_started=1 jit_compiled=1 jit_aborted=0
+    blacklisted=0 penalties=0 jit_links_loop=1 jit_links_total=1
+    trace_count=1 ir_instructions=41 mcode_bytes=368`, stable across quick
+    and all 3 timing repeats; `cur.xi_jit.joff`: accepted compile
+    (`compile_attempts=1 rejections=0 trace_built=0 trace_aborts=0`) with
+    all `jit_on/started/compiled/aborted/links/trace/ir/mcode=0`.
+  - Default `cur.jit` retains `trace_count=2 ir_instructions=45
+    mcode_bytes=414 jit_started=1 jit_compiled=1 jit_aborted=0
+    blacklisted=0 penalties=0 jit_links_loop=1 jit_links_total=1`; `cur.joff`
+    all JIT counters zero; reference default rows exact; raw IR/guard/
+    snapshot audit remains W3/lead-owned (`v3/docs/XI_SSA_M8_PROOF.md`).
+  - Indicative `call_helper_loop` `exec_wall_sec` min / median / repeats for
+    `cur.jit` `0.002080 / 0.002123` (`0.002080,0.002123,0.002279`),
+    `ref.jit` `0.001676 / 0.002125` (`0.001676,0.002213,0.002125`),
+    `cur.xi_interp.jit` `0.068140 / 0.068217` (`0.068140,0.068217,0.074721`),
+    `cur.xi_interp.joff` `0.068164 / 0.068171` (`0.068164,0.068171,0.068257`),
+    `cur.xi_jit.jit` `0.001170 / 0.001183` (`0.001170,0.001183,0.001268`),
+    `cur.xi_jit.joff` `0.010660 / 0.013664`
+    (`0.010660,0.013664,0.013720`), `cur.joff` `0.011174 / 0.011282`,
+    `ref.joff` `0.009365 / 0.010642`. M2 now runs the full 13,000,015-insn
+    loop in the sidecar with zero fallback rather than restarting original
+    bytecode after 18 insns; shared-host values are indicative only and not a
+    speedup/C4/default-promotion claim.
+- **Retained regressions**: `table_store_loop` exact `49906`/`9999864` with
+  M2 zero fallback `xi_insns=16016/3200016` and XI JIT `trace_built=1
+  links_loop=1 trace_count=1 ir=37 mcode=313`; `fallback_coercion` exact
+  `500500`/`249125` with M2 zero fallback `xi_insns=10015/5000015` and XI JIT
+  `trace_built=1 links_loop=1 trace_count=1 ir=29 mcode=401`; `numeric_loop`
+  `1498497`/`992237507` (`xi_insns=15015/75000015`, XI JIT `ir=27 mcode=205`);
+  `table_read_loop` `1001000`/`993000` (`10015/10000015`, `ir=27 mcode=260`);
+  `branch_phi_loop` `1502500`/`2489500` (`21016/21000016`, `ir=21 mcode=180`);
+  all accepted `-joff` rows compile with no trace and exact checksums.
+- **Honest rejects retained**: `table_alloc_loop` (#4) default/ref/M2 exact
+  `1501500`/`299580` with M2 zero fallback `xi_insns=19016/3800016`, XI
+  JIT both modes `SKIP` with M8 literal
+  `xi_jit_rejected_XI_IR_is_not_eligible_for_M8_helper-call/coercion/table-store_loop_JIT`
+  (`attempts=1 rejections=1 trace_built=0 trace_aborts=0`, links/trace/ir/
+  mcode zero); `string_ops_loop` (`4893`/`688895`) and `mixed_workload`
+  (`10072`/`5252381`, `cur.jit` quick `trace_count=2 ir=74 mcode=878`,
+  timing `trace_count=3 ir=116 mcode=1403`) remain `SKIP` lowerer
+  `unsupported_bytecode_opcode` / `xi_jit_rejected_unsupported_bytecode_opcode`
+  rejects (`attempts=1 rejections=1 trace_built=0 trace_aborts=0`). The
+  `mixed_workload` quick XI-JIT `.jit` SKIP row `trace_count=1 ir=8
+  mcode=103` is unchanged process-local residue with `trace_built=0`, not an
+  XI trace; timing repeats are `0/0/0`. No reject was widened.
+- **Default/reference unchanged vs M7**: 72 quick and 216 timing default/
+  reference rows compare with 0 static drift after excluding timing/memory/
+  engine-version fields; only `call_helper_loop` M2/XI-JIT acceptance rows and
+  the `table_alloc_loop` active M8 reject literal differ as expected.
+- **Indicative min `exec_wall_sec`** (3 repeats, low-load shared host; **not**
+  a speedup claim; `xi_interp` = `cur.xi_interp.jit`, `xi_jit` =
+  `cur.xi_jit.jit`):
+
+  | workload | ref.jit | cur.jit | ref.joff | cur.joff | xi_interp | xi_jit |
+  |---|---:|---:|---:|---:|---:|---:|
+  | `numeric_loop` | 0.016280 | 0.016293 | 0.040065 | 0.039967 | 0.216319 | 0.022996 |
+  | `table_read_loop` | 0.001123 | 0.001140 | 0.006389 | 0.006805 | 0.027122 | 0.001158 |
+  | `fallback_coercion` | 0.005035 | 0.004693 | 0.009088 | 0.008720 | 0.018763 | 0.005250 |
+  | `mixed_workload` | 0.009482 | 0.010192 | 0.013416 | 0.013335 | SKIP | SKIP |
+  | `branch_phi_loop` | 0.000916 | 0.001350 | 0.012162 | 0.013055 | 0.055616 | 0.000741 |
+  | `table_store_loop` | 0.001876 | 0.001862 | 0.004620 | 0.005569 | 0.010799 | 0.001236 |
+  | `table_alloc_loop` | 0.000446 | 0.000491 | 0.009031 | 0.011389 | 0.016511 | SKIP |
+  | `call_helper_loop` | 0.001676 | 0.002080 | 0.009365 | 0.011174 | 0.068140 | 0.001170 |
+  | `string_ops_loop` | 0.012810 | 0.009174 | 0.011850 | 0.012465 | SKIP | SKIP |
+
+  Use raw TSV/summary for all repeats, medians, CPU times, and host caveats;
+  shared-host ratios are not performance evidence.
+- **Cleanup/checks**: remote cleanup log `m8_cleanup.log` shows
+  `NO_CONTAINERS_REMOVED`, `NO_RUNNING_CONTAINERS_MOUNTED_ON_OUR_WORKSPACES`,
+  `NO_ALL_CONTAINERS_MOUNTED_ON_OUR_WORKSPACES`, `NO_MATCHING_PROCESSES`,
+  `REMOTE_TMP_FILES=0`, `DOCKER_MATCHING=NONE`, `PS_MATCHING=NONE`,
+  `CLEANUP_DONE`; no orphan container/process remains. Local checks after
+  edits: `doc_check.sh` `failures=0` / `DOC CHECK PASSED`, `bash -n` shell
+  scripts, `git diff --check`, clean worktree; no binary/object/temp residue.
+  W1 self-run evidence is not independent W3 verification; lead review/merge
+  remains required.
