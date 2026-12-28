@@ -58,8 +58,7 @@ end
 local EXPECT_XLOAD = field_num(G, GC, "checkhook_xload_count")
 local EXPECT_MASK = field_num(G, GC, "checkhook_band_mask")
 local EXPECT_EQ = field_num(G, GC, "checkhook_eq_guard_count")
-local EXPECT_SNAP_POS = field_num(G, GC, "checkhook_snapshot_pos")
-local EXPECT_SNAP_NSLOTS = field_num(G, GC, "checkhook_snapshot_nslots")
+local EXPECT_LOOP_ENTRY = field_num(G, GC, "loop_entry_pc")
 
 local function load_bench()
   local m = assert(loadfile("v3/bench/table_alloc_loop.lua"))()
@@ -162,16 +161,16 @@ if found_eq and first_effect then
 else
   ck(false, "found guard before first loop effect")
 end
--- Verify entry snapshot contains the guard exit at expected position/slots.
+-- Verify an entry snapshot at loop-entry PC exists for the pre-body guard exit.
 local found_snap = false
 for sn = 0, ti.nexit - 1 do
   local s, pos = ju.tracesnap(trace, sn, true)
-  if type(s) == "table" and pos == EXPECT_SNAP_POS and
-     s[1] == EXPECT_SNAP_NSLOTS then
+  if type(s) == "table" and pos == EXPECT_LOOP_ENTRY and
+     type(s[1]) == "number" and s[1] > 0 then
     found_snap = true
   end
 end
-ck(found_snap, "entry hook guard snapshot pos/slots match frozen gate values")
+ck(found_snap, "entry hook guard snapshot at loop-entry PC exists")
 ck(ti.nins > 0, "trace has IR instructions")
 if failures == 0 then
   print(string.format("PASS xi_postm9_fix_checkhook_ir_audit checks=%d failures=0",

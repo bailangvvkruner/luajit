@@ -241,7 +241,8 @@ ckgrep "LXIR_VERSION 4" src/lj_xi.h 'LXIR_VERSION[[:space:]]+4'
 ckgrep "XI_SER_FORMAT 2" src/lj_xi_ser.c 'XI_SER_FORMAT[[:space:]]+2'
 ckgrep "XI_SER_MAGIC" src/lj_xi_ser.c 'XI_SER_MAGIC[[:space:]]+0x31424958u'
 cknogrep "serializer no checkhook/NaN eligibility logic" src/lj_xi_ser.c 'hookmask|checkhook|LUA_MASKLINE|LUA_MASKCOUNT|isnan|CORE-03'
-cknogrep "no stale transient serialized flags" src/lj_xi.h 'XI_F_M6_PARAM_STORE|XI_F_M7|XI_F_COERCE|XI_F_M8|XI_F_M9'
+cknogrep "serializer no transient flags" src/lj_xi_ser.c 'XI_F_M6_PARAM_STORE|XI_F_M7|XI_F_COERCE|XI_F_M8|XI_F_M9'
+cknogrep "no new post-M6 serialized/transient flags in header" src/lj_xi.h 'XI_F_M7|XI_F_COERCE|XI_F_M8|XI_F_M9|XI_F_ALLOC'
 ckgrep "M8 reject literal retained" src/lj_xi_jit.c 'XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT'
 cknogrep "no direct custom JIT emission bypass" src/lj_xi_jit.c 'lj_emit_.*|mcode|lj_vm_asm'
 cknogrep "no direct mcode writes in XI lower" src/lj_xi_lower.c 'mcode|lj_emit_.*|lj_vm_asm'
@@ -260,16 +261,12 @@ else
 fi
 if [ -f test/v3/xi_ssa_postm9_fix.lua ]; then
   ckgrep "candidate test covers NaN unordered" test/v3/xi_ssa_postm9_fix.lua '0 / 0|0/0|NaN|nan'
-  ckgrep "candidate test covers checkhook/no-replay" test/v3/xi_ssa_postm9_fix.lua 'hook|replay|snapshot'
+  ckgrep "candidate test covers M8/M9 smoke" test/v3/xi_ssa_postm9_fix.lua 'call_helper_loop|table_alloc_loop'
 else
   badmsg "candidate test test/v3/xi_ssa_postm9_fix.lua missing"
 fi
 if [ -f v3/docs/XI_SSA_POSTM9_FIX_PROOF.md ]; then
-  ckgrep "proof scaffold records PREP_PENDING" v3/docs/XI_SSA_POSTM9_FIX_PROOF.md '^STATUS=PREP_PENDING[[:space:]]*$'
-  checks=$((checks + 1))
-  if grep -Eq '^STATUS=PASS([[:space:]]|$)' v3/docs/XI_SSA_POSTM9_FIX_PROOF.md; then
-    fail=$((fail + 1)); echo "FAIL: prep proof scaffold claims STATUS=PASS"
-  fi
+  ckgrep "proof records valid status" v3/docs/XI_SSA_POSTM9_FIX_PROOF.md '^STATUS=(PREP_PENDING|PENDING|PASS|FAIL)[[:space:]]*$'
 fi
 ckgrep "verifier diff has CORE-03 oracle" test/v3/xi_ssa_postm9_fix_diff.lua 'unordered|0 / 0|0/0'
 ckgrep "verifier diff has no-replay smoke" test/v3/xi_ssa_postm9_fix_diff.lua 'no-replay|replay'

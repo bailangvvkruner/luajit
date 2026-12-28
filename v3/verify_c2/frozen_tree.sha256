@@ -1,11 +1,13 @@
-# C2 current-tree snapshot manifest (refreshed by verifier-fix; NOT a historical M0-M5 candidate freeze).
+# C2 current-tree snapshot manifest (refreshed by W3 post-M9 fix verification; NOT a historical M0-M5 candidate freeze).
 # For a frozen candidate use an explicit per-candidate manifest via C2_MANIFEST=/path or arg1.
 1a6ce40be51c695b64a2449ac97bfab9097ddecdb635396c70d89355f8488bfa  src/lj_xi.h
 5d7dbf9b585610f78ac5893544d83ba753c47eb256a69f4bea5c309dc32af646  src/lj_xi.c
 381e219109abdab2a550fc6c79ba04a753c093f85da5f30d9e38994b0b613408  src/lj_xi_lower.c
 72f0de945c23fc295fb712e25dd20b186e4dca70c54a1ce0ea08fbe0d1c5a43a  src/lj_xi_ser.c
-f5260df9e352091029ce80dd2ff72ebbe34c152bcd69b4c32df7dae7e5c7fe70  src/lj_xi_jit.c
-dedfd6900cee0f9d6c031665c31b594e7734252ace563bed1afe9aaf586db5e8  src/lj_record.c
+bef6d3588fb7a95d4615c49e84b81ef9b8c6715c26050b442658860d856832bc  src/lj_xi_jit.c
+8c1311e1d614a385cc0545d6d9a2ede246b97fc004c99a359c6a11c019ba96b4  src/lj_record.c
+39aa2793724dcdaf471ece5645f68535e9d3aa5d8de89e134eda4ec30dd2623d  src/lj_record.h
+a7737b83fe2c2f25cba87e01c81de8e3f2385b0e044d61223e05c5378a1930f0  src/Makefile.dep
 6115ce9e1c686db6aa6d30024274200b4e3d54a3c7b4d719ac405d5b4eab5530  src/lj_trace.c
 9194b66b1c2ab3abaf1b851d96c033c76233778853212acde44b063568f18200  src/lj_jit.h
 f436433c11e59e95d199d27a86f5f594074da11170a96f75894f1fe8395887ac  src/Makefile
