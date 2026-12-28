@@ -4,7 +4,10 @@
 # Default-build values are the unchanged frozen M9 table_alloc_loop defaults
 # (independently checked by the M9 historical trace/IR audits on the default
 # build). Checkhook values are measured from the actual checkhook clean build
-# and ordinary+XI IR audit; no value is invented. core03_nan_known_branches is
+# and ordinary+XI IR audit (ordinary trace nins=35/nexit=5; XI trace
+# nins=38/nk=16/nexit=10, snapshot #0 pos=6 nslots=8; two complete volatile
+# hookmask guard chains per trace: entry rows 1-3 before first body effect and
+# loop-body copy rows 19-21 after IR_LOOP); no value is invented. core03_nan_known_branches is
 # the count of NaN cases in the candidate test's known constant-lane matrix
 # (3 per ordered operator). make_dep values record the actual BLD-02 direct
 # header dependencies added to src/Makefile.dep for each object target.

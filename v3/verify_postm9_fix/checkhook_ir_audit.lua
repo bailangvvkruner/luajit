@@ -52,6 +52,8 @@ local EXPECT_XLOAD = field_num(G, GC, "checkhook_xload_count")
 local EXPECT_MASK = field_num(G, GC, "checkhook_band_mask")
 local EXPECT_EQ = field_num(G, GC, "checkhook_eq_guard_count")
 local EXPECT_LOOP_ENTRY = field_num(G, GC, "loop_entry_pc")
+local EXPECT_SNAP_POS = field_num(G, GC, "checkhook_snapshot_pos")
+local EXPECT_SNAP_NSLOTS = field_num(G, GC, "checkhook_snapshot_nslots")
 
 local function load_bench()
   local m = assert(loadfile("v3/bench/table_alloc_loop.lua"))()
@@ -85,12 +87,7 @@ local function audit_trace(trace, label, require_entry_snap)
       if op == 70 then nxload = nxload + 1
       elseif op == 33 then nband = nband + 1
       elseif op == 8 and guard then neq = neq + 1 end
-      if op == 70 or op == 33 or op == 8 or op == 17 or op == 66 or op == 71 or op == 74 or op == 81 then
-        local kv = ""
-        if op == 33 or op == 8 then kv = " k=" .. tostring(ju.tracek(trace, op2)) end
-        print(string.format("POSTM9_CHECKHOOK_IR_ROW %s row=%d op=%d base=%d guard=%s op1=%s op2=%s%s",
-          label, i, op, base, tostring(guard), tostring(op1), tostring(op2), kv))
-      end
+
     end
   end
   ck(nbad == 0, label .. " valid traceir rows")
@@ -117,6 +114,23 @@ local function audit_trace(trace, label, require_entry_snap)
   ck(xload_i ~= nil, label .. " volatile U8 hookmask XLOAD present")
   ck(band_i ~= nil, label .. " BAND uses XLOAD and mask=" .. EXPECT_MASK)
   ck(eq_i ~= nil, label .. " guarded EQ compares BAND with zero")
+  local chains, px, pb = 0, nil, nil
+  for i = 1, ti.nins do
+    local r = rows[i]
+    if r then
+      if r.op == 70 and r.op2 == 2 and px == nil then
+        px = i
+      elseif r.op == 33 and px ~= nil and r.op1 == px and pb == nil and
+             ju.tracek(trace, r.op2) == EXPECT_MASK then
+        pb = i
+      elseif r.op == 8 and r.guard and pb ~= nil and r.op1 == pb and
+             ju.tracek(trace, r.op2) == 0 then
+        chains = chains + 1; px = nil; pb = nil
+      end
+    end
+  end
+  ck(chains == EXPECT_XLOAD and chains == EXPECT_EQ,
+     label .. " complete guard chains=" .. chains .. " want=" .. EXPECT_EQ)
   local first_effect = nil
   for i = 1, ti.nins do
     local op = rows[i] and rows[i].op
@@ -130,15 +144,11 @@ local function audit_trace(trace, label, require_entry_snap)
                       label, tostring(xload_i), tostring(band_i), tostring(eq_i),
                       tostring(first_effect)))
   if require_entry_snap then
-    local found_snap = false
-    for sn = 0, ti.nexit - 1 do
-      local s, pos = ju.tracesnap(trace, sn, true)
-      print(string.format("POSTM9_CHECKHOOK_SNAP %s sn=%d pos=%s ref=%s nslots=%s",
-        label, sn, tostring(pos), tostring(s and s[0]), tostring(s and s[1])))
-      if type(s) == "table" and pos == EXPECT_LOOP_ENTRY and
-         type(s[1]) == "number" and s[1] > 0 then found_snap = true end
-    end
-    ck(found_snap, label .. " entry hook guard snapshot at loop-entry PC exists")
+    local s0, pos0 = ju.tracesnap(trace, 0, true)
+    ck(type(s0) == "table" and pos0 == EXPECT_SNAP_POS and
+       pos0 == EXPECT_LOOP_ENTRY and s0[1] == EXPECT_SNAP_NSLOTS,
+       label .. " snapshot #0 hook guard pos=" .. tostring(pos0) ..
+       " nslots=" .. tostring(s0 and s0[1]))
   end
 end
 jitmod.off(audit_trace)
