@@ -52,9 +52,9 @@ local function with_hook(fn, kind, orig, wrap, ...)
   else
     debug.sethook(hook, "", 1)
   end
-  local ok, res = pcall(fn, ...)
+  local p = pack(pcall(fn, ...))
   debug.sethook()
-  return ok, res, hits
+  return p[1], p[2], hits, p[3]
 end
 jitmod.off(with_hook)
 
@@ -123,6 +123,7 @@ local store_src = [[return function(t, n)
 end]]
 local function compile_xi_store(name)
   local f = fresh_src(store_src, name)
+  xi.jit.statsreset(); ju.statsreset()
   reset_hc()
   local w = assert(xi.jit.compile(f))
   local trig = 0
@@ -152,15 +153,16 @@ local function record_store(mode, kind, n)
     error("unknown store mode " .. tostring(mode))
   end
   local t = { c = 0 }
-  local ok, res, hits = with_hook(fn, kind, orig, wrap, t, n)
+  local ok, res, hits, res2 = with_hook(fn, kind, orig, wrap, t, n)
   local want = tostring(n * (n + 1) / 2) .. "/" .. tostring(n + 1)
-  local exact = ok and res == want and t.c == n
+  local got = tostring(res) .. "/" .. tostring(res2)
+  local exact = ok and got == want and t.c == n
   print("POSTM9_CHECKHOOK_STORE", mode, kind, "n=" .. n, "ok=" .. tostring(ok),
-        "result=" .. tostring(res), "want=" .. want,
+        "result=" .. got, "want=" .. want,
         "table_c=" .. tostring(t.c), "exact=" .. tostring(exact),
         "hits=" .. hits)
   results[#results + 1] = { mode = mode, kind = kind, n = n, store = true,
-                            exact = exact, result = res, want = want,
+                            exact = exact, result = got, want = want,
                             table = t.c, hits = hits }
 end
 jitmod.off(record_store)
@@ -178,35 +180,38 @@ do
   local f, w = compile_xi_store("postm9_ch_store_resume")
   local js0 = xi.jit.stats()
   local t1 = { c = 0 }
-  local ok, res, hits = with_hook(w, "line", f, w, t1, 20)
+  local ok, res, hits, res2 = with_hook(w, "line", f, w, t1, 20)
   local want = tostring(20 * 21 / 2) .. "/" .. tostring(21)
-  local hook_exact = ok and res == want and t1.c == 20 and hits > 0
+  local got = tostring(res) .. "/" .. tostring(res2)
+  local hook_exact = ok and got == want and t1.c == 20 and hits > 0
   debug.sethook()
   local t2 = { c = 0 }
-  local ok2, res2 = pcall(w, t2, 20)
+  local ok2, a2, b2 = pcall(w, t2, 20)
   local js1 = xi.jit.stats()
-  local resume_exact = ok2 and res2 == 210 and t2.c == 20
+  local resume_exact = ok2 and a2 == 210 and b2 == 21 and t2.c == 20
   local good = hook_exact and resume_exact and tr_of(f) > 0 and
                js0.trace_built == 1 and js1.trace_aborts == 0
   print("POSTM9_CHECKHOOK_RESUME", "ok=" .. tostring(good),
-        "hook_result=" .. tostring(res), "hook_c=" .. tostring(t1.c),
+        "hook_result=" .. got, "hook_c=" .. tostring(t1.c),
         "hits=" .. tostring(hits), "off_rc=" .. tostring(ok2),
-        "off_result=" .. tostring(res2), "off_c=" .. tostring(t2.c),
+        "off_result=" .. tostring(a2) .. "/" .. tostring(b2),
+        "off_c=" .. tostring(t2.c),
         "trace=" .. tostring(tr_of(f)), "built=" .. tostring(js0.trace_built),
-        "aborts=" .. tostring(js1.trace_aborts))
+        "built_after=" .. tostring(js1.trace_built) .. "/" .. tostring(js1.trace_aborts))
   if not hook_exact then
-    print("FAIL POSTM9_CHECKHOOK_RESUME_HOOK result=" .. tostring(res) ..
+    print("FAIL POSTM9_CHECKHOOK_RESUME_HOOK result=" .. got ..
           " c=" .. tostring(t1.c) .. " hits=" .. tostring(hits))
     resume_bad = resume_bad + 1
   end
   if not resume_exact then
-    print("FAIL POSTM9_CHECKHOOK_RESUME_OFF result=" .. tostring(res2) ..
-          " c=" .. tostring(t2.c))
+    print("FAIL POSTM9_CHECKHOOK_RESUME_OFF result=" .. tostring(a2) .. "/" ..
+          tostring(b2) .. " c=" .. tostring(t2.c))
     resume_bad = resume_bad + 1
   end
   if not good then
     print("FAIL POSTM9_CHECKHOOK_RESUME_TRACE trace=" .. tostring(tr_of(f)) ..
           " built=" .. tostring(js0.trace_built) ..
+          " built_after=" .. tostring(js1.trace_built) ..
           " aborts=" .. tostring(js1.trace_aborts))
     resume_bad = resume_bad + 1
   end

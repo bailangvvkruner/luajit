@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Verifier-only post-M9 checkhook gate. Builds an isolated static copy with
-# -DLUAJIT_ENABLE_CHECKHOOK, runs selftest, M0-M9 + post-M9 candidate tests in
-# default/-joff, M3-M9 + new diff stdout SHA parity, checkhook IR audit and
-# line/count/store no-replay probe. Also checks the default build's new diff
-# stdout is byte-identical to the checkhook build. Fails closed on missing
-# files/pending manifest/gate values. No claim of hook-aware XI mcode.
+# -DLUAJIT_ENABLE_CHECKHOOK, runs selftest, M0-M2/preload/candidate default,
+# M0-M9 -joff, candidate default/-joff, new diff stdout SHA parity, checkhook
+# ordinary+XI IR audit and line/count/store no-replay+hook-off probe. Also
+# checks the default build's new diff stdout is byte-identical to checkhook.
+# Fails closed on missing files/pending manifest/gate values. No claim of
+# hook-aware XI mcode; historical default-shape tests run on default build.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -89,18 +90,28 @@ if (cd "$BUILD_DIR" && timeout 60 env LUA_PATH= LUA_INIT= "$BIN" -e \
 else
   echo "FAIL selftest"; tail -10 "$BUILD_DIR/selftest.log"; fail=1
 fi
-echo "=== checkhook M0-M8 + post-M9 candidate tests (default + -joff) ==="
-# Frozen M9 implementation test asserts exact default-build trace 32 nins/410
-# mcode and is not reusable under the checkhook guard (+3 IR rows); M9 default
-# test runs in remote_verify_core default build, while M9 checkhook behavior is
-# covered by checkhook_ir_audit/probe. M0-M8 and candidate tests run here.
+echo "=== checkhook M0-M2/preload/candidate default + all M0-M9 -joff ==="
+# Historical frozen M3-M8 default-mode tests forbid/allow-list the pre-CORE-01
+# XI trace shape (no XLOAD/BAND/EQ hook guard) and M9 asserts exact default
+# 32 nins/410 mcode; the CORE-01 guard legitimately adds those IR rows under
+# checkhook, so those exact default-shape assertions run only on the default
+# build in remote_verify_core. Under checkhook we run M0-M2/preload/candidate
+# default mode and every M0-M9 test in -joff (no trace/JIT guard path), plus
+# candidate test default/-joff below; M9 checkhook guard behavior is covered by
+# checkhook_ir_audit and checkhook_probe. No frozen test is weakened or edited.
 for name in xi_ssa_m0.lua xi_ssa_m1.lua xi_ssa_m2.lua xi_ssa_preload.lua \
-            xi_ssa_m3.lua xi_ssa_m4.lua xi_ssa_m5.lua xi_ssa_m6.lua \
-            xi_ssa_m7.lua xi_ssa_m8.lua xi_ssa_postm9_fix.lua; do
+            xi_ssa_postm9_fix.lua; do
   if [ ! -f "$BUILD_DIR/test/v3/$name" ]; then
     echo "FAIL missing required checkhook test $name"; fail=1; continue
   fi
   run_test "$name" "" "test/v3/$name"
+  run_test "$name" "-joff" "test/v3/$name"
+done
+for name in xi_ssa_m3.lua xi_ssa_m4.lua xi_ssa_m5.lua xi_ssa_m6.lua \
+            xi_ssa_m7.lua xi_ssa_m8.lua xi_ssa_m9.lua; do
+  if [ ! -f "$BUILD_DIR/test/v3/$name" ]; then
+    echo "FAIL missing required checkhook test $name"; fail=1; continue
+  fi
   run_test "$name" "-joff" "test/v3/$name"
 done
 echo "=== checkhook new differential (default + -joff, stdout SHA exact) ==="

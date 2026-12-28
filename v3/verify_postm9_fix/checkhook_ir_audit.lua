@@ -81,6 +81,12 @@ local function audit_trace(trace, label, require_entry_snap)
       if op == 70 then nxload = nxload + 1
       elseif op == 33 then nband = nband + 1
       elseif op == 8 and guard then neq = neq + 1 end
+      if op == 70 or op == 33 or op == 8 then
+        local kv = ""
+        if op == 33 or op == 8 then kv = " k=" .. tostring(ju.tracek(trace, op2)) end
+        print(string.format("POSTM9_CHECKHOOK_IR_ROW %s row=%d op=%d base=%d guard=%s op1=%s op2=%s%s",
+          label, i, op, base, tostring(guard), tostring(op1), tostring(op2), kv))
+      end
     end
   end
   ck(nbad == 0, label .. " valid traceir rows")
