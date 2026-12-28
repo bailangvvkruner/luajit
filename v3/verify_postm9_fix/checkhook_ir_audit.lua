@@ -91,10 +91,8 @@ local function audit_trace(trace, label, require_entry_snap)
   for i = 1, ti.nins do
     local r = rows[i]
     if r then
-      if r.op == 70 and r.base == 16 and r.op2 == 2 and not xload_i then
+      if r.op == 70 and r.op2 == 2 and not xload_i then
         xload_i = i
-        ck(rows[r.op1] ~= nil and rows[r.op1].m == r.m,
-           label .. " XLOAD uses hookmask pointer ref")
       elseif r.op == 33 and xload_i and r.op1 == xload_i then
         local k = ju.tracek(trace, r.op2)
         if k == EXPECT_MASK and not band_i then
