@@ -2,7 +2,7 @@
 
 本文记录基于**官方 LuaJIT 2.1 HEAD**（`b82d612`，已包含 v3.0 语法 backport）
 落实 Mike Pall 对 LuaJIT 3.0 / #1092 构想的工程路线与**当前集成基线
-`v3-integ` `1693ccd5`（M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs；含 Stage B 实验删除、XI-SSA M0–M8 与独立验证；非 #1092
+`v3-integ` `74d3e9a4`（M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge `9c0b8763` + G4 docs cleanup merge `74d3e9a4` + lead docs；含 Stage B 实验删除、XI-SSA M0–M8 与独立验证；非 #1092
 共识；旧后端已删除，仅 x64 GC64 + provisional arm64）；ARM64 QEMU 运行期
 验证分支 `v3/qemu-arm64-runtime`（基于 `9990ca23`，代码修复 `f6fbcfe1`）仅为
 历史/冻结的 provisional arm64 记录、非当前 x64 核心能力** 的

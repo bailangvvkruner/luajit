@@ -5,11 +5,14 @@ Status: design specification for the x64 core track; original design baseline
 counts. It sets the contract, exit criteria, freeze policy, and staged path for
 converging the XI-SSA work toward a main x64 execution/compilation path.
 
-## Current status snapshot (post-M8; authoritative pointer for this spec)
+## Current status snapshot (post-M8/G2d; authoritative pointer for this spec)
 
-- **Current integration**: `v3-integ` = `1693ccd5` (M8 merge `17008d55` +
-  W3 cleanup-correction merge `2b186c5e` + lead docs); M8 frozen candidate
-  `b9129a08`, independent W3 PASS `5414d086`; x64-only active track.
+- **Current integration**: `v3-integ` = `74d3e9a4` (M8 merge `17008d55` +
+  W3 cleanup-correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge
+  `9c0b8763` + G4 docs-cleanup merge `74d3e9a4` + lead docs); M8 frozen
+  candidate `b9129a08`, independent W3 PASS `5414d086`, G2d W1 `58c4d6a1`
+  (bench/docs-only follow-up; reviewed/merged by lead, W3 not applicable);
+  x64-only active track.
 - **Verified merged slices**: M0–M2 executable LXIR/verifier/interpreter
   foundation + preload tooling; M3 numeric-loop and M4 read-only-table-load
   root-trace slices; M5 closed acyclic branch/PHI **prerequisite** slice (not a
@@ -18,7 +21,7 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
   coercion (C1 #3 isolated `fallback_coercion` shape); M8 effect-free outer +
   pure numeric helper call (C1 #2 isolated `call_helper_loop` **pure-helper
   only** shape). C1 9-workload evidence, C2 restricted fuzz/strict-`lj_xi*`
-  UBSan/checkhook, and G2b/G2c low-load shared-host indicative timings are
+  UBSan/checkhook, and G2b/G2c/G2d low-load shared-host indicative timings are
   recorded in `X64_BENCH_BASELINE.md`, `V3_STATUS.md`, and `coord/x64/`.
 - **Remaining blockers**: #2 general call-frame/whole-call fallback-deopt
   remains open (M8 resolves only the isolated effect-free pure-helper shape);
@@ -267,7 +270,7 @@ may be relaxed after seeing results without a recorded waiver.
 ## 5. Explicit freeze for non-x64 and adjacent tracks
 
 While the x64 core track runs, **ARM64, RV64, selfhost-seed, and platform
-Stage B/C extension are frozen** (in force post-M8 at `1693ccd5`):
+Stage B/C extension are frozen** (in force post-M8 through G2d/G4 docs at `74d3e9a4`):
 
 - No new ARM64/RV64 runtime/backend work, no new selfhost-seed features or
   loader/format extensions, and no new Stage B/C platform-policy removal or

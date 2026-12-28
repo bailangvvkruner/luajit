@@ -5,6 +5,8 @@ used by the LuaJIT 3.0 x64-first track (W1). It covers the repo-owned workloads
 under `v3/bench/`, the driver and shell runner, the stable metrics schema,
 quiet-host timing discipline, and the remote x64 Docker validation workflow.
 
+**Current status snapshot (post-M8/G2d, integration after M8 merge `17008d55`, W3 cleanup-correction merge `2b186c5e`, G2d merge `9c0b8763`, G4 docs-cleanup merge `74d3e9a4` + lead docs):** M8 verified candidate `b9129a08` (W3 PASS `5414d086`) closes only the isolated effect-free outer + pure numeric helper `call_helper_loop` shape; W1 G2d (commit `58c4d6a1`, merge `9c0b8763`, 2026-12-28; self-run evidence reviewed/merged by lead, W3 verification not applicable to this bench/docs-only follow-up) records clean candidate/ref builds, `QUICK` `108/62/46/0`, timing `324/186/138/0`, `call_helper_loop` checksums `46686`/`23316951`, M2 zero fallback/deopt `executed=1` `xi_insns=26015`/`13000015`, XI JIT single loop trace `ir=41`/`mcode=368`, `-joff` accepted no trace, exact M6/M7/numeric/table-read/branch-PHI regressions, and honest rejects for #4/#5/mixed; artifacts are `v3/bench/results/x64_m8_*`, logs `coord/x64/bench_logs/m8_*`; low-load shared-host timing is **indicative only, no speedup/C4/default-promotion/full-3.0 claim**. Remaining ranked blockers are #2 general helper-call/whole-call fallback-deopt, #4 per-iteration allocation/GC escape, and #5 string `CAT`/`LEN`. Earlier C1/M5/M6/M7 sections are chronological/historical snapshots; the latest accepted evidence is in the M7/M8 sections at the bottom.
+
 ## Non-claims and current scope
 
 - This harness measures the current experimental integration tree against
@@ -1026,5 +1028,7 @@ full-3.0, or C4 claim is made.
   `CLEANUP_DONE`; no orphan container/process remains. Local checks after
   edits: `doc_check.sh` `failures=0` / `DOC CHECK PASSED`, `bash -n` shell
   scripts, `git diff --check`, clean worktree; no binary/object/temp residue.
-  W1 self-run evidence is not independent W3 verification; lead review/merge
-  remains required.
+  W1 self-run evidence is not independent W3 verification; it was reviewed and
+  merged by lead (merge `9c0b8763`), and W3 verification is not applicable to
+  this bench/docs-only follow-up. Raw IR/guard/snapshot audit remains with the
+  W3 M8 proof (`XI_SSA_M8_PROOF.md`) and lead M8 gate, not this bench driver.

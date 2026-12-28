@@ -2,7 +2,7 @@
 
 > **Historical route-audit snapshot（历史路线审计快照）**：本文审查的是 `v3-integ` 基线 `9990ca23`、M0–M4 范围的历史树；以下 §1–§5 与 §6 原列表保留原审计内容与结论，不代表 post-M8 当前树。
 >
-> **Current post-M8 status pointer（当前状态指针）**：当前 `v3-integ` = `1693ccd5`（M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs），M0–M8 已验证/合并（M5 为前置验证切片；M6 table-store、M7 coercion、M8 仅 effect-free outer + pure-helper isolated `call_helper_loop` shape）；当前剩余 blocker 为 #2 通用 call-frame/whole-call fallback-deopt（M8 仅解决 isolated pure-helper shape）、#4 allocations/GC escape、#5 string CAT/LEN；C4/C5=0，所有 M5–M8 仍 opt-in，x64-only 冻结（ARM64 QEMU/RV64/selfhost seed/Stage B–C 扩展不推进）；无性能/C4/统一 IR/VM/3.0 完成声明。权威分离指标、冻结项与 stale-doc 审计见 `coord/x64/g4_convergence_ledger.md`，当前计数/证据见 `v3/docs/V3_STATUS.md` 顶部与 `v3/docs/X64_CONVERGENCE_SPEC.md` 顶部状态块。
+> **Current post-M8 status pointer（当前状态指针）**：当前 `v3-integ` = `74d3e9a4`（M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge `9c0b8763` + G4 docs cleanup merge `74d3e9a4` + lead docs），M0–M8 已验证/合并（G2d W1 timing 证据已合并，低负载共享主机指示性、无 speedup/C4 声明）（M5 为前置验证切片；M6 table-store、M7 coercion、M8 仅 effect-free outer + pure-helper isolated `call_helper_loop` shape）；当前剩余 blocker 为 #2 通用 call-frame/whole-call fallback-deopt（M8 仅解决 isolated pure-helper shape）、#4 allocations/GC escape、#5 string CAT/LEN；C4/C5=0，所有 M5–M8 仍 opt-in，x64-only 冻结（ARM64 QEMU/RV64/selfhost seed/Stage B–C 扩展不推进）；无性能/C4/统一 IR/VM/3.0 完成声明。权威分离指标、冻结项与 stale-doc 审计见 `coord/x64/g4_convergence_ledger.md`，当前计数/证据见 `v3/docs/V3_STATUS.md` 顶部与 `v3/docs/X64_CONVERGENCE_SPEC.md` 顶部状态块。
 >
 > 三项 **prior audit estimates**（方向对齐约 75–85%、直接核心工作占比约 10–18%、#1092 核心完成度约 5–10%）记录在 `coord/x64/GOALS.md` 与 `coord/x64/g4_convergence_ledger.md`，不是本文件给出的百分比，也不是本轮/当前新测量；三项必须分开看。
 
@@ -201,4 +201,4 @@
 - C1 9-workload 证据/排名、C2 restricted fuzz/strict `lj_xi*` UBSan/checkhook、G2b/G2c 低负载共享主机指示性 timing 已存在；仍无 quiet-host 预注册 C4 对比、无新百分比或 speedup 声明。
 - M5 为前置 branch/PHI 切片（非实测收益证明）；M6 降低 #1 isolated table-store shape；M7 降低 #3 isolated coercion shape；M8 仅降低 #2 isolated effect-free pure-helper shape。剩余 blocker：#2 通用 call-frame/whole-call fallback-deopt、#4 allocations/GC escape、#5 string CAT/LEN；统一 IR/VM/JIT 替换、`dasc` 淘汰、完整 LuaJIT 3.0 均未完成，C4/C5=0。
 - 验证仍是受限子集/审计/差分/随机构造测试，无形式化 soundness proof；原始日志仍多在仓库外 `coord/`；ARM64 QEMU 仅为基于 `9990ca23` 的 provisional arm64 历史记录（非物理硬件、无 ARM64 ASan/UBSan、非新 baseline 后端），RV64 未实现/未验证；Stage B/C 与 selfhost seed 冻结为独立原型，非 #1092 共识。
-- 当前权威状态/证据以顶部指针、`V3_STATUS.md` 顶部、`XI_SSA_M8_PROOF.md`、`coord/x64/g4_convergence_ledger.md` 为准；G2d W1 M8 final benchmark 仍在进行中，本文件不声称其结果。
+- 当前权威状态/证据以顶部指针、`V3_STATUS.md` 顶部、`XI_SSA_M8_PROOF.md`、`X64_BENCH_BASELINE.md`、`coord/x64/g4_convergence_ledger.md` 为准；G2d W1 M8 final benchmark 已完成并合并（`58c4d6a1`，merge `9c0b8763`；W1 self-run evidence，lead 审阅，W3 不适用于 bench/docs-only follow-up），本文件不重新测量或扩大其无 speedup/C4 声明。
