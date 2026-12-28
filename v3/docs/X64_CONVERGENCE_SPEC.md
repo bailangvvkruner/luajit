@@ -20,6 +20,13 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
   `046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962`
   `STATUS=PASS`; lead remote integration validation workspace
   `luajit3_m9_integ` core/aux/gate/cleanup PASS (`coord/x64/lead_logs/m9_*`).
+  Post-M9 follow-ups merged into `v3-integ`: W0 M9 docs closeout
+  (`db0df669`, merge `69b7b62c`) and W1 G2e benchmark/timing/artifacts
+  (`b0252858`/`d849ce53`, merge `8a00ebcd`; self-run evidence reviewed/merged by
+  lead, W3 verification N/A for bench/docs-only, low-load shared-host
+  indicative only, no speedup/C4/default/full-3.0 claim). Current integration
+  code head remains `a2b7c0db`; current integration tree head after follow-ups
+  is `8a00ebcd`.
   Historical integration head `74d3e9a4` (M8 merge `17008d55` + W3
   cleanup-correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge
   `9c0b8763` + G4 docs-cleanup merge `74d3e9a4` + lead docs; M8 frozen
@@ -42,9 +49,12 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
   `fc35335e..a2b7c0db` only `src/lj_xi_jit.c` +169/-11 and `src/lj_xi_lower.c`
   +325/-28; `LXIR_VERSION=4`/`XIB1` format 2/flags/serializer and M8 reject
   literals unchanged). C1 9-workload evidence, C2 restricted fuzz/strict-
-  `lj_xi*` UBSan/checkhook, and G2b/G2c/G2d low-load shared-host indicative
+  `lj_xi*` UBSan/checkhook, and G2b/G2c/G2d/G2e low-load shared-host indicative
   timings are recorded in `X64_BENCH_BASELINE.md`, `V3_STATUS.md`, and
-  `coord/x64/`. Current tree counts 68 scripts / xi 22 / quick 66 / default 136
+  `coord/x64/`. G2e confirms the bounded M9 #4 `table_alloc_loop` slice is
+  accepted (`1501500`/`299580`) with exact M8/M7/M6 regressions and honest #5
+  `string_ops_loop`/`mixed_workload` rejects; artifacts
+  `v3/bench/results/x64_m9_*`, logs `coord/x64/bench_logs/m9_*`. Current tree counts 68 scripts / xi 22 / quick 66 / default 136
   / ASan 69 files x2=138 (historical W2 candidate-alone
   67/21/65/134/68x2=136; historical M8 merged tree
   66/20/64/132/67x2=134).

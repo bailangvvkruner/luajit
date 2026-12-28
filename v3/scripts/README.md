@@ -77,7 +77,13 @@ tree `e605ab9b9c1df94f765ccb109b88d6fd1d80e501`, branch `v3/x64-m9`, base
 `fc35335e1737dede025a9a77ef3993459f2ebd27`; W3 merge candidate
 `82036f62e1ceaf75d693a9dc8f8a96e220cf6abd` preserved candidate blobs; lead
 remote integration validation workspace `luajit3_m9_integ` core/aux/gate/cleanup
-PASS, logs `coord/x64/lead_logs/m9_*` and `m9_integ_merge_review.log`; proof
+PASS, logs `coord/x64/lead_logs/m9_*` and `m9_integ_merge_review.log`; post-M9
+follow-ups merged into `v3-integ`: W0 M9 docs closeout (`db0df669`, merge
+`69b7b62c`) and W1 G2e benchmark/timing/artifacts (`b0252858`/`d849ce53`, merge
+`8a00ebcd`; self-run evidence reviewed/merged by lead, W3 verification N/A for
+bench/docs-only follow-up, low-load shared-host indicative only, no speedup/C4/
+default/full-3.0 claim; artifacts `v3/bench/results/x64_m9_*`, logs
+`coord/x64/bench_logs/m9_*`); proof
 `v3/docs/XI_SSA_M9_PROOF.md` SHA-256
 `046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962`, track
 `coord/x64/m9_verify_track.md` SHA

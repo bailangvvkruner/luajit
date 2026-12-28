@@ -2,7 +2,7 @@
 
 本文记录基于**官方 LuaJIT 2.1 HEAD**（`b82d612`，已包含 v3.0 语法 backport）
 落实 Mike Pall 对 LuaJIT 3.0 / #1092 构想的工程路线与**当前集成基线
-`v3-integ` `a2b7c0dbba48ceab6b6445d8817bd5484d700b33`（tree `911e5f9e`；lead 接受 W3 exact-SHA M9 PASS 后将 `v3/x64-m9-verify` HEAD `d1ffb97d` tree `911e5f9e` `--no-ff` 合入，W2 冻结候选 `bddb91d5` tree `e605ab9b` branch `v3/x64-m9` base `fc35335e`，W3 merge candidate `82036f62` 保留候选 blob，候选 blob preserved/integ clean；历史集成头 `74d3e9a4` = M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge `9c0b8763` + G4 docs cleanup merge `74d3e9a4` + lead docs 保留为历史基线；含 Stage B 实验删除、XI-SSA M0–M9 与独立/lead 集成验证；非 #1092
+`v3-integ` `a2b7c0dbba48ceab6b6445d8817bd5484d700b33`（tree `911e5f9e`；lead 接受 W3 exact-SHA M9 PASS 后将 `v3/x64-m9-verify` HEAD `d1ffb97d` tree `911e5f9e` `--no-ff` 合入，W2 冻结候选 `bddb91d5` tree `e605ab9b` branch `v3/x64-m9` base `fc35335e`，W3 merge candidate `82036f62` 保留候选 blob，候选 blob preserved/integ clean；post-M9 W0 M9 docs merge `69b7b62c`、G2e W1 bench/docs merge `8a00ebcd`（`b0252858`/`d849ce53`，W1 self-run evidence reviewed/merged by lead，W3 verification N/A for bench/docs-only，indicative only/no speedup/C4/default/full-3.0）；历史集成头 `74d3e9a4` = M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge `9c0b8763` + G4 docs cleanup merge `74d3e9a4` + lead docs 保留为历史基线；含 Stage B 实验删除、XI-SSA M0–M9 与独立/lead 集成验证；非 #1092
 共识；旧后端已删除，仅 x64 GC64 + provisional arm64）；ARM64 QEMU 运行期
 验证分支 `v3/qemu-arm64-runtime`（基于 `9990ca23`，代码修复 `f6fbcfe1`）仅为
 历史/冻结的 provisional arm64 记录、非当前 x64 核心能力** 的
