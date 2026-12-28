@@ -5,7 +5,7 @@ used by the LuaJIT 3.0 x64-first track (W1). It covers the repo-owned workloads
 under `v3/bench/`, the driver and shell runner, the stable metrics schema,
 quiet-host timing discipline, and the remote x64 Docker validation workflow.
 
-**Current status snapshot (post-M8/G2d, integration after M8 merge `17008d55`, W3 cleanup-correction merge `2b186c5e`, G2d merge `9c0b8763`, G4 docs-cleanup merge `74d3e9a4` + lead docs):** M8 verified candidate `b9129a08` (W3 PASS `5414d086`) closes only the isolated effect-free outer + pure numeric helper `call_helper_loop` shape; W1 G2d (commit `58c4d6a1`, merge `9c0b8763`, 2026-12-28; self-run evidence reviewed/merged by lead, W3 verification not applicable to this bench/docs-only follow-up) records clean candidate/ref builds, `QUICK` `108/62/46/0`, timing `324/186/138/0`, `call_helper_loop` checksums `46686`/`23316951`, M2 zero fallback/deopt `executed=1` `xi_insns=26015`/`13000015`, XI JIT single loop trace `ir=41`/`mcode=368`, `-joff` accepted no trace, exact M6/M7/numeric/table-read/branch-PHI regressions, and honest rejects for #4/#5/mixed; artifacts are `v3/bench/results/x64_m8_*`, logs `coord/x64/bench_logs/m8_*`; low-load shared-host timing is **indicative only, no speedup/C4/default-promotion/full-3.0 claim**. Remaining ranked blockers are #2 general helper-call/whole-call fallback-deopt, #4 per-iteration allocation/GC escape, and #5 string `CAT`/`LEN`. Earlier C1/M5/M6/M7 sections are chronological/historical snapshots; the latest accepted evidence is in the M7/M8 sections at the bottom.
+**Current status snapshot (post-M9/G2e, integration code head `a2b7c0db`, M9 merge `a2b7c0db` of frozen candidate `bddb91d5` + W3 PASS `d1ffb97d`; prior M8 merge `17008d55`, W3 cleanup-correction merge `2b186c5e`, G2d merge `9c0b8763`, G4 docs-cleanup merge `74d3e9a4`):** M9 verified candidate `bddb91d5` (W3 PASS `d1ffb97d`, `STATUS=PASS`, frozen tree `e605ab9b`) closes only the bounded #4 `table_alloc_loop` TNEW fixed-array loop JIT shape; W1 G2e (artifact commit `b0252858`, self-run bench/docs-only follow-up, W3 implementation verification not applicable) records clean candidate/ref builds (`LuaJIT 2.1.1798374001` SHA-256 `c767cb3a7fc7bea51fc3447b175791fbb694f8b9230dd506e0332e886c12bc79` / reference `2.1.1795877850` SHA-256 `36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998`), `QUICK` `108/64/44/0`, timing `324/192/132/0`, `table_alloc_loop` checksums `1501500`/`299580`, M2 zero fallback/deopt `executed=1` `xi_insns=19016`/`3800016`, XI JIT single loop-linked trace `ir=32`/`nk=12`/`mcode=410`/`nexit=10`/`nsnap=10` with PC5 patch `BC_LOOP(85)->BC_JLOOP(87)` and `-joff` accepted no trace, exact M8/M7/M6/numeric/table-read/branch-PHI regressions, and honest rejects for #5/mixed; artifacts `v3/bench/results/x64_m9_*`, logs `coord/x64/bench_logs/m9_*`; low-load shared-host timing is **indicative only, no speedup/C4/default-promotion/full-LuaJIT-3.0/unified-IR claim**. M9 closes only bounded #4; general #2 helper-call/whole-call fallback-deopt, #5 string `CAT`/`LEN`, and #4-wide per-iteration allocation/GC escape remain open. M8 history remains candidate `b9129a08` (W3 PASS `5414d086`) for isolated pure-helper `call_helper_loop`; M8 historical tree counts are 66 scripts / xi 20 / quick 64 / default 132 / ASan 67x2=134, while current integration tree counts are 68 scripts / xi 22 / quick 66 / default 136 / ASan 69x2=138. Earlier C1/M5/M6/M7/M8 sections are chronological/historical snapshots; latest accepted evidence is in the M9/G2e sections at the bottom.
 
 ## Non-claims and current scope
 
@@ -24,7 +24,8 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
   lives outside the repository under `/workspace/luajit3/coord/x64/bench_logs/`
   (`bench_smoke.log` for the initial W1 smoke, `c1_*.log` for the W1b C1
   runs, `m6_*.log` for the post-M6 G2b follow-up, `m7_*.log` for the
-  post-M7 G2c follow-up, and `m8_*.log` for the post-M8 G2d follow-up); the low-load
+  post-M7 G2c follow-up, `m8_*.log` for the post-M8 G2d follow-up, and
+  `m9_*.log` for the post-M9 G2e follow-up); the low-load
   shared-builder timing runs and their raw TSV/meta/
   summary/digest files are recorded under `v3/bench/results/` and summarized
   below with explicit host/load caveats.
@@ -59,8 +60,9 @@ quiet-host timing discipline, and the remote x64 Docker validation workflow.
   rejected the shape; M6 effect-safe raw table-store loop JIT accepts it.
 - `v3/bench/table_alloc_loop.lua` — per-iteration local table allocation,
   writes, and read-back; separates allocation from store-to-existing-table.
-  M2 supports it; closed M5/M6/M7/M8 XI JIT reject this loop shape (M8 uses
-  the active helper-call/coercion/table-store eligibility literal).
+  M2 supports it; closed M5/M6/M7/M8 XI JIT reject this loop shape, while
+  M9 accepts the bounded TNEW fixed-array loop shape (bounded #4; see
+  M9/G2e below) and general allocation/GC escape remains open.
 - `v3/bench/call_helper_loop.lua` — numeric loop calling a local Lua helper
   through an upvalue; isolates the helper-call blocker. M2 historically
   fell back/deopted and M5/M6/M7 XI JIT rejected calls inside the loop; M8
@@ -187,8 +189,9 @@ counters.
 
 - Nine small self-contained workloads only; no external arena/suite programs
   or I/O/file-system workloads are included.
-- XI coverage is limited to the current M2/M4/M5/M6/M7 closed shapes; the harness
-  intentionally reports rejects/skips instead of widening semantics.
+- XI coverage is limited to the current M2/M4/M5/M6/M7/M8/M9 closed shapes
+  (including the bounded #4 TNEW fixed-array loop); the harness intentionally
+  reports rejects/skips instead of widening semantics.
 - `string_ops_loop` uses `CAT` + `LEN` only (no `string.format`/global/CALL)
   so it isolates string-op rejection rather than the call/global blocker;
   `branch_phi_loop` uses a loop-invariant diamond selector so the root trace
@@ -207,11 +210,12 @@ counters.
   `bench_quiet_baseline*.log`); the committed baseline raw remains under
   `v3/bench/results/`. The W1b C1 evidence is in `v3/bench/results/x64_c1_*`
   and logs are in `/workspace/luajit3/coord/x64/bench_logs/c1_*`.
-- Post-M6 timing follow-up (`x64_m6_*`) and post-M7 timing follow-up
-  (`x64_m7_*`) are recorded below; repeat them on a quieter/dedicated x64 host
-  before any C4 promotion, using `QUICK=0 REPEAT=3` (or more) and comparing
-  against the earlier raw TSVs including compile rejections,
-  fallback/midfallback/deopt, trace build/abort, and checksums.
+- Post-M6 timing follow-up (`x64_m6_*`), post-M7 follow-up (`x64_m7_*`),
+  post-M8 G2d follow-up (`x64_m8_*`), and post-M9 G2e follow-up (`x64_m9_*`)
+  are recorded below; repeat them on a quieter/dedicated x64 host before any
+  C4 promotion, using `QUICK=0 REPEAT=3` (or more) and comparing against the
+  earlier raw TSVs including compile rejections, fallback/midfallback/deopt,
+  trace build/abort, and checksums.
 
 ## Initial recorded low-load baseline (lead follow-up, 2026-12-27)
 
@@ -1032,3 +1036,229 @@ full-3.0, or C4 claim is made.
   merged by lead (merge `9c0b8763`), and W3 verification is not applicable to
   this bench/docs-only follow-up. Raw IR/guard/snapshot audit remains with the
   W3 M8 proof (`XI_SSA_M8_PROOF.md`) and lead M8 gate, not this bench driver.
+
+## M9 gate result (bounded #4 table-alloc TNEW fixed-array loop; W1 post-M9 G2e follow-up recorded)
+
+M9 (bounded #4 loop-local `TNEW` fixed-array allocation/write/read-back shape;
+frozen candidate `bddb91d5a8564d6f7a1a071219d33ab090d0a456`, tree
+`e605ab9b9c1df94f765ccb109b88d6fd1d80e501`, base
+`fc35335e1737dede025a9a77ef3993459f2ebd27`, W3 `STATUS=PASS` with proof
+`d1ffb97d72ff9538197c6b265ab117b26a5a3bc5` and W3 merge `82036f62`, integrated
+at code head `a2b7c0dbba48ceab6b6445d8817bd5484d700b33`) moves the bounded
+`table_alloc_loop` shape from M8 honest XI-JIT reject to accepted XI execution:
+
+- Gate checksums `0/3/9/15150/15453/15759/1501500/299580` exact (smoke
+  n=1000 `1501500`, timing n=200000 `299580`).
+- M2 default and `-joff`: `compiled=1 rejected=0 fallbacks=0 midfallbacks=0
+  deopts=0 executed=1`, `xi_insns=19016` at n=1000 and `3800016` at n=200000.
+- XI JIT default: `compile_attempts=1 rejections=0 trace_built=1
+  trace_aborts=0 blacklisted=0 penalties=0 links_loop=1 trace_count=1`, one
+  loop-linked root trace `ir=32 nk=12 mcode=410 nexit=10 nsnap=10`, patch PC5
+  `BC_LOOP(85)->BC_JLOOP(87)`, no snapshot at PC5, no side trace/abort/
+  blacklist/penalty; `-joff` accepted compile with no trace.
+- Existing M8/M7/M6/M5/M4/M3 accepted shapes and #5/mixed honest rejects remain
+  unchanged; general #2 helper-call/whole-call fallback-deopt, #5 string
+  `CAT`/`LEN`, and #4-wide per-iteration allocation/GC escape remain open.
+- M9 source boundary is limited to `src/lj_xi_lower.c` and `src/lj_xi_jit.c`;
+  no new LXIR opcode/version/format. W3 proof `v3/docs/XI_SSA_M9_PROOF.md`
+  SHA-256 `046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962`,
+  frozen manifest SHA-256
+  `8e10206bc659a30269e0c9e7c8124b82b9e73d6cc9f90a1fea980d5c88d92eb0`, gate
+  values SHA-256
+  `59ce73579e4c90c6e145192e5a470662137d197e59ce8c13b43e0e67561b7a51`.
+- Current integration tree counts (shared docs unchanged by W1): 68 scripts /
+  xi 22 / quick 66 / default 136 / ASan 69x2=138; M8 historical counts were
+  66 scripts / xi 20 / quick 64 / default 132 / ASan 67x2=134. W1 G2e is a
+  bench/docs-only follow-up; W3 implementation verification is not applicable
+  to it.
+
+### W1 G2e post-M9 benchmark/timing follow-up (2026-12-28)
+
+- **Identity/scope**: worktree `/workspace/luajit3/wt_x64_bench_m9`, branch
+  `v3/x64-bench-m9`, base/integration code head
+  `a2b7c0dbba48ceab6b6445d8817bd5484d700b33` (M9 merged code head; tree
+  `911e5f9e740872eeff29cbb9295c06831a22cd9b`), artifacts committed at
+  `b02528589d3a7fb0d65059b0b509c4b12844041e`. Changed only
+  `v3/bench/results/x64_m9_*` artifacts and this documentation; workload,
+  driver, `x64_perf.sh`, schema, source, tests, verifier files, shared docs,
+  and coord gate/status files are unchanged. `table_alloc_loop.lua` SHA-256
+  `11ad5d090a98f28ff2dd188270a7ef32e6338fb25faa0eb8184ff7554b69820e`.
+- **Build identity**: clean remote build from base `a2b7c0db` in workspace
+  `luajit3_x64_bench_m9` with `.relver=1798374001` pinned inside the container,
+  0 warnings/errors:
+  `LuaJIT 2.1.1798374001 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/`,
+  SHA-256
+  `c767cb3a7fc7bea51fc3447b175791fbb694f8b9230dd506e0332e886c12bc79`
+  (matches lead/W3 M9 identity). Isolated reference clean build from
+  `/workspace/luajit3/base` `b82d612f` in workspace
+  `luajit3_x64_bench_m9_ref` (`.relver=1795877850`), 0 warnings/errors:
+  `LuaJIT 2.1.1795877850`, SHA-256
+  `36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998`.
+  All remote commands used `owbuild.py` on the x64 Docker builder under
+  `flock /workspace/luajit3/run.lock` with `timeout` inside remote commands;
+  no local compile/test/benchmark, no CNB/tokens/push.
+- **Host conditions**: shared 16-CPU x64 Docker host (not dedicated hardware);
+  precheck load `0.01 0.26 0.32 1/306 21996` (before build/quick); timing
+  before `0.50 0.37 0.35 1/311 25077`; timing after
+  `0.43 0.37 0.35 1/310 28872`; no concurrent running container observed;
+  only pre-existing exited containers `vk74-build`, `vk74-pkgs`, `sbe-build`,
+  and `xenodochial_gagarin` were present and untouched. Timing is
+  **low-load shared-host indicative only**.
+- **Repo artifacts**: `v3/bench/results/x64_m9_quick.tsv`,
+  `x64_m9_quick_summary.txt`, `x64_m9_timing.tsv`,
+  `x64_m9_timing_summary.txt`, `x64_m9_meta.txt`, `x64_m9_digests.txt`.
+  Logs only under `/workspace/luajit3/coord/x64/bench_logs/`:
+  `m9_host_precheck.log`, `m9_ref_sync.log`, `m9_ref_build.log`,
+  `m9_sync.log`, `m9_build.log`, `m9_quick.log`, `m9_standalone.log`,
+  `m9_timing_host_before.log`, `m9_timing.log`,
+  `m9_timing_host_after.log`, `m9_gate_probe.log`, `m9_probe.log`,
+  `m9_checksums.log`, `m9_cleanup.log`.
+- **Run counts matched pre-registered predictions**:
+  `QUICK=1` + reference `runs=108 ok=64 skip=44 fail=0 scale=smoke repeat=1`,
+  `RESULT=PASS`; `QUICK=0 REPEAT=3` + reference `runs=324 ok=192 skip=132
+  fail=0 scale=timing repeat=3`, `RESULT=PASS`; every OK row `verify=ok`, all
+  rows `rc=0`, no `FAIL` rows. Row-status counts:
+  - quick: `cur.jit`/`cur.joff`/`ref.jit`/`ref.joff` 9 OK each;
+    `cur.xi_interp.jit`/`.joff` and `cur.xi_jit.jit`/`.joff` 7 OK + 2 SKIP
+    `unsupported_bytecode_opcode` each (`string_ops_loop`, `mixed_workload`);
+    each `ref.xi_*` 9 SKIP `jit_xi_unavailable`.
+  - timing: default/ref four modes 27 OK each; each `cur.xi_interp.*` and
+    `cur.xi_jit.*` 21 OK + 6 SKIP `unsupported_bytecode_opcode`
+    (`string_ops_loop`, `mixed_workload` × 3 repeats); each `ref.xi_*` 27 SKIP
+    `jit_xi_unavailable`.
+  - M9 delta vs G2d: exactly `+2 OK/-2 SKIP` quick (`62/46 -> 64/44`) and
+    `+6 OK/-6 SKIP` timing (`186/138 -> 192/132`), from the two accepted
+    `table_alloc_loop` `cur.xi_jit.jit`/`.joff` rows × repeats; the M8
+    `table_alloc_loop` eligibility-literal reject is gone; `string_ops_loop`
+    and `mixed_workload` remain honest rejects with unchanged reasons/statuses.
+- **M9 table-allocation gate (`table_alloc_loop`, unchanged workload)**:
+  - standalone default and `-joff` (`m9_standalone.log`): `n=1000` PASS
+    checksum `1501500`, `n=200000` PASS checksum `299580`
+    (`STANDALONE_RC=0,0,0,0`); driver rows exact all modes/repeats.
+  - M2 `cur.xi_interp.jit` and `.joff`: `compiled=1 rejected=0 fallbacks=0
+    midfallbacks=0 deopts=0 executed=1 reused=0`,
+    `xi_insns=19016` smoke / `3800016` timing, deterministic identical both
+    modes and all repeats; `.jit` default-JIT interaction has
+    `jit_trace_aborts=0 jit_blacklisted=0 jit_penalties=0` with no default
+    trace started (`jit_started=0 jit_compiled=0 trace_count=0`).
+  - XI JIT `cur.xi_jit.jit`: `compile_attempts=1 rejections=0 trace_built=1
+    trace_aborts=0 jit_on=1 jit_started=1 jit_compiled=1 jit_aborted=0
+    blacklisted=0 penalties=0 jit_links_loop=1 jit_links_total=1
+    trace_count=1 ir_instructions=32 mcode_bytes=410` all quick/timing
+    repeats, exact checksums. Fresh read-only existing probe
+    (`m9_gate_probe.log`) verifies gate points
+    `0/3/9/15150/15453/15759/1501500/299580`, one loop-linked root trace
+    `nins=32 nk=12 link=1 linktype=loop nexit=10 nsnap=10`, snapshot positions
+    `6,6,7,9,10,12,16,6,6,16` with no PC5 snapshot, PC5 patch old low byte
+    `0x55=85` (`BC_LOOP`) -> new `0x57=87` (`BC_JLOOP`) at
+    `0xffffffff800a0355`/`0x10357`, forced-GC `trace=1 aborts=0`, guard-exit
+    parity `trace=2 aborts=0`, no side trace/abort/blacklist/penalty. Per-row
+    driver resets show `xi_insns=19016`/`3800016`; the probe's same-process
+    cumulative n=200000 line `3819032 = 19016 + 3800016` is expected. Raw
+    IR/snapshot/patch audit remains W3/lead-owned (`XI_SSA_M9_PROOF.md`).
+  - XI JIT `cur.xi_jit.joff`: accepted compile `compile_attempts=1
+    rejections=0 trace_built=0 trace_aborts=0` with all
+    `jit_on/started/compiled/aborted/links/trace/ir/mcode=0` and exact
+    checksums (no trace).
+  - Default `cur.jit` retains `trace_count=1 ir_instructions=29
+    mcode_bytes=138 jit_started=1 jit_compiled=1 jit_aborted=0
+    blacklisted=0 penalties=0 jit_links_loop=1 jit_links_total=1` quick and
+    timing; `cur.joff` all JIT counters zero; reference default rows exact.
+- **Retained regressions (all checksums and accepted/no-trace rows exact)**:
+  - M8 `call_helper_loop`: quick `46686` / timing `23316951`; M2 both modes
+    zero fallback/midfallback/deopt `executed=1 xi_insns=26015/13000015`; XI
+    JIT `.jit` `compile_attempts=1 rejections=0 trace_built=1 trace_aborts=0
+    blacklisted=0 penalties=0 jit_links_loop=1 jit_links_total=1
+    trace_count=1 ir_instructions=41 mcode_bytes=368` all repeats (W3/M8
+    proof retains single loop-linked trace `nk=19 nexit=5`); `.joff` accepted
+    no trace; default `cur.jit` `trace_count=2 ir=45 mcode=414` unchanged;
+    `cur.joff` all JIT counters zero.
+  - M7 `fallback_coercion`: quick `500500` / timing `249125`; M2 both modes
+    zero fallback/midfallback/deopt `executed=1 xi_insns=10015/5000015`;
+    default-JIT `aborts/blacklisted/penalties=0`; XI JIT `.jit` `attempts=1
+    rejections=0 trace_built=1 trace_aborts=0 blacklisted=0 penalties=0
+    links_loop=1 links_total=1 trace_count=1 ir=29 mcode=401`; `.joff`
+    accepted no trace.
+  - M6 `table_store_loop`: quick `49906` / timing `9999864`; M2 both modes
+    zero fallback/midfallback/deopt `executed=1 xi_insns=16016/3200016`; XI
+    JIT `.jit` `attempts=1 rejections=0 trace_built=1 trace_aborts=0
+    blacklisted=0 penalties=0 links_loop=1 links_total=1 trace_count=1
+    ir=37 mcode=313`; `.joff` accepted no trace.
+  - M5/M4/M3 baseline: `numeric_loop` `1498497`/`992237507`
+    (`xi_insns=15015/75000015`, XI JIT `ir=27 mcode=205`); `table_read_loop`
+    `1001000`/`993000` (`10015/10000015`, `ir=27 mcode=260`);
+    `branch_phi_loop` `1502500`/`2489500` (`21016/21000016`, `ir=21
+    mcode=180`); all zero fallback/midfallback/deopt `executed=1`, single
+    loop-linked accepted trace, `.joff` accepted no trace.
+- **Honest rejects retained (no scope widening)**:
+  - #5 `string_ops_loop`: default/ref exact `4893`/`688895`; M2 both modes
+    `SKIP xi_rejected_unsupported_bytecode_opcode` (`compiled=0 rejected=1`);
+    XI JIT both modes `SKIP xi_jit_rejected_unsupported_bytecode_opcode`
+    (`attempts=1 rejections=1 trace_built=0 trace_aborts=0`), all fallback/
+    deopt/trace/link/ir/mcode counters zero all quick/timing repeats.
+  - `mixed_workload`: actual workload/oracle metadata checksums
+    `10072` (n=200) / `5252381` (n=100000); the prompt's `5248381` is a digit
+    transposition and the workload was not edited, and every OK row verifies
+    `5252381` timing / `10072` smoke. Default/ref OK exact; `cur.jit` quick
+    `trace_count=2 ir=74 mcode=878`, timing `trace_count=3 ir=116
+    mcode=1403`, aborts/penalties=0; M2 both modes `SKIP
+    xi_rejected_unsupported_bytecode_opcode` (`compiled=0 rejected=1`); XI JIT
+    both modes `SKIP xi_jit_rejected_unsupported_bytecode_opcode`
+    (`attempts=1 rejections=1 trace_built=0 trace_aborts=0`). Quick
+    `cur.xi_jit.jit` SKIP row `trace_count=1 ir=8 mcode=103` and quick
+    `cur.xi_interp.jit` SKIP row `1/8/103` are unchanged process-local residue
+    with `trace_built=0`/no XI trace; timing repeats are all `0/0/0`.
+  - `table_alloc_loop` is now accepted bounded #4 (above), no longer an
+    honest reject; each `ref.xi_*` row remains honest `SKIP
+    jit_xi_unavailable` with `-1` unavailable fields.
+- **Default/reference unchanged vs M8**: 72 quick and 216 timing rows across
+  the 8 non-M9-changed modes compare static fields (excluding timing/memory/
+  engine-version): 0 drift; default/ref four modes 36 quick/108 timing also
+  0 drift. Only `table_alloc_loop` `cur.xi_jit.jit`/`.joff` rows change
+  SKIP->OK; all other status/checksum/expected/reason/static fields are
+  identical to G2d.
+- **Indicative `exec_wall_sec` min / median** (3 repeats, low-load shared
+  host, seconds; **not** a speedup claim; `xi_interp`=`cur.xi_interp.jit`,
+  `xi_jit`=`cur.xi_jit.jit`, plus `xi_jit_joff`=`cur.xi_jit.joff`):
+
+  | workload | ref.jit | cur.jit | ref.joff | cur.joff | xi_interp | xi_jit | xi_jit_joff |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | `numeric_loop` | 0.016295 / 0.016562 | 0.016305 / 0.016313 | 0.039865 / 0.039969 | 0.040011 / 0.040044 | 0.217217 / 0.217642 | 0.022613 / 0.022807 | 0.040017 / 0.040187 |
+  | `table_read_loop` | 0.001142 / 0.001247 | 0.001161 / 0.001569 | 0.006419 / 0.006461 | 0.006771 / 0.006797 | 0.027193 / 0.027194 | 0.001163 / 0.001175 | 0.006300 / 0.006372 |
+  | `fallback_coercion` | 0.005495 / 0.005519 | 0.004835 / 0.005267 | 0.008731 / 0.009070 | 0.009097 / 0.009116 | 0.018792 / 0.018818 | 0.004780 / 0.004797 | 0.009375 / 0.009439 |
+  | `mixed_workload` | 0.009990 / 0.013511 | 0.009591 / 0.009777 | 0.013496 / 0.013572 | 0.014728 / 0.014799 | SKIP | SKIP | SKIP |
+  | `branch_phi_loop` | 0.000735 / 0.000884 | 0.001293 / 0.001295 | 0.011530 / 0.012293 | 0.009916 / 0.013157 | 0.055591 / 0.055715 | 0.000736 / 0.000743 | 0.011077 / 0.011728 |
+  | `table_store_loop` | 0.001938 / 0.001956 | 0.001849 / 0.001939 | 0.005652 / 0.005737 | 0.003120 / 0.005722 | 0.010872 / 0.013403 | 0.001068 / 0.001260 | 0.004605 / 0.005439 |
+  | `table_alloc_loop` | 0.000348 / 0.000440 | 0.000488 / 0.000494 | 0.009479 / 0.011804 | 0.007922 / 0.011333 | 0.017063 / 0.017455 | 0.004930 / 0.007983 | 0.011494 / 0.012112 |
+  | `call_helper_loop` | 0.001702 / 0.002120 | 0.002133 / 0.002137 | 0.009971 / 0.011151 | 0.013470 / 0.013799 | 0.068436 / 0.068770 | 0.001166 / 0.001169 | 0.012308 / 0.013343 |
+  | `string_ops_loop` | 0.012531 / 0.013013 | 0.009595 / 0.011232 | 0.012415 / 0.012955 | 0.011842 / 0.012670 | SKIP | SKIP | SKIP |
+
+  Shared-host values are noisy/indicative only (for example
+  `table_alloc_loop` `cur.jit` `0.000488/0.000494` vs `ref.jit`
+  `0.000348/0.000440`, and `cur.xi_jit.jit` `0.004930/0.007983` vs
+  `cur.xi_interp.jit` `0.017063/0.017455`); no ratio is a speedup or default-
+  promotion claim. Raw TSV/summary carry all repeats and CPU times.
+- **Cleanup/checks**: `m9_cleanup.log` inspects all containers by Docker mount
+  source (not names only) and processes by `/proc` cmdline, removes none
+  (`NO_CONTAINERS_REMOVED`), and records
+  `NO_RUNNING_CONTAINERS_MOUNTED_ON_OUR_WORKSPACES`,
+  `NO_ALL_CONTAINERS_MOUNTED_ON_OUR_WORKSPACES`, `NO_MATCHING_PROCESSES`,
+  `REMOTE_TMP_FILES=0`, `DOCKER_RUNNING_MATCHING=NONE`,
+  `DOCKER_ALL_MATCHING=NONE`, `PS_MATCHING=NONE`, `CLEANUP_DONE`; pre-existing
+  exited containers `vk74-build`, `vk74-pkgs`, `sbe-build`,
+  `xenodochial_gagarin` remain untouched, and remote workspaces retain the
+  built binaries for provenance with no tmp residue. Local checks after edits:
+  `bash v3/scripts/doc_check.sh` -> `failures=0`/`DOC CHECK PASSED`,
+  `git diff --check` clean, `sha256sum -c v3/bench/results/x64_m9_digests.txt`
+  all OK, worktree clean; verified changed paths limited to
+  `v3/bench/results/x64_m9_*` and `v3/docs/X64_BENCH_BASELINE.md`, with no
+  source/test/workload/driver/schema/scripts/shared-docs changes.
+- **Limits/non-claims**: shared low-load host with residual load, 3 repeats,
+  microbenchmarks only; timing is indicative only; no speedup/C4/default-
+  promotion/full-LuaJIT-3.0/unified-IR claim; W3 implementation verification
+  is not applicable for this bench/docs-only follow-up (W3 M9 implementation
+  proof remains `XI_SSA_M9_PROOF.md`); M9 slice is bounded #4 only, with
+  general #2 helper-call/whole-call fallback-deopt, #5 string `CAT`/`LEN`, and
+  #4-wide per-iteration allocation/GC escape remaining open; the bench driver
+  verifies checksums/stats/trace counters only, not raw IR/guard/snapshot
+  semantics (those remain W3/lead proof-owned).
