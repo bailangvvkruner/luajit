@@ -8,10 +8,12 @@ this is a runnable vertical slice of syntax, GC, pattern, JIT, FFI, debug,
 self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
-Current integration branch is `v3-integ` at tree head
-`e34641fa286813188e0bf07a12f337d430718778` (tree
-`d9704fd780c65f01ec29766b5b0abf505d112eba`, lead final G2e/M9 docs closeout;
-org 98 refs; M9+G2e closed), with code/merge head
+Current integration branch is `v3-integ` at merge head
+`7e19cc444accd41ea82a1a09eedfeadfc2536198` (tree
+`be2caf4dcc7d085fd04f3e1f1b78b7aaf5e703f5`, audit2 fixes merged: C2/M9/M7/M8
+verifier fail-closed, gate compare/hotpaths assertions, seed/docs coverage;
+M9+G2e closed; lead docs closeout on top; org refs in
+`coord/lsremote_org.txt`), including historical code/merge head
 `a2b7c0dbba48ceab6b6445d8817bd5484d700b33` (tree
 `911e5f9e740872eeff29cbb9295c06831a22cd9b`), after lead accepted W3's exact-SHA
 `STATUS=PASS` and merged `v3/x64-m9-verify` into `v3-integ` with `--no-ff`
@@ -33,10 +35,11 @@ evidence reviewed/merged by lead; W3 verification N/A for bench/docs-only
 follow-up; low-load shared-host indicative only, no speedup/C4/
 default-promotion/full-3.0 claim; artifacts `v3/bench/results/x64_m9_*`, logs
 `coord/x64/bench_logs/m9_*`, report `coord/x64/bench.md`). The current
-integration code head remains `a2b7c0db`; current integration tree head after
-those follow-up merges and lead final docs closeout is
-`e34641fa286813188e0bf07a12f337d430718778` (tree
-`d9704fd780c65f01ec29766b5b0abf505d112eba`; org 98 refs; M9+G2e closed).
+integration merge head is `7e19cc44` (includes prior M9 merge `a2b7c0db`);
+current integration tree head after those follow-up merges, audit2 fixes and
+lead docs closeout is `7e19cc444accd41ea82a1a09eedfeadfc2536198` (tree
+`be2caf4dcc7d085fd04f3e1f1b78b7aaf5e703f5`; M9+G2e closed; org refs in
+`coord/lsremote_org.txt`).
 Current integration counts are 68 scripts / xi 22 / quick 66 / default 136 / ASan
 69×2=138 (candidate test `xi_ssa_m9.lua` + verifier-owned `xi_ssa_m9_diff.lua`);
 historical W2 candidate-alone count is 67/21/65/134/68×2=136; historical

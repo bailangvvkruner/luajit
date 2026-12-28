@@ -7,10 +7,12 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
 
 ## Current status snapshot (post-M9; authoritative pointer for this spec)
 
-- **Current integration**: `v3-integ` tree head =
-  `e34641fa286813188e0bf07a12f337d430718778` (tree
-  `d9704fd780c65f01ec29766b5b0abf505d112eba`, lead final G2e/M9 docs closeout;
-  org 98 refs; M9+G2e closed), code/merge head =
+- **Current integration**: `v3-integ` merge head =
+  `7e19cc444accd41ea82a1a09eedfeadfc2536198` (tree
+  `be2caf4dcc7d085fd04f3e1f1b78b7aaf5e703f5`, audit2 fixes merged: C2/M9/M7/M8
+  verifier fail-closed, gate compare/hotpaths assertions, seed/docs coverage;
+  M9+G2e closed; lead docs closeout on top; org refs in `coord/lsremote_org.txt`),
+  historical code/merge head =
   `a2b7c0dbba48ceab6b6445d8817bd5484d700b33` (tree
   `911e5f9e740872eeff29cbb9295c06831a22cd9b`); lead accepted W3 exact-SHA
   M9 `STATUS=PASS` and merged `v3/x64-m9-verify` (HEAD
@@ -29,10 +31,11 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
   (`b0252858`/`d849ce53`, merge `8a00ebcd`; self-run evidence reviewed/merged by
   lead, W3 verification N/A for bench/docs-only, low-load shared-host
   indicative only, no speedup/C4/default/full-3.0 claim). Current integration
-  code head remains `a2b7c0db`; current integration tree head after follow-ups
-  and lead final docs closeout is
-  `e34641fa286813188e0bf07a12f337d430718778` (tree
-  `d9704fd780c65f01ec29766b5b0abf505d112eba`; org 98 refs; M9+G2e closed).
+  historical code head remains `a2b7c0db`; current integration merge head after
+  follow-ups, audit2 fixes and lead docs closeout is
+  `7e19cc444accd41ea82a1a09eedfeadfc2536198` (tree
+  `be2caf4dcc7d085fd04f3e1f1b78b7aaf5e703f5`; M9+G2e closed; org refs in
+  `coord/lsremote_org.txt`).
   Historical integration head `74d3e9a4` (M8 merge `17008d55` + W3
   cleanup-correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge
   `9c0b8763` + G4 docs-cleanup merge `74d3e9a4` + lead docs; M8 frozen
