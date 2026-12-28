@@ -146,23 +146,25 @@ for _, r in ipairs(results) do
     bad = bad + 1
   end
 end
--- Exact result/table parity among all line and count modes.
+-- Exact result/table and hook-hit parity among all line and count modes.
 for _, kind in ipairs({ "line", "count" }) do
-  local want_algo, want_store
+  local want_algo, want_algo_hits, want_store, want_store_hits
   for _, r in ipairs(results) do
     if r.kind == kind and not r.store then
-      if want_algo == nil then want_algo = r.result end
-      if r.result ~= want_algo then
+      if want_algo == nil then want_algo = r.result; want_algo_hits = r.hits end
+      if r.result ~= want_algo or r.hits ~= want_algo_hits then
         print("FAIL POSTM9_CHECKHOOK_PARITY", r.mode, r.kind,
-              "result=" .. tostring(r.result), "want=" .. tostring(want_algo))
+              "result=" .. tostring(r.result), "want=" .. tostring(want_algo),
+              "hits=" .. tostring(r.hits), "want_hits=" .. tostring(want_algo_hits))
         bad = bad + 1
       end
     end
     if r.kind == kind and r.store then
-      if want_store == nil then want_store = r.result end
-      if r.result ~= want_store or r.table ~= want_store then
+      if want_store == nil then want_store = r.result; want_store_hits = r.hits end
+      if r.result ~= want_store or r.table ~= want_store or r.hits ~= want_store_hits then
         print("FAIL POSTM9_CHECKHOOK_STORE_PARITY", r.mode, r.kind,
-              "result=" .. tostring(r.result), "want=" .. tostring(want_store))
+              "result=" .. tostring(r.result), "want=" .. tostring(want_store),
+              "hits=" .. tostring(r.hits), "want_hits=" .. tostring(want_store_hits))
         bad = bad + 1
       end
     end

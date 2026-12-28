@@ -112,17 +112,21 @@ local function compile_accept(label, f)
   return w
 end
 local function warm_trace(label, f, w, make_args)
-  if not (jit_on and w) then return 0 end
-  reset_hotcounts()
-  local tries = 0
-  while tries < 4096 and ju.funcinfo(f).trace == 0 do
-    local a = make_args(tries)
-    local r = pack(pcall(w, unpack_fn(a, 1, a.n or #a)))
-    verify(r[1], label .. " warm call ok err=" .. tostring(r[2]))
-    tries = tries + 1
+  local tr, warm_ok, warm_err = 0, true, nil
+  if jit_on and w then
+    reset_hotcounts()
+    local tries = 0
+    while tries < 4096 and ju.funcinfo(f).trace == 0 do
+      local a = make_args(tries)
+      local r = pack(pcall(w, unpack_fn(a, 1, a.n or #a)))
+      if not r[1] then warm_ok = false; warm_err = r[2]; break end
+      tries = tries + 1
+    end
+    tr = ju.funcinfo(f).trace
   end
-  local tr = ju.funcinfo(f).trace
-  verify(tr ~= 0, label .. " root trace attached")
+  verify(warm_ok, label .. " warm call ok err=" .. tostring(warm_err))
+  verify((not jit_on) or (w == nil) or tr ~= 0,
+         label .. " root trace attached or -joff")
   return tr
 end
 
@@ -230,11 +234,13 @@ do
   end
   eq(string.dump(fa), d0, "default table_alloc_loop dump stable")
   eq(xi.dump(fa), b0, "default table_alloc_loop blob stable")
+  local trace_ok = true
   if jit_on and wa then
     local ti = ju.traceinfo(ju.funcinfo(fa).trace)
-    verify(type(ti) == "table" and (ti.irinfo or 0) > 0,
-           "default table_alloc_loop trace IR exists")
+    trace_ok = type(ti) == "table" and (ti.irinfo or 0) > 0
   end
+  verify((not jit_on) or wa == nil or trace_ok,
+         "default table_alloc_loop trace IR exists or -joff")
 
   local ms = bench("table_store_loop")
   local fs = ms.fn

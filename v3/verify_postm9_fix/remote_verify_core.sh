@@ -73,6 +73,24 @@ for pair in \
   if [ -f "$script" ]; then cap_diff "$label" "$script"
   else echo "FAIL MISSING $script"; fail=1; fi
 done
+echo "=== M0-M9 + post-M9 candidate tests default/-joff ==="
+for name in xi_ssa_m0.lua xi_ssa_m1.lua xi_ssa_m2.lua xi_ssa_preload.lua \
+            xi_ssa_m3.lua xi_ssa_m4.lua xi_ssa_m5.lua xi_ssa_m6.lua \
+            xi_ssa_m7.lua xi_ssa_m8.lua xi_ssa_m9.lua xi_ssa_postm9_fix.lua; do
+  if [ ! -f "test/v3/$name" ]; then echo "FAIL missing test/v3/$name"; fail=1; continue; fi
+  for mode in "" "-joff"; do
+    tlog="$TMP/test_$(printf '%s_%s' "$name" "${mode:-default}" | tr -c 'A-Za-z0-9_.-' '_').log"
+    timeout 300 ./src/luajit $mode "test/v3/$name" >"$tlog" 2>&1
+    trc=$?
+    if [ "$trc" -ne 0 ] || grep -q '^FAIL ' "$tlog"; then
+      echo "FAIL test $name (${mode:-default}) rc=$trc"
+      grep -E '^FAIL ' "$tlog" | head -6 || true
+      tail -8 "$tlog"; fail=1
+    else
+      echo "PASS test $name (${mode:-default}) rc=0 tail=$(tail -1 "$tlog")"
+    fi
+  done
+done
 run "post-M9 source_docs_audit" bash v3/verify_postm9_fix/source_docs_audit.sh
 run "m9 historical trace_audit regression" "$LJ" v3/verify_m9/trace_audit.lua
 run "m9 historical ir_metadata_audit regression" "$LJ" v3/verify_m9/ir_metadata_audit.lua
