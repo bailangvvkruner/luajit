@@ -1,6 +1,12 @@
 # LuaJIT v3 路线审查与参考索引（ROUTE_REVIEW）
 
-本文记录对当前 `v3-integ` 集成树（基线提交 `9990ca23`）的路线审查：
+> **Historical route-audit snapshot（历史路线审计快照）**：本文审查的是 `v3-integ` 基线 `9990ca23`、M0–M4 范围的历史树；以下 §1–§5 与 §6 原列表保留原审计内容与结论，不代表 post-M8 当前树。
+>
+> **Current post-M8 status pointer（当前状态指针）**：当前 `v3-integ` = `1693ccd5`（M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs），M0–M8 已验证/合并（M5 为前置验证切片；M6 table-store、M7 coercion、M8 仅 effect-free outer + pure-helper isolated `call_helper_loop` shape）；当前剩余 blocker 为 #2 通用 call-frame/whole-call fallback-deopt（M8 仅解决 isolated pure-helper shape）、#4 allocations/GC escape、#5 string CAT/LEN；C4/C5=0，所有 M5–M8 仍 opt-in，x64-only 冻结（ARM64 QEMU/RV64/selfhost seed/Stage B–C 扩展不推进）；无性能/C4/统一 IR/VM/3.0 完成声明。权威分离指标、冻结项与 stale-doc 审计见 `coord/x64/g4_convergence_ledger.md`，当前计数/证据见 `v3/docs/V3_STATUS.md` 顶部与 `v3/docs/X64_CONVERGENCE_SPEC.md` 顶部状态块。
+>
+> 三项 **prior audit estimates**（方向对齐约 75–85%、直接核心工作占比约 10–18%、#1092 核心完成度约 5–10%）记录在 `coord/x64/GOALS.md` 与 `coord/x64/g4_convergence_ledger.md`，不是本文件给出的百分比，也不是本轮/当前新测量；三项必须分开看。
+
+本文记录对历史基线 `v3-integ` 集成树（基线提交 `9990ca23`）的路线审查：
 哪些工作与 Mike Pall 的 LuaJIT 3.0 / #1092 方向一致，哪些仍是可审查的
 垂直切片而非核心统一 IR 引擎，当前证据能支持什么结论、缺陷/缺口在哪里，
 以及后续工作的优先顺序和参考论文/一手资料。
@@ -13,7 +19,7 @@
 - **方向总体对齐 #1092**：使用官方 C + DynASM + Lua 代码库，默认行为与
   可选开关保持兼容，沿 SSA 统一 IR、可执行解释器、现有 trace JIT 重用与
   减少 fallback 的方向推进。
-- **但当前 M0–M4 只是可审查的垂直切片（reviewable vertical slice），还不是
+- **但在审计基线 `9990ca23`，M0–M4 只是可审查的垂直切片（reviewable vertical slice），还不是
   核心统一 IR 引擎**：XI-SSA 以 per-function sidecar 形式存在，覆盖封闭子集；
   它没有取代原字节码解释器、原字节码 recorder 或手写 `*.dasc`。
 - **最大架构风险是长期并存的 side-by-side IR/VM**：XI 的 `LXIR` 解释器/窄
@@ -53,12 +59,12 @@
 
 ## 3. 尚未构成 #1092 核心的部分
 
-- **M0–M4 仍是 sidecar 封闭子集**：M0–M2 覆盖标量/真值/局部表/只读
+- **M0–M4 仍是 sidecar 封闭子集（审计基线 `9990ca23` 时）**：M0–M2 覆盖标量/真值/局部表/只读
   upvalue/固定调用/多返回白名单，M3 只接受封闭 numeric-loop，M4 只增加
   closed read-only table loads（无 stores/allocations/calls/globals/
   upvalue 写/metamethod trace ops/动态 key/table PHI/body branches/嵌套循环/
   side traces）。这些路径与原 bytecode 解释器、原 recorder 并存，未成为
-  主执行引擎的默认路径。
+  主执行引擎的默认路径。（post-M8 当前树仍为 opt-in sidecar + 受限 trace 桥；M5–M8 只增加 closed slices，未改变此架构判断。）
 - **M3/M4 JIT 映射到既有 trace IR，而不是新的统一 SSA JIT**：XI IR 只是
   生成现有 trace IR 的受限前端；反过来官方 recorder/trace optimizer 并不
   消费通用 `LXIR`，也没有用同一 IR 完成解释执行、录制、优化和 deopt。
@@ -81,11 +87,12 @@
   尚无替代实现的实验性政策分支，**非 #1092 共识，也不是上游已采纳的删除
   声明**；文档和后续分支必须继续明确标注，不能把政策拒绝或文件删除包装成
   上游决定。
-- **缺少性能与 fallback 证据**：Mike Pall 对 SSA 解释器的公开权衡是
+- **缺少性能与 fallback 证据（审计基线时的缺口；后由 C1/G2b/G2c 部分补充）**：Mike Pall 对 SSA 解释器的公开权衡是
   “SSA 解释器会稍慢一些，但 JIT 会聪明得多、更少依赖解释器回退”。
-  当前只有 M0 早期探测（约比 `-joff` 慢 3.7x、比 trace JIT 慢 28x 的报告），
+  审计基线时只有 M0 早期探测（约比 `-joff` 慢 3.7x、比 trace JIT 慢 28x 的报告），
   M3/M4 明确不做性能声明；还没有覆盖标准程序与真实工作负载的系统基准，
   无法量化“解释器变慢多少、JIT fallback/deopt 减少多少、整体是否值得”。
+  **Post-audit update**：C1 9-workload 证据/排名、C2 受限验证与 G2b/G2c 低负载共享主机指示性 timing 已归档（`coord/x64/bench.md`、`X64_BENCH_BASELINE.md`、`V3_STATUS.md`）；仍无 quiet-host 预注册 C4 对比，本文件不虚构新测量或 speedup 结论。
 
 ## 4. 可审查性现状（Reviewability status）
 
@@ -114,23 +121,25 @@
 - **没有形式化证明**：当前靠 CFG/SSA verifier、差分测试、trace audit、
   source/docs audit 和人工 invariants，不是 Coq/Isabelle 等机器检查的
   语义 soundness proof，也没有对所有 IR pass 的端到端翻译验证。
-- **运行期验证仍以 x64 为主，但 provisional ARM64 已有 QEMU 首轮证据**：
+- **运行期验证仍以 x64 为主，但 provisional ARM64 已有 QEMU 首轮证据（历史/冻结记录）**：
   现有 proof 的 clean build、运行时测试和 trace 验证都在远程 x64 Linux 上
-  完成；后续 `v3/qemu-arm64-runtime` 已完成保留的 provisional arm64 后端的
-  Docker/QEMU user-mode 验证（clean 跨构建 0 warnings/errors、`test/v3/run.sh`
+  完成；后续 `v3/qemu-arm64-runtime`（基于 `9990ca23`）已完成保留的 provisional arm64 后端的
+  Docker/QEMU user-mode 历史验证（clean 跨构建 0 warnings/errors、`test/v3/run.sh`
   58×2=116 RC=0、M0–M4/preload 差分全 PASS、同树 x64 回归 116/116，见
   `ARM64_QEMU_VALIDATION.md`）。但尚未有物理 ARM64 硬件验证、ARM64 ASan/UBSan、
   每提交自动化 ARM64/RV64 CI 运行矩阵；`arm64-crypto` 新 baseline 后端仍未实现，
-  RV64 仍未验证；历史 proof 保留其当时 x64 范围。
+  RV64 仍未验证；历史 proof 保留其当时 x64 范围。x64-first 期间该分支冻结，仅作历史 provisional arm64 证据，非当前 x64 核心能力。
 - **UBSan 口径偏宽**：ASan/UBSan 任务允许既有 recover-mode UBSan 诊断行，
   仅统计 `lj_xi*` 零告警；严格的 zero-UB（`V3_ASAN_STRICT_UB` 独立任务）
-  尚未作为常规门禁验证，因此不能宣称全局无 UB。
+  尚未作为常规门禁验证，因此不能宣称全局无 UB。（后续 C2 已提供 restricted M0–M5 fuzz、strict `lj_xi*` UBSan 与 checkhook 证据，见 `C2_VERIFICATION.md`；仍非全局零 UB。）
 - **历史与当前措辞混用**：同一文档里同时存在 M3 历史基线、M4 当前消费者、
   Stage A/C 历史政策、候选 FAIL 与集成 PASS 等记录；虽已做 provenance
   标注，仍容易被断章取义，需要持续清理/区分“当前能力”与“历史快照”。
 - **缺少随机化全 Lua 差分 fuzz 与性能套件**：现有差分主要覆盖 curated
   子集/封闭模板；没有针对完整 Lua 语义的随机程序差分 fuzz，也没有可复现
-  的性能/fallback/deopt/编译时间/内存/mcode 大小对比套件。
+  的性能/fallback/deopt/编译时间/内存/mcode 大小对比套件。（后续已补 C2
+  restricted M0–M5 子集 fuzz/strict-UB/checkhook 与 C1 9-workload 基准；
+  完整 Lua 随机差分 fuzz、quiet-host 性能套件与 C4 阈值证据仍未完成。）
 
 ## 5. 参考论文与一手资料
 
@@ -153,7 +162,9 @@
 | LuaJIT issue #1092（LuaJIT/LuaJIT#1092）与 Mike Pall 公开说明 | #1092 是 LuaJIT 3.0/统一 IR/JIT 路线的一手需求来源；Mike Pall 在邮件列表/issue 中对 SSA 解释器“稍慢但 JIT 更聪明、减少 fallback”的权衡说明是本审查核心论点的直接依据（本仓库 `V3_DESIGN.md` §1 有摘录）。 |
 | LuaJIT 源码：`src/lj_ir.h`、`src/lj_record.c`、`src/lj_snap.c`、`src/lj_opt_*.c`、`src/lj_asm.c` | 官方 trace IR 定义、录制器、snapshot/deopt、优化 pass 与 assembler 的一手实现；M3/M4 目前映射到这套既有 trace IR，理解它也是判断“统一 SSA JIT 尚未完成”的依据。 |
 
-## 6. 优先下一步（Prioritized next steps）
+## 6. 优先下一步（Prioritized next steps；历史审计快照，非当前待办）
+
+> 以下条目保留审计基线时的原建议；post-M8 处置见本节末尾 addendum 与顶部状态指针。
 
 1. **先写架构收敛规格（architecture convergence spec）**
    明确一套 IR 管线如何同时服务解释执行、trace/JIT 与 deopt；定义 XI `LXIR`
@@ -183,3 +194,11 @@
    替代实现已经就绪；只有在新 baseline 后端、迁移与兼容策略存在时才推进
    删除。Selfhost 工作只在能服务核心 VM/官方字节码执行/`dasc` 替换时继续
    扩展；否则应明确它是独立原型，避免与核心统一 IR 路线争抢范围。
+
+### 6.1 Post-M8 status addendum (outside the original audit)
+
+- 架构规格已写出并按设计保留：`X64_CONVERGENCE_SPEC.md`（C0–C5 契约/冻结规则）；原 §6 的 M5 提案已实现为前置切片并在规格中标记 resolved/historical，不再是 next step。
+- C1 9-workload 证据/排名、C2 restricted fuzz/strict `lj_xi*` UBSan/checkhook、G2b/G2c 低负载共享主机指示性 timing 已存在；仍无 quiet-host 预注册 C4 对比、无新百分比或 speedup 声明。
+- M5 为前置 branch/PHI 切片（非实测收益证明）；M6 降低 #1 isolated table-store shape；M7 降低 #3 isolated coercion shape；M8 仅降低 #2 isolated effect-free pure-helper shape。剩余 blocker：#2 通用 call-frame/whole-call fallback-deopt、#4 allocations/GC escape、#5 string CAT/LEN；统一 IR/VM/JIT 替换、`dasc` 淘汰、完整 LuaJIT 3.0 均未完成，C4/C5=0。
+- 验证仍是受限子集/审计/差分/随机构造测试，无形式化 soundness proof；原始日志仍多在仓库外 `coord/`；ARM64 QEMU 仅为基于 `9990ca23` 的 provisional arm64 历史记录（非物理硬件、无 ARM64 ASan/UBSan、非新 baseline 后端），RV64 未实现/未验证；Stage B/C 与 selfhost seed 冻结为独立原型，非 #1092 共识。
+- 当前权威状态/证据以顶部指针、`V3_STATUS.md` 顶部、`XI_SSA_M8_PROOF.md`、`coord/x64/g4_convergence_ledger.md` 为准；G2d W1 M8 final benchmark 仍在进行中，本文件不声称其结果。
