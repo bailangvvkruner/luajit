@@ -2311,6 +2311,225 @@ static int xi_m8_outer_precheck(GCproto *pt, const LXIR *xi)
   return calls == 1 && ugets == 1 && rets == 1;
 }
 
+/* Fixed numeric key constant for the bounded M9 TNEW raw-array shape. */
+static int xi_m9_key_value(const XIConst *consts, uint32_t nconsts,
+			   const uint32_t *dop, const uint32_t *dimm,
+			   uint32_t kd, uint32_t ndefs, uint32_t asize,
+			   lua_Number *out)
+{
+  uint32_t ci;
+  lua_Number v;
+  if (kd >= ndefs || dop[kd] != XI_OP_CONST)
+    return 0;
+  ci = dimm[kd];
+  if (ci >= nconsts || consts[ci].tag != XI_C_NUM)
+    return 0;
+  v = consts[ci].num;
+  if (!(v >= 1.0 && v < (lua_Number)asize))
+    return 0;
+  if ((lua_Number)(int32_t)v != v)
+    return 0;
+  *out = v;
+  return 1;
+}
+
+/* M9 precheck: one straight-line body block with exactly one body-local TNEW,
+** fixed in-capacity raw array accesses on that fresh table, and every read
+** supplied by a preceding same-key store. Returns -1 for an invalid candidate,
+** 0 when there is no body-local TNEW (existing M4/M6/M7/M8 paths unchanged),
+** 1 when the bounded M9 candidate shape is statically valid.
+*/
+static int xi_m9_precheck(const XIBlock *blocks, const XIInsn *insns,
+			  const XIPhi *phis, const uint32_t *phiargs,
+			  const uint32_t *preds, const XIConst *consts,
+			  const XIDefSlot *defslots, uint32_t n, uint32_t ndefs,
+			  uint32_t framesize, uint32_t nbc, uint32_t nconsts,
+			  uint32_t entry, uint32_t header, uint32_t latch,
+			  uint32_t entry_pc, const uint8_t *body,
+			  const uint32_t *dblock, const uint32_t *dop,
+			  const uint32_t *dimm)
+{
+  uint32_t i, j, k, q, td = XI_NODEF, tnew_pc = XI_NODEF;
+  uint32_t tnew_count = 0, body_tnew_count = 0, body_count = 0;
+  uint32_t tnew_idx = XI_NODEF, last_tab_pc = XI_NODEF;
+  uint32_t stores = 0, reads = 0, asize = 0, phi_tnew = 0;
+  const XIBlock *bb;
+  for (i = 0; i < n; i++)
+    if (body[i]) body_count++;
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      if (in->op == XI_OP_TNEW) {
+	tnew_count++;
+	if (body[i]) {
+	  body_tnew_count++;
+	  td = in->def;
+	  tnew_pc = in->srcpc;
+	  tnew_idx = j;
+	}
+      }
+    }
+  }
+  if (!body_tnew_count) return 0;
+  if (body_tnew_count != 1 || tnew_count != 1 ||
+      td == XI_NODEF || td >= ndefs)
+    return -1;
+  if (body_count != 1 || !body[latch] || entry != latch ||
+      blocks[latch].nphis != 0 || blocks[latch].ninsns < 2 ||
+      dblock[td] != latch || dop[td] != XI_OP_TNEW)
+    return -1;
+  bb = &blocks[latch];
+  if (tnew_idx == XI_NODEF || tnew_idx + 1 >= bb->ninsns)
+    return -1;
+  {
+    const XIInsn *tnew = &insns[bb->first_insn + tnew_idx];
+    const XIInsn *last = &insns[bb->first_insn + bb->ninsns - 1];
+    if (tnew->def != td || tnew->a != XI_NODEF || tnew->b != XI_NODEF ||
+	tnew->srcpc < entry_pc || tnew->srcpc >= nbc ||
+	last->op != XI_OP_BR || last->def != XI_NODEF ||
+	last->a != XI_NODEF || last->b != XI_NODEF ||
+	bb->nsucc != 1 || bb->succ[0] != header)
+      return -1;
+    if (XI_TNEW_HBITS(tnew->imm) != 0)
+      return -1;
+    asize = XI_TNEW_ASIZE(tnew->imm);
+    if (asize < 1 || asize > 0x801u)
+      return -1;
+    if (defslots[td].slot == XI_NOSLOT || defslots[td].nslots != 1 ||
+	defslots[td].slot >= framesize)
+      return -1;
+  }
+  /* No other allocation/call/upvalue/string-key vocabulary, no table ops
+  ** outside the bounded body, and no live/escaping PHI use of the fresh
+  ** table def. The unchanged workload's lowerer emits one dead frame-slot
+  ** header PHI whose latch argument is the fresh TNEW def (slot matches
+  ** the TNEW defslot; no body/exit use). It is skipped by liveness in the
+  ** builder and is not an escaping table PHI; tolerate only that shape. */
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    for (j = 0; j < bl->nphis; j++) {
+      const XIPhi *p = &phis[bl->first_phi + j];
+      for (k = 0; k < p->nargs; k++) {
+	if (phiargs[p->arg_first + k] != td) continue;
+	if (i != header || p->slot != defslots[td].slot ||
+	    p->nargs != blocks[header].npreds || p->nargs != 2)
+	  return -1;
+	{
+	  uint32_t lpred = XI_NODEF;
+	  for (q = 0; q < blocks[header].npreds; q++)
+	    if (preds[blocks[header].first_pred + q] == latch) {
+	      if (lpred != XI_NODEF) return -1;
+	      lpred = q;
+	    }
+	  if (lpred == XI_NODEF || k != lpred)
+	    return -1;
+	}
+	phi_tnew++;
+	if (phi_tnew > 1)
+	  return -1;
+      }
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t op = in->op;
+      if (op == XI_OP_TDUP || op == XI_OP_GETUPVAL || op == XI_OP_CALL ||
+	  op == XI_OP_TSETS || op == XI_OP_TGETS)
+	return -1;
+      if (!body[i] &&
+	  (op == XI_OP_TNEW || op == XI_OP_TGETV || op == XI_OP_TGETB ||
+	   op == XI_OP_TSETV || op == XI_OP_TSETB))
+	return -1;
+    }
+  }
+  /* Straight-line body in source order with effect/access PC ordering. */
+  for (j = 0; j < bb->ninsns; j++) {
+    const XIInsn *in = &insns[bb->first_insn + j];
+    uint32_t op = in->op, p = in->srcpc;
+    if (p < entry_pc || p >= nbc)
+      return -1;
+    if (j == bb->ninsns - 1)
+      break;  /* Final BR validated above. */
+    if (op == XI_OP_BR || op == XI_OP_BRTRUE || op == XI_OP_BRFALSE)
+      return -1;
+    if (op == XI_OP_TNEW) {
+      if (j != tnew_idx || in->def != td || p != tnew_pc)
+	return -1;
+    } else if (j > tnew_idx && p <= tnew_pc) {
+      return -1;
+    }
+    if (op == XI_OP_TSETV || op == XI_OP_TSETB ||
+	op == XI_OP_TGETV || op == XI_OP_TGETB) {
+      if (td == XI_NODEF || j <= tnew_idx || p <= tnew_pc ||
+	  (last_tab_pc != XI_NODEF && p <= last_tab_pc))
+	return -1;
+      last_tab_pc = p;
+      if (in->a != td)
+	return -1;
+      if (op == XI_OP_TSETB || op == XI_OP_TGETB) {
+	lua_Number kv;
+	int found = 0;
+	if (in->imm < 1 || in->imm > 0xffu || in->imm >= asize)
+	  return -1;
+	if (op == XI_OP_TSETB) {
+	  if (in->b >= ndefs)
+	    return -1;
+	  stores++;
+	  continue;
+	}
+	kv = (lua_Number)in->imm;
+	for (q = tnew_idx + 1; q < j; q++) {
+	  const XIInsn *prev = &insns[bb->first_insn + q];
+	  lua_Number pkv;
+	  if (prev->a != td) continue;
+	  if (prev->op == XI_OP_TSETB && prev->imm >= 1 &&
+	      prev->imm < asize) {
+	    if ((lua_Number)prev->imm == kv) { found = 1; break; }
+	  } else if (prev->op == XI_OP_TSETV &&
+		     xi_m9_key_value(consts, nconsts, dop, dimm, prev->b,
+				     ndefs, asize, &pkv) && pkv == kv) {
+	    found = 1; break;
+	  }
+	}
+	if (!found)
+	  return -1;
+	reads++;
+      } else {
+	lua_Number kv;
+	int found = 0;
+	if (!xi_m9_key_value(consts, nconsts, dop, dimm, in->b, ndefs,
+			     asize, &kv))
+	  return -1;
+	if (op == XI_OP_TSETV) {
+	  if (in->imm >= ndefs)
+	    return -1;
+	  stores++;
+	  continue;
+	}
+	for (q = tnew_idx + 1; q < j; q++) {
+	  const XIInsn *prev = &insns[bb->first_insn + q];
+	  lua_Number pkv;
+	  if (prev->a != td) continue;
+	  if (prev->op == XI_OP_TSETB && prev->imm >= 1 &&
+	      prev->imm < asize) {
+	    if ((lua_Number)prev->imm == kv) { found = 1; break; }
+	  } else if (prev->op == XI_OP_TSETV &&
+		     xi_m9_key_value(consts, nconsts, dop, dimm, prev->b,
+				     ndefs, asize, &pkv) && pkv == kv) {
+	    found = 1; break;
+	  }
+	}
+	if (!found)
+	  return -1;
+	reads++;
+      }
+    }
+  }
+  if (stores == 0 || reads == 0)
+    return -1;
+  return 1;
+}
+
 static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 {
   const XIBlock *blocks = xi_blocks(xi);
@@ -2334,7 +2553,7 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
   uint32_t *minpc = NULL, *maxpc = NULL, *stack = NULL, *indeg = NULL;
   uint32_t i, j, k, top, cnt;
   int eligible = 0;
-  int m8 = 0;
+  int m8 = 0, m9 = 0;
 
   if (xi_compute_eligibility_m4(L, pt, xi)) return 1;
   if (xi->nloops != 1) return 0;
@@ -2723,6 +2942,14 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	ugpc < entry_pc || cpc >= nbc)
       goto done;
   }
+  {
+    int m9r = xi_m9_precheck(blocks, insns, phis, phiargs, preds, consts,
+			     defslots, n, ndefs, xi->framesize, nbc,
+			     xi->nconsts, entry, lp->header, lp->latch,
+			     entry_pc, body, dblock, dop, dimm);
+    if (m9r < 0) goto done;
+    if (m9r > 0) m9 = 1;
+  }
 
   /* Guard-before-effect / post-effect resume PC ordering (static): a body
   ** store must execute in source-PC forward order and no post-store body
@@ -2867,6 +3094,9 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	  break;
 	case XI_OP_TGETB:
 	  if (in->a >= ndefs || in->imm > 0xffu) goto done;
+	  break;
+	case XI_OP_TNEW:
+	  if (in->def == XI_NODEF || in->def >= ndefs) goto done;
 	  break;
 	case XI_OP_GETUPVAL:
 	  if (!m8 || !body[i] || in->imm >= (uint32_t)pt->sizeuv ||
@@ -3122,23 +3352,44 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 #endif
 	if (in->def != XI_NODEF || !body[i] || bd >= ndefs) goto done;
 	XI_USE(bd, 0);
-	if (kind[bd] != XIK_TAB || mark[dblock[bd]] || !tprov[bd])
-	  goto done;
-	if (dop[bd] != XI_OP_PARAM && dop[bd] != XI_OP_TNEW &&
-	    dop[bd] != XI_OP_TDUP && dop[bd] != XI_OP_MOV &&
-	    dop[bd] != XI_PHI_OP)
-	  goto done;
-	bs = &defslots[bd];
-	if (bs->slot == XI_NOSLOT || bs->nslots != 1 ||
-	    bs->slot >= xi->framesize)
-	  goto done;
+	{
+	  uint32_t m9asize = 0;
+	  if (m9) {
+	    if (dblock[bd] != i || dop[bd] != XI_OP_TNEW ||
+		!mark[dblock[bd]] || kind[bd] != XIK_TAB || !tprov[bd])
+	      goto done;
+	    if (XI_TNEW_HBITS(dimm[bd]) != 0)
+	      goto done;
+	    m9asize = XI_TNEW_ASIZE(dimm[bd]);
+	    if (m9asize < 1 || m9asize > 0x801u)
+	      goto done;
+	    if (op == XI_OP_TSETS)
+	      goto done;
+	  } else {
+	    if (kind[bd] != XIK_TAB || mark[dblock[bd]] || !tprov[bd])
+	      goto done;
+	    if (dop[bd] != XI_OP_PARAM && dop[bd] != XI_OP_TNEW &&
+		dop[bd] != XI_OP_TDUP && dop[bd] != XI_OP_MOV &&
+		dop[bd] != XI_PHI_OP)
+	      goto done;
+	  }
+	  bs = &defslots[bd];
+	  if (bs->slot == XI_NOSLOT || bs->nslots != 1 ||
+	      bs->slot >= xi->framesize)
+	    goto done;
 	if (op == XI_OP_TSETV) {
 	  uint32_t kd = in->b;
 	  if (kd >= ndefs) goto done;
 	  XI_USE(kd, 0);
-	  if (!(kind[kd] == XIK_NUM || kind[kd] == XIK_SCALAR))
+	  if (m9) {
+	    lua_Number kv;
+	    if (kind[kd] != XIK_NUM ||
+	        !xi_m9_key_value(consts, xi->nconsts, dop, dimm, kd,
+	                         ndefs, m9asize, &kv))
+	      goto done;
+	  } else if (!(kind[kd] == XIK_NUM || kind[kd] == XIK_SCALAR)) {
 	    goto done;
-	  if (dop[kd] == XI_OP_CONST) {
+	  } else if (dop[kd] == XI_OP_CONST) {
 	    if (consts[dimm[kd]].tag != XI_C_NUM) goto done;
 	  } else if (dblock[kd] == lp->header && dop[kd] == XI_PHI_OP) {
 	    if (kind[kd] != XIK_NUM) goto done;
@@ -3154,13 +3405,20 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	      (in->imm >= pt->sizekgc ||
 	       xi_kgc(pt, in->imm)->gch.gct != ~LJ_TSTR))
 	    goto done;
-	  if (op == XI_OP_TSETB && in->imm > 0xffu) goto done;
+	  if (op == XI_OP_TSETB &&
+	      (in->imm > 0xffu || (m9 && in->imm >= m9asize))) goto done;
+
 	}
 	if (vd >= ndefs) goto done;
 	XI_USE(vd, 0);
-	if (!(kind[vd] == XIK_NUM || kind[vd] == XIK_BOOL ||
-	      kind[vd] == XIK_DYN))
+	if (m9) {
+	  if (!(kind[vd] == XIK_NUM || kind[vd] == XIK_DYN))
+	    goto done;
+	} else if (!(kind[vd] == XIK_NUM || kind[vd] == XIK_BOOL ||
+		     kind[vd] == XIK_DYN)) {
 	  goto done;
+	}
+        }
 	continue;
       }
       if (d >= ndefs || dblock[d] != i) goto done;
@@ -3169,6 +3427,14 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	if (in->imm >= xi->nconsts) goto done;
 	if (kind[d] != XIK_NUM && kind[d] != XIK_BOOL) goto done;
 	break;
+      case XI_OP_TNEW: {
+	if (!m9 || !body[i] || in->srcpc < entry_pc ||
+	    in->a != XI_NODEF || in->b != XI_NODEF ||
+	    XI_TNEW_HBITS(in->imm) != 0 ||
+	    XI_TNEW_ASIZE(in->imm) < 1 || XI_TNEW_ASIZE(in->imm) > 0x801u)
+	  goto done;
+	break;
+      }
       case XI_OP_MOV:
 	if (in->a >= ndefs) goto done;
 	XI_USE(in->a, 0);
@@ -3204,16 +3470,31 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
       case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB: {
 	uint32_t bd = in->a;
 	const XIDefSlot *bs;
+	uint32_t m9asize = 0;
 	if (bd >= ndefs || in->def != d) goto done;
+
 	XI_USE(bd, 0);
-	if (kind[d] != XIK_DYN || kind[bd] != XIK_TAB ||
-	    mark[dblock[bd]] || !tprov[bd]) {
+	if (kind[d] != XIK_DYN || kind[bd] != XIK_TAB || !tprov[bd])
 	  goto done;
+	if (m9) {
+	  if (!body[i] || dblock[bd] != i || dop[bd] != XI_OP_TNEW ||
+	      !mark[dblock[bd]])
+	    goto done;
+	  if (op == XI_OP_TGETS)
+	    goto done;
+	  if (XI_TNEW_HBITS(dimm[bd]) != 0)
+	    goto done;
+	  m9asize = XI_TNEW_ASIZE(dimm[bd]);
+	  if (m9asize < 1 || m9asize > 0x801u)
+	    goto done;
+	} else {
+	  if (mark[dblock[bd]])
+	    goto done;
+	  if (dop[bd] != XI_OP_PARAM && dop[bd] != XI_OP_TNEW &&
+	      dop[bd] != XI_OP_TDUP && dop[bd] != XI_OP_MOV &&
+	      dop[bd] != XI_PHI_OP)
+	    goto done;
 	}
-	if (dop[bd] != XI_OP_PARAM && dop[bd] != XI_OP_TNEW &&
-	    dop[bd] != XI_OP_TDUP && dop[bd] != XI_OP_MOV &&
-	    dop[bd] != XI_PHI_OP)
-	  goto done;
 	bs = &defslots[bd];
 	if (bs->slot == XI_NOSLOT || bs->nslots != 1 ||
 	    bs->slot >= xi->framesize)
@@ -3222,14 +3503,21 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	    (in->imm >= pt->sizekgc ||
 	     xi_kgc(pt, in->imm)->gch.gct != ~LJ_TSTR))
 	  goto done;
-	if (op == XI_OP_TGETB && in->imm > 0xffu) goto done;
+	if (op == XI_OP_TGETB &&
+	    (in->imm > 0xffu || (m9 && in->imm >= m9asize))) goto done;
 	if (op == XI_OP_TGETV) {
 	  uint32_t kd = in->b;
 	  if (kd >= ndefs) goto done;
 	  XI_USE(kd, 0);
-	  if (!(kind[kd] == XIK_NUM || kind[kd] == XIK_SCALAR))
+	  if (m9) {
+	    lua_Number kv;
+	    if (kind[kd] != XIK_NUM ||
+	        !xi_m9_key_value(consts, xi->nconsts, dop, dimm, kd,
+	                         ndefs, m9asize, &kv))
+	      goto done;
+	  } else if (!(kind[kd] == XIK_NUM || kind[kd] == XIK_SCALAR)) {
 	    goto done;
-	  if (dop[kd] == XI_OP_CONST) {
+	  } else if (dop[kd] == XI_OP_CONST) {
 	    if (consts[dimm[kd]].tag != XI_C_NUM) goto done;
 	  } else if (dblock[kd] == lp->header && dop[kd] == XI_PHI_OP) {
 	    /* live numeric header-PHI key */
@@ -3455,7 +3743,10 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	for (k = 0; k < p->nargs; k++) {
 	  uint32_t a = phiargs[p->arg_first + k];
 	  if (a >= ndefs) goto done;
-	  if (kind[a] == XIK_TAB) goto done;
+	  if (kind[a] == XIK_TAB &&
+	      !(m9 && i == lp->header && dop[a] == XI_OP_TNEW &&
+		body[dblock[a]]))
+	    goto done;
 	  if (kind[a] == XIK_DYN && exituse[d]) goto done;
 	}
       }
@@ -3522,9 +3813,13 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
     b = dblock[i];
     if (b == XI_NODEF) goto done;
     if (mark[b]) {
-      if (kind[i] == XIK_NONE || kind[i] == XIK_TAB ||
-	  kind[i] == XIK_OTHER)
+      if (kind[i] == XIK_NONE || kind[i] == XIK_OTHER)
 	goto done;
+      if (kind[i] == XIK_TAB) {
+	if (!(m9 && dop[i] == XI_OP_TNEW && body[b]))
+	  goto done;
+	continue;
+      }
       if (kind[i] == XIK_FUNC) {
 	if (!m8 || dop[i] != XI_OP_GETUPVAL) goto done;
 	continue;
@@ -3568,6 +3863,8 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
       if (islive && !(kind[i] == XIK_NUM || kind[i] == XIK_BOOL)) goto done;
     } else if (kind[i] == XIK_FUNC) {
       if (!m8 || dop[i] != XI_OP_GETUPVAL) goto done;
+    } else if (kind[i] == XIK_TAB) {
+      if (!(m9 && dop[i] == XI_OP_TNEW && body[b])) goto done;
     } else if (!(kind[i] == XIK_NUM || kind[i] == XIK_BOOL ||
 		 kind[i] == XIK_DYN || kind[i] == XIK_SCALAR)) {
       goto done;

@@ -43,6 +43,7 @@ section() { echo; echo "=== $* ==="; }
 # pending placeholders, missing/extra/malformed entries, forbidden verifier
 # paths, or hash mismatches must fail doc_check. No pending exemption exists.
 M8_MANIFEST="$ROOT/v3/verify_m8/frozen_candidate.sha256"
+M9_MANIFEST="$ROOT/v3/verify_m9/frozen_candidate.sha256"
 M8_EXPECTED_PATHS=(
   src/lj_xi.h
   src/lj_xi.c
@@ -110,7 +111,24 @@ else
     else
       actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
       if [ "$actual" != "$hash" ]; then
-        fail_line "M8 manifest hash mismatch: $rel (got $actual want $hash)"
+        # W3 M9 fail-closed reconciliation: only the five paths intentionally
+        # superseded by the frozen M9 candidate may differ from the historical
+        # M8 manifest, and ONLY when the frozen M9 manifest contains exactly
+        # that actual hash for the same path (no blanket presence exemption).
+        superseded=0
+        case "$rel" in
+          src/lj_xi_lower.c|src/lj_xi_jit.c) superseded=1 ;;
+          test/v3/xi_ssa_m6.lua|test/v3/xi_ssa_m7.lua|test/v3/xi_ssa_m8.lua) superseded=1 ;;
+        esac
+        m9_match=0
+        if [ "$superseded" -eq 1 ] && [ -f "$M9_MANIFEST" ]; then
+          m9_match=$(awk -v h="$actual" -v r="$rel" '$1==h && $2==r { c++ } END { print c+0 }' "$M9_MANIFEST" 2>/dev/null || echo 0)
+        fi
+        if [ "$superseded" -eq 1 ] && [ "$m9_match" -eq 1 ]; then
+          echo "PASS M8 frozen path superseded by exact frozen M9 manifest hash: $rel"
+        else
+          fail_line "M8 manifest hash mismatch: $rel (got $actual want $hash)"
+        fi
       fi
     fi
   done < "$M8_MANIFEST"
@@ -122,16 +140,10 @@ else
   echo "doc_check: M8 frozen manifest entries=${#M8_SEEN[@]}/${#M8_EXPECTED_PATHS[@]} (fail-closed pending/missing/extra/malformed/mismatch)"
 fi
 
-# W3 M9 preparation: while the M9 frozen candidate manifest still has explicit
-# <PENDING_FREEZE> placeholder entries on non-comment lines (W2 candidate not
-# yet merged/frozen), the shared count docs are pre-set for the planned full M9
-# tree and candidate-owned M9 implementation test/doc may be absent. Comment
-# lines never keep pending true. Once the manifest entry lines are filled, the
-# pending exemption disappears and the full tree is required fail-closed.
-# Verifier-owned xi_ssa_m9_diff.lua is always required and is never compensated
-# for by the pending count adjustment. The standalone manifest_check.sh parser
-# handles frozen and pending modes fail-closed (missing/extra/malformed/mixed/
-# forbidden/pending/hash mismatch).
+# W3 M9 frozen fail-closed manifest validation: no <PENDING_FREEZE>
+# exemption remains once the frozen candidate is merged. Missing/extra/
+# malformed/mixed/pending/forbidden entries and hash mismatches all fail;
+# verifier-owned xi_ssa_m9_diff.lua is always required and never compensated.
 M9_MANIFEST="$ROOT/v3/verify_m9/frozen_candidate.sha256"
 M9_PREP_PENDING=0
 if [ -f "$M9_MANIFEST" ] &&
@@ -139,22 +151,14 @@ if [ -f "$M9_MANIFEST" ] &&
   M9_PREP_PENDING=1
 fi
 M9_MISSING_IMPL=0
-if [ "$M9_PREP_PENDING" -eq 1 ] && [ ! -f "$ROOT/test/v3/xi_ssa_m9.lua" ]; then
-  M9_MISSING_IMPL=$((M9_MISSING_IMPL + 1))
-fi
 if [ -f "$ROOT/v3/verify_m9/manifest_check.sh" ]; then
-  if [ "$M9_PREP_PENDING" -eq 1 ]; then
-    bash "$ROOT/v3/verify_m9/manifest_check.sh" --pending >/dev/null 2>&1 || \
-      fail_line "M9 pending manifest check failed (v3/verify_m9/manifest_check.sh --pending)"
-  else
-    bash "$ROOT/v3/verify_m9/manifest_check.sh" >/dev/null 2>&1 || \
-      fail_line "M9 frozen manifest check failed (v3/verify_m9/manifest_check.sh)"
-  fi
+  bash "$ROOT/v3/verify_m9/manifest_check.sh" >/dev/null 2>&1 || \
+    fail_line "M9 frozen manifest check failed (v3/verify_m9/manifest_check.sh)"
 else
   fail_line "missing M9 manifest parser: v3/verify_m9/manifest_check.sh"
 fi
 if [ -f "$M9_MANIFEST" ]; then
-  echo "doc_check: M9 manifest_pending=$M9_PREP_PENDING missing_impl=$M9_MISSING_IMPL (fail-closed pending/frozen parser)"
+  echo "doc_check: M9 manifest_pending=$M9_PREP_PENDING missing_impl=$M9_MISSING_IMPL (fail-closed frozen parser)"
 fi
 
 echo "doc_check: root=$ROOT"
@@ -184,6 +188,7 @@ v3/docs/XI_SSA_M6.md
 v3/docs/XI_SSA_M7_PROOF.md
 v3/docs/XI_SSA_M8.md
 v3/docs/XI_SSA_M8_PROOF.md
+v3/docs/XI_SSA_M9.md
 v3/docs/XI_SSA_M9_PROOF.md
 v3/docs/ARM64_QEMU_VALIDATION.md
 v3/docs/ROUTE_REVIEW.md
@@ -250,21 +255,15 @@ if [ -f "$ROOT/test/v3/xi_ssa_m8_diff.lua" ]; then
 else
   fail_line "missing required verifier-owned test: test/v3/xi_ssa_m8_diff.lua"
 fi
-# Candidate-owned M9 implementation doc: required once frozen manifest is filled;
-# narrowly exempt only while the M9 manifest has non-comment pending entries.
+# Candidate-owned M9 implementation doc/test: always required under the
+# frozen manifest; no pending exemption exists.
 if [ -f "$ROOT/v3/docs/XI_SSA_M9.md" ]; then
   echo "PASS doc exists: v3/docs/XI_SSA_M9.md"
-elif [ "$M9_PREP_PENDING" -eq 1 ]; then
-  echo "PENDING prep-only exemption: candidate-owned v3/docs/XI_SSA_M9.md (M9 manifest has non-comment pending entry)"
 else
   fail_line "missing required V3 doc: v3/docs/XI_SSA_M9.md"
 fi
-# Candidate-owned M9 implementation test: required once frozen; narrowly exempt
-# only while the M9 manifest genuinely has non-comment pending entries.
 if [ -f "$ROOT/test/v3/xi_ssa_m9.lua" ]; then
   echo "PASS test exists: test/v3/xi_ssa_m9.lua"
-elif [ "$M9_PREP_PENDING" -eq 1 ]; then
-  echo "PENDING prep-only exemption: candidate-owned test/v3/xi_ssa_m9.lua (M9 manifest has non-comment pending entry)"
 else
   fail_line "missing required V3 test: test/v3/xi_ssa_m9.lua"
 fi

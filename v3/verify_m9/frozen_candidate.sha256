@@ -1,35 +1,36 @@
-# LuaJIT v3 XI-SSA M9 frozen candidate SHA-256 manifest (PREP PLACEHOLDER).
-# W3 preparation only: M9 candidate is NOT frozen yet. Do not invent hashes.
-# After W2/lead freeze, replace every pending placeholder on non-comment lines
-# below with the exact SHA-256 of the frozen candidate path. All entries must
-# be 64 lowercase hex digits; missing/extra/malformed/pending/mismatched entries
-# fail closed. Verifier-owned paths are forbidden by frozen_candidate_paths.txt.
+# LuaJIT v3 XI-SSA M9 frozen candidate SHA-256 manifest.
+# Frozen W2 candidate commit: bddb91d5a8564d6f7a1a071219d33ab090d0a456
+# Frozen W2 candidate tree:   e605ab9b9c1df94f765ccb109b88d6fd1d80e501
+# Base commit:                fc35335e1737dede025a9a77ef3993459f2ebd27
+# All entries are 64 lowercase hex digits; missing/extra/malformed/pending/
+# mismatched entries fail closed. Verifier-owned paths are forbidden by
+# frozen_candidate_paths.txt.
 #
 # Required manifest entries (23): 9 frozen core paths, 7 candidate tests
 # (M3..M9), and 7 candidate docs (XI_SSA_M3..M9). The historical M3..M8
 # candidate tests/docs are included to prove W2 did not rewrite them; M9
 # candidate-owned test/doc are required once frozen. Shared combined-tree count
 # docs and v3/scripts/doc_check.sh are reconciled by W3 and excluded.
-<PENDING_FREEZE>  src/lj_xi.h
-<PENDING_FREEZE>  src/lj_xi.c
-<PENDING_FREEZE>  src/lj_xi_lower.c
-<PENDING_FREEZE>  src/lj_xi_ser.c
-<PENDING_FREEZE>  src/lj_xi_jit.c
-<PENDING_FREEZE>  src/lj_record.c
-<PENDING_FREEZE>  src/lj_trace.c
-<PENDING_FREEZE>  src/lj_jit.h
-<PENDING_FREEZE>  src/Makefile.dep
-<PENDING_FREEZE>  test/v3/xi_ssa_m3.lua
-<PENDING_FREEZE>  test/v3/xi_ssa_m4.lua
-<PENDING_FREEZE>  test/v3/xi_ssa_m5.lua
-<PENDING_FREEZE>  test/v3/xi_ssa_m6.lua
-<PENDING_FREEZE>  test/v3/xi_ssa_m7.lua
-<PENDING_FREEZE>  test/v3/xi_ssa_m8.lua
-<PENDING_FREEZE>  test/v3/xi_ssa_m9.lua
-<PENDING_FREEZE>  v3/docs/XI_SSA_M3.md
-<PENDING_FREEZE>  v3/docs/XI_SSA_M4.md
-<PENDING_FREEZE>  v3/docs/XI_SSA_M5.md
-<PENDING_FREEZE>  v3/docs/XI_SSA_M6.md
-<PENDING_FREEZE>  v3/docs/XI_SSA_M7.md
-<PENDING_FREEZE>  v3/docs/XI_SSA_M8.md
-<PENDING_FREEZE>  v3/docs/XI_SSA_M9.md
+1a6ce40be51c695b64a2449ac97bfab9097ddecdb635396c70d89355f8488bfa  src/lj_xi.h
+5d7dbf9b585610f78ac5893544d83ba753c47eb256a69f4bea5c309dc32af646  src/lj_xi.c
+381e219109abdab2a550fc6c79ba04a753c093f85da5f30d9e38994b0b613408  src/lj_xi_lower.c
+72f0de945c23fc295fb712e25dd20b186e4dca70c54a1ce0ea08fbe0d1c5a43a  src/lj_xi_ser.c
+f5260df9e352091029ce80dd2ff72ebbe34c152bcd69b4c32df7dae7e5c7fe70  src/lj_xi_jit.c
+dedfd6900cee0f9d6c031665c31b594e7734252ace563bed1afe9aaf586db5e8  src/lj_record.c
+6115ce9e1c686db6aa6d30024274200b4e3d54a3c7b4d719ac405d5b4eab5530  src/lj_trace.c
+9194b66b1c2ab3abaf1b851d96c033c76233778853212acde44b063568f18200  src/lj_jit.h
+f530bd75a36351809a906866ac10982fddcef80cd7488fd1cf4a43cb4ec62454  src/Makefile.dep
+299c49eed0b2b62caf8fce5f8289e2267006908d28703ab9ef2aeec4066d80cb  test/v3/xi_ssa_m3.lua
+c282a7a56a6354ca9c2b8a7cde1e61cca4db2dfc2ff57f5b57cb426f66725851  test/v3/xi_ssa_m4.lua
+10e4bba8b7e53f07e5bca78fe4c3ad0bca7c6ef60f8097f25aa24931c05303f0  test/v3/xi_ssa_m5.lua
+a2b82d619b2d6d29b27680fb49abecaec2b664c9b88d9abb4046114d7dde63cc  test/v3/xi_ssa_m6.lua
+094bba65dbf899c382c1ed9857a2de76022001614927a8af6fe11d088c8f0efc  test/v3/xi_ssa_m7.lua
+3579779e419c3870451c07e7c5dd23d55ff8fd457d70f6168ddfa9bf2d6286e1  test/v3/xi_ssa_m8.lua
+5b83d0598eb71c84a2e7fdae74c7edbd2267564616338fcf42e91b0155424027  test/v3/xi_ssa_m9.lua
+86aa1460a613c2542afc9ebc13c715ea107314f454c122b5e06088dbc251191d  v3/docs/XI_SSA_M3.md
+f8663de1d2296e056f6c60aaa457b33fe298ef787f869a824de674fa6629925c  v3/docs/XI_SSA_M4.md
+1c2bd3808f4d2784a55f4e9dddb9154996cfef7b487107b3afbfe31f7da99a8b  v3/docs/XI_SSA_M5.md
+ac609af347079d6bef91c82b4279bc791edc2737f1bade24e342d28ad53fdb48  v3/docs/XI_SSA_M6.md
+af43543befc34e0fccf5c0c04467e83cfa30dcd181e2ed3e700d71352021a62f  v3/docs/XI_SSA_M7.md
+bc15c9f3b735e3b2df66e2907776e39a24e701e6fda6b1659fccb9c07b5d10ae  v3/docs/XI_SSA_M8.md
+a3a53feca1e3ee90076a697c0b109fdce49b1dd10c3641012f13ea51786a509d  v3/docs/XI_SSA_M9.md

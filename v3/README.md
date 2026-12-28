@@ -8,12 +8,13 @@ this is a runnable vertical slice of syntax, GC, pattern, JIT, FFI, debug,
 self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
-Current W3 verifier preparation branch is `v3/x64-m9-verify` based on
-`fc35335e`, status `PREP_READY_WAITING_CANDIDATE_FREEZE` (no frozen M9
-candidate, no M9 verification claim and no remote action yet); planned combined
-M9 target counts are 68 scripts / xi 22 / quick 66 / default 136 / ASan
-69×2=138 (W2 `xi_ssa_m9.lua` + W3 `xi_ssa_m9_diff.lua`; candidate-alone target
-67/21/65/134/68×2=136). Historical integration branch state for this README:
+Current W3 verifier combined branch is `v3/x64-m9-verify` based on `fc35335e`,
+with frozen M9 candidate `bddb91d5` (tree `e605ab9b`) merged; independent W3
+remote verification/result is recorded in `docs/XI_SSA_M9_PROOF.md` and
+`coord/x64/m9_verify_track.md` (not merged into `v3-integ` before lead gate).
+Combined counts are 68 scripts / xi 22 / quick 66 / default 136 / ASan
+69×2=138 (candidate test `xi_ssa_m9.lua` + verifier-owned `xi_ssa_m9_diff.lua`;
+candidate-alone count 67/21/65/134/68×2=136). Historical integration branch state for this README:
 `v3-integ` at **`74d3e9a4`** after the verified XI-SSA M8 merge (frozen
 candidate `b9129a08`, W3 PASS `5414d086`, merge `17008d55`, cleanup correction
 merge `2b186c5e`, lead docs `1693ccd5`), the post-M8 G2d benchmark/timing
@@ -159,14 +160,12 @@ for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
 sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 ```
 
-Test counts at the W3 M9 verifier preparation target combined tree (base
-`fc35335e` + pending W2 candidate `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier-owned
-`test/v3/xi_ssa_m9_diff.lua`; `PREP_READY_WAITING_CANDIDATE_FREEZE`, not a
-verified M9 result): planned combined target counts are 68 scripts / xi 22 /
-quick 66 / default 136 invocations / ASan 69 files x2 = 138; prep pending tree
-actual is 67 scripts / xi 21 plus the missing candidate M9 test/doc, so doc_check
-uses the pending missing-impl count to require the combined target; M9
-candidate-alone target without verifier diff is 67/21/65/134/68x2=136.
+Test counts at the W3 M9 verifier combined tree (base `fc35335e` + frozen W2
+candidate `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier-owned
+`test/v3/xi_ssa_m9_diff.lua`; independent verification result in
+`docs/XI_SSA_M9_PROOF.md`) are 68 scripts / xi 22 /
+quick 66 / default 136 invocations / ASan 69 files x2 = 138; M9 candidate-alone
+count without verifier diff is 67/21/65/134/68x2=136.
 Historical verified M8 combined merged-tree counts were 66 scripts / xi 20 /
 quick 64 / default 132 invocations / ASan 67 files x2 = 134 (candidate-only
 65/19/63/130/66x2=132; historical M7 tree 64/18/62/128/65x2=130; historical M6
@@ -179,8 +178,8 @@ tree 62/16/60/124/63x2=126); runtime pass results are recorded in
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
   `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`,
   `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`, `xi_ssa_m8_diff`,
-  `xi_ssa_m9` (pending W2 freeze), `xi_ssa_m9_diff` (verifier-owned fail-closed
-  prep stub). Two are internal benchmarks
+  `xi_ssa_m9` (frozen W2 candidate), `xi_ssa_m9_diff` (verifier-owned independent
+  harness). Two are internal benchmarks
   (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 68
   x default/`-joff` (136 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 66 x2 (132) and skips
   the benchmarks; ASan selector 69 files x2 = 138.

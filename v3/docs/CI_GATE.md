@@ -18,9 +18,9 @@ Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 Current code base for this document is the x64-first `v3-integ` tree at
 **`74d3e9a4`** (M8 merge `17008d55` + W3 cleanup-correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge `9c0b8763` + G4 docs-cleanup merge `74d3e9a4` + lead docs; M8 frozen candidate `b9129a08`, independent W3 PASS `5414d086`, G2d W1 `58c4d6a1`). It includes verified/merged M0–M8 opt-in slices (M0–M2 executable IR/verifier/interpreter foundation + canonical preload; M3 closed numeric-loop; M4 read-only table-load loop; M5 closed acyclic branch/PHI prerequisite, not a measured fallback-gain proof; M6 effect-safe raw table-store loop; M7 bounded numeric-string arithmetic coercion; M8 effect-free outer + pure numeric helper call), C1 9-workload evidence, C2 restricted fuzz/strict-`lj_xi*` UBSan/checkhook, G2b/G2c/G2d low-load shared-host indicative timings (G2d W1 self-run evidence reviewed/merged by lead; W3 verification not applicable to bench/docs-only follow-up), Stage B obsolete-backend removal (`x86/arm/ppc/mips/mips64` VM/DynASM/emitter/disassembler deleted; x64 GC64 + provisional arm64 only; experimental, not #1092 consensus), and standalone seed M0a–M0c/preload tooling. Active work is **x64-only**; ARM64/RV64/selfhost-seed/Platform Stage B–C extension remain frozen. Remaining blockers: #2 general call-frame/whole-call fallback-deopt (M8 resolves only the isolated effect-free pure-helper shape), #4 allocations/GC escape, #5 string `CAT`/`LEN`; C4/C5=0 and all M5–M8 paths remain opt-in (no performance/C4/full-3.0/unified-IR claim). Current M8 evidence pointers: `v3/docs/XI_SSA_M8_PROOF.md`, `coord/x64/lead_logs/m8_*.log`; G2d evidence: `v3/bench/results/x64_m8_*`, `coord/x64/bench_logs/m8_*`, `X64_BENCH_BASELINE.md`; G4 ledger: `coord/x64/g4_convergence_ledger.md`. The separate `v3/qemu-arm64-runtime` branch (based on `9990ca23`, code/test fix `f6fbcfe1`) is a **historical/frozen** remote Docker/QEMU validation of the retained provisional ARM64 backend (clean cross build 0 warnings/errors, QEMU `test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload differentials PASS, same-tree x64 regression 116/116; `ARM64_QEMU_VALIDATION.md`); it is not current x64 capability, not a new baseline backend, and RV64 remains untested.
 
-Counts below are the W3 M9 verifier preparation target combined-tree counts
-(68 scripts / 22 xi / quick 66 / default 136 invocations / ASan 69 files x2 = 138; base `fc35335e` + pending W2 `xi_ssa_m9.lua` / `XI_SSA_M9.md` + verifier `xi_ssa_m9_diff.lua`;
-prep tree is `PREP_READY_WAITING_CANDIDATE_FREEZE` with no verified M9 result or remote action yet; prep pending actual is 67 scripts/xi 21 plus missing candidate M9 test/doc;
+Counts below are the W3 M9 verifier combined-tree counts
+(68 scripts / 22 xi / quick 66 / default 136 invocations / ASan 69 files x2 = 138; base `fc35335e` + frozen W2 `xi_ssa_m9.lua` / `XI_SSA_M9.md` + verifier `xi_ssa_m9_diff.lua`;
+independent W3 verification result is recorded in `XI_SSA_M9_PROOF.md` and `coord/x64/m9_verify_track.md`;
 historical M8 combined tree counts were 66/20/64/132/67x2=134, verified candidate `b9129a08`
 `xi_ssa_m8.lua` / `XI_SSA_M8.md` merged with verifier `xi_ssa_m8_diff.lua`; W3 independent proof PASS `XI_SSA_M8_PROOF.md`, merge `17008d55`;
 historical candidate-only count was 65/19/63/130/66x2=132; M8 W3 PASS: M8 diff `425/0` dual-mode stdout SHA `76eba05b...ce0e`, trace 153/0, IR 138/0, source/docs 139/0, pre-S2 46/0, full `run.sh` 66x2=132, stress 930/0, ASan/UBSan 67x2=134 PASS (0 ASan/LSan, recover-mode UBSan tolerated), checkhook 32/0; lead M8 clean build binary SHA-256 `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283` 0 warnings/errors, core/probe/aux/gate ALL PASS, cleanup correction recorded).
@@ -134,7 +134,7 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The W3 M9 verifier preparation target combined tree (base `fc35335e` + pending W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier `xi_ssa_m9_diff.lua`; no verified M9 claim) has **68 scripts**:
+`pattern_redos.lua`). The W3 M9 verifier combined tree (base `fc35335e` + frozen W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier `xi_ssa_m9_diff.lua`) has **68 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
@@ -145,7 +145,7 @@ pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`,
 `xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`,
 `xi_ssa_m6`, `xi_ssa_m6_diff`, `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`,
-`xi_ssa_m8_diff`, pending `xi_ssa_m9`, verifier-owned `xi_ssa_m9_diff`;
+`xi_ssa_m8_diff`, frozen `xi_ssa_m9`, verifier-owned `xi_ssa_m9_diff`;
 historical verified M8 tree was 66 scripts/xi 20, M7 tree was 64 and M6 tree
 was 62). The two
 internal benchmarks are `pattern_bench.lua` and `global_plus_microbench.lua`;
@@ -244,9 +244,8 @@ Notes:
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
   the slow ~469s suite). This resolves to 69 files x 2 modes (138 invocations/
-  on the W3 M9 verifier preparation target combined tree; base `fc35335e` + pending
-  W2 `xi_ssa_m9.lua` + verifier `xi_ssa_m9_diff.lua`, prep pending actual 68
-  selector files + missing candidate M9 impl; historical M8 combined tree was
+  on the W3 M9 verifier combined tree; base `fc35335e` + frozen
+  W2 `xi_ssa_m9.lua` + verifier `xi_ssa_m9_diff.lua`; historical M8 combined tree was
   67 files x2=134, candidate-only historical count 66x2=132; including the twenty-two `xi_ssa_*.lua` files;
   historical verified M7 tree was 65x2=130
   and M6 tree was 63x2=126; verifier-owned

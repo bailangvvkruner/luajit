@@ -1448,15 +1448,6 @@ do
       end
       return f, helper
     ]] },
-    { "outer_alloc_only", nil, [[
-      local helper = function(x) return (x * 7 + 3) % 97 end
-      local function f(n)
-        local acc = 0
-        local i = 1 while i <= n do acc = acc + ({ i })[1] i = i + 1 end
-        return acc
-      end
-      return f, helper
-    ]] },
     { "call_tail", nil, [[
       local helper = function(x) return (x * 7 + 3) % 97 end
       local function f(n)
@@ -2700,7 +2691,6 @@ do
   -- Wider workloads stay honestly rejected before eligibility.
   for _, c in ipairs({
     { "mixed_workload", "unsupported bytecode opcode" },
-    { "table_alloc_loop", M8_ERR },
     { "string_ops_loop", "unsupported bytecode opcode" },
   }) do
     local mod = assert(loadfile("v3/bench/" .. c[1] .. ".lua"))()
@@ -2716,6 +2706,69 @@ do
        "reject bench " .. c[1] .. " rejections")
     eq(js.trace_built, js0.trace_built, "reject bench " .. c[1] .. " no trace")
   end
+end
+-- M9 lift: outer_alloc_only is a body-local TNEW fixed-array raw-access shape
+-- (fresh `{i}[1]` supplied by its preceding key-1 store), so M8's historical
+-- reject fixture is accepted by the bounded M9 slice; retain compile-only
+-- metadata/stats checks and leave M8 negative coverage otherwise intact.
+do
+  local raw = assert(loadstring([[
+    local helper = function(x) return (x * 7 + 3) % 97 end
+    local function f(n)
+      local acc = 0
+      local i = 1 while i <= n do acc = acc + ({ i })[1] i = i + 1 end
+      return acc
+    end
+    return f, helper
+  ]], "=m8_outer_alloc_only_m9_lift"))()
+  local f = raw
+  local bc0 = bc_snapshot(f)
+  local dump0 = string.dump(f)
+  local blob0 = xi.dump(f)
+  local js0 = stats_now()
+  local w, err = xi.jit.compile(f)
+  check(w ~= nil and err == nil,
+        "M9 lift outer_alloc_only accepted: " .. tostring(err))
+  local js = stats_now()
+  eq(js.compile_attempts, js0.compile_attempts + 1,
+     "M9 lift outer_alloc_only attempts")
+  eq(js.compile_rejections, js0.compile_rejections,
+     "M9 lift outer_alloc_only rejections unchanged")
+  eq(js.trace_built, js0.trace_built,
+     "M9 lift outer_alloc_only no trace at compile")
+  eq(js.trace_aborts, js0.trace_aborts,
+     "M9 lift outer_alloc_only aborts unchanged")
+  check(bc_equal(bc_snapshot(f), bc0),
+        "M9 lift outer_alloc_only bytecode stable")
+  check(string.dump(f) == dump0, "M9 lift outer_alloc_only dump stable")
+  check(xi.dump(f) == blob0, "M9 lift outer_alloc_only blob stable")
+end
+-- M9 lift: table_alloc_loop moved from historical M8 eligibility reject to
+-- the accepted bounded M9 body-local TNEW slice; M8 helper/replay gates keep
+-- their ownership while compile-only bytecode/dump/blob/stats stay checked.
+do
+  local mod = assert(loadfile("v3/bench/table_alloc_loop.lua"))()
+  nojit(mod.make_args); nojit(mod.expected)
+  local bc0 = bc_snapshot(mod.fn)
+  local dump0 = string.dump(mod.fn)
+  local blob0 = xi.dump(mod.fn)
+  local js0 = stats_now()
+  local w, err = xi.jit.compile(mod.fn)
+  check(w ~= nil and err == nil,
+        "M9 lift table_alloc_loop accepted: " .. tostring(err))
+  local js = stats_now()
+  eq(js.compile_attempts, js0.compile_attempts + 1,
+     "M9 lift table_alloc_loop attempts")
+  eq(js.compile_rejections, js0.compile_rejections,
+     "M9 lift table_alloc_loop rejections unchanged")
+  eq(js.trace_built, js0.trace_built,
+     "M9 lift table_alloc_loop no trace at compile")
+  eq(js.trace_aborts, js0.trace_aborts,
+     "M9 lift table_alloc_loop aborts unchanged")
+  check(bc_equal(bc_snapshot(mod.fn), bc0),
+        "M9 lift table_alloc_loop bytecode stable")
+  check(string.dump(mod.fn) == dump0, "M9 lift table_alloc_loop dump stable")
+  check(xi.dump(mod.fn) == blob0, "M9 lift table_alloc_loop blob stable")
 end
 
 do
