@@ -38,6 +38,12 @@
 #include "lj_trace.h"
 #endif
 
+/* Shared M8 pure-helper predicate/lifecycle (defined in lj_xi_lower.c). */
+int lj_xi_helper_check(GCfunc *fn, const LXIR **out);
+int lj_xi_helper_prepare(lua_State *L, GCfunc *fn, const LXIR **out);
+int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
+			   int attach, const LXIR **out);
+
 /* -- Statistics ---------------------------------------------------------- */
 
 typedef struct XIStats {
@@ -209,6 +215,80 @@ static int xi_wrapper_info(cTValue *tv, GCfunc **orig_out, GCproto **pt_out,
   return 1;
 }
 
+/* M8 helper-sidecar discovery/qualification from the live outer closure.
+** Returns -1 when the outer LXIR has no call/upvalue shape (not an M8
+** outer), 0 when a call shape is present but not qualified, and 1 when the
+** live upvalue is a closure satisfying the shared pure-helper predicate.
+** With attach != 0, compile/preload APIs may attach/reuse the helper
+** proto->xi sidecar using the existing compiler/verifier/GC lifetime. */
+int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
+			   int attach, const LXIR **out)
+{
+  const XIInsn *insns;
+  uint32_t i, uget_imm = 0, uget_def = XI_NODEF;
+  uint32_t nu = 0, nc = 0, call_nargs = 0, call_def = XI_NODEF, call_callee = 0;
+  int have_call = 0, have_uget = 0;
+  GCupval *uvp;
+  cTValue *tv;
+  GCfunc *hfn;
+  const LXIR *hxi;
+  if (out) *out = NULL;
+  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
+      xi->size < sizeof(LXIR))
+    return 0;
+  insns = xi_insns(xi);
+  if (!insns) return 0;
+  for (i = 0; i < xi->ninsns; i++) {
+    const XIInsn *in = &insns[i];
+    if (in->op == XI_OP_GETUPVAL) {
+      have_uget = 1; nu++;
+      uget_imm = in->imm;
+      uget_def = in->def;
+    } else if (in->op == XI_OP_CALL) {
+      have_call = 1; nc++;
+      call_nargs = in->imm;
+      call_def = in->def;
+      call_callee = in->a;
+    }
+  }
+  /* Legacy M1/M2/preload shapes with only an upvalue read or only a call
+  ** (for example read-only upvalues or strict nested calls) remain accepted
+  ** by preload/compile; M8 only classifies shapes containing both a GETUPVAL
+  ** and a CALL as helper-call candidates. */
+  if (!have_call || !have_uget) return -1;
+  if (nu != 1 || nc != 1 || uget_def == XI_NODEF || call_def == XI_NODEF ||
+      call_callee != uget_def || call_nargs < 1 || call_nargs > 8 ||
+      !(xi->flags & XI_F_JIT_ELIGIBLE) || !orig || !isluafunc(orig))
+    return 0;
+  if (uget_imm >= (uint32_t)funcproto(orig)->sizeuv ||
+      uget_imm >= (uint32_t)orig->l.nupvalues)
+    return 0;
+  if (gcref(orig->l.uvptr[uget_imm]) == NULL) return 0;
+  uvp = gco2uv(gcref(orig->l.uvptr[uget_imm]));
+  tv = uvval(uvp);
+  if (!tvisfunc(tv) || !isluafunc(funcV(tv))) return 0;
+  hfn = funcV(tv);
+  if ((uint32_t)funcproto(hfn)->numparams != call_nargs) return 0;
+  if (attach) {
+    if (!L || !lj_xi_helper_prepare(L, hfn, &hxi)) return 0;
+#if LJ_HASJIT
+    /* Default-JIT root traces may already exist for a hot helper executed by
+    ** a caller/oracle. Flush them on sidecar attach and reclaim the detached
+    ** trace slot with official GC so the M8 candidate owns a single
+    ** loop-linked XI trace and no unrelated helper root trace. */
+    if (funcproto(hfn)->trace) {
+      lj_trace_flushproto(G(L), funcproto(hfn));
+      lj_gc_fullgc(L);
+    }
+#endif
+  } else {
+    if (!lj_xi_helper_check(hfn, &hxi)) return 0;
+  }
+  if (!hxi || hxi->numparams != call_nargs) return 0;
+  if (out) *out = hxi;
+  return 1;
+}
+
 static int xi_entry_ok(GCproto *pt, const LXIR *xi, TValue *args, int nargs)
 {
   const uint8_t *preq = xi_paramreq(xi);
@@ -229,6 +309,146 @@ static int xi_entry_ok(GCproto *pt, const LXIR *xi, TValue *args, int nargs)
 	return 0;
     }
   }
+  return 1;
+}
+
+/* M2 entry safety classification. A non-JIT-eligible sidecar may execute
+** legacy M0-M2 scalar/local-table shapes, but it must never mutate a table
+** visible outside the XI call before a possible whole-call fallback. Parameter
+** table stores and call-bearing effectful shapes are therefore rejected
+** before any XI instruction (entry fallback to original bytecode once).
+** JIT-eligible M6/M7/M8 shapes have their own eligibility/transient-flag
+** guards; parameter-store shapes are already rejected by the flag check in
+** xi_exec. This static scan is allocation-free and only runs for flags==0.
+*/
+static int xi_m2_def_maybe_param_table(const LXIR *xi, uint32_t def,
+				       uint32_t *path, uint32_t npath)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const XIPhi *phis = xi_phis(xi);
+  const uint32_t *phiargs = xi_phiargs(xi);
+  const uint8_t *preq = xi_paramreq(xi);
+  uint32_t i, j;
+  if (npath >= 64) return 1;
+  for (i = 0; i < npath; i++)
+    if (path[i] == def) return 0;
+  path[npath] = def;
+  npath++;
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t k, first, end;
+    if ((uint64_t)bl->first_insn + bl->ninsns > xi->ninsns) return 1;
+    first = bl->first_insn;
+    end = first + bl->ninsns;
+    for (k = first; k < end; k++) {
+      const XIInsn *in = &insns[k];
+      if (in->def != def) continue;
+      if (in->op == XI_OP_PARAM) {
+	if (in->imm >= xi->numparams) return 1;
+	return (preq[in->imm] & XI_PREQ_TAB) != 0;
+      }
+      if (in->op == XI_OP_MOV)
+	return xi_m2_def_maybe_param_table(xi, in->a, path, npath);
+      if (in->op == XI_OP_TNEW || in->op == XI_OP_TDUP)
+	return 0;
+      return 1;
+    }
+  }
+  if ((uint64_t)xi->nphis > 0 &&
+      (xi->nphis > LXIR_MAX_PHIS || xi->nphiargs > LXIR_MAX_PHIARGS))
+    return 1;
+  for (i = 0; i < xi->nphis; i++) {
+    const XIPhi *p = &phis[i];
+    if (p->def != def) continue;
+    if (p->arg_first > xi->nphiargs ||
+	(uint64_t)p->arg_first + p->nargs > xi->nphiargs)
+      return 1;
+    for (j = 0; j < p->nargs; j++) {
+      uint32_t a = phiargs[p->arg_first + j];
+      if (xi_m2_def_maybe_param_table(xi, a, path, npath)) return 1;
+    }
+    return 0;
+  }
+  return 1;  /* Unknown def: stay conservative. */
+}
+
+static int xi_m2_has_param_table_store(const LXIR *xi)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  uint32_t path[64];
+  uint32_t i;
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t j, first, end;
+    if ((uint64_t)bl->first_insn + bl->ninsns > xi->ninsns) return 1;
+    first = bl->first_insn;
+    end = first + bl->ninsns;
+    for (j = first; j < end; j++) {
+      const XIInsn *in = &insns[j];
+      if (in->op != XI_OP_TSETV && in->op != XI_OP_TSETS &&
+	  in->op != XI_OP_TSETB)
+	continue;
+      if (xi_m2_def_maybe_param_table(xi, in->a, path, 0))
+	return 1;
+    }
+  }
+  return 0;
+}
+
+static int xi_m2_call_effect_unsafe(const LXIR *xi)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const XIConst *consts = xi_consts(xi);
+  uint32_t i;
+  int have_call = 0, have_uget = 0, have_effect = 0;
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t j, first, end;
+    if ((uint64_t)bl->first_insn + bl->ninsns > xi->ninsns) return 1;
+    first = bl->first_insn;
+    end = first + bl->ninsns;
+    for (j = first; j < end; j++) {
+      const XIInsn *in = &insns[j];
+      switch (in->op) {
+      case XI_OP_CALL:
+	have_call = 1;
+	break;
+      case XI_OP_GETUPVAL:
+	have_uget = 1;
+	break;
+      case XI_OP_TNEW: case XI_OP_TDUP:
+      case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB:
+      case XI_OP_TSETV: case XI_OP_TSETS: case XI_OP_TSETB:
+	have_effect = 1;
+	break;
+      case XI_OP_CONST:
+	if (in->imm >= xi->nconsts ||
+	    consts[in->imm].tag == XI_C_STR)
+	  have_effect = 1;
+	break;
+      default:
+	break;
+      }
+    }
+  }
+  if (!have_call || !have_effect) return 0;
+  /* Helper-call bearing shapes with allocation/table/string operations are
+  ** never accepted M8 shapes; legacy straight-line generic CALL+local-table
+  ** shapes (no GETUPVAL callee) keep their existing safe internal replay.
+  ** Loop CALL+effect shapes are rejected before any iteration effect. */
+  if (have_uget) return 1;
+  if (xi->nloops >= 1) return 1;
+  return 0;
+}
+
+static int xi_m2_entry_safe(const LXIR *xi)
+{
+  if (xi->flags & XI_F_JIT_ELIGIBLE) return 1;
+  if (xi_m2_call_effect_unsafe(xi)) return 0;
+  if (xi_m2_has_param_table_store(xi)) return 0;
   return 1;
 }
 
@@ -258,6 +478,8 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
   if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
       (xi->flags & ~XI_F_JIT_ELIGIBLE) != 0 || xi->size < sizeof(LXIR) ||
       xi->ndefs > LXIR_MAX_DEFS)
+    return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
+  if (!xi_m2_entry_safe(xi))
     return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
   if (!xi_entry_ok(pt, xi, L->top - nargs, nargs))
     return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
@@ -350,8 +572,59 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
 	  if (opargs[arg_first + k] >= ndefs)
 	    return XI_EXEC_FALLBACK;
 	}
-	if (!xi_wrapper_info(&vals[callee_def], &corig, &cpt, &cxi))
+	if (!xi_wrapper_info(&vals[callee_def], &corig, &cpt, &cxi)) {
+	  /* M8 pure-helper strict XI execution. The accepted outer shape is
+	  ** effect-free and verified at compile/preload; the live callee/upvalue
+	  ** must satisfy the shared pure predicate and exact numeric arity.
+	  ** No VM/lua_call/original-JIT/helper bytecode execution occurs here. */
+	  if ((xi->flags & XI_F_JIT_ELIGIBLE) != 0 && xi->nloops == 1 &&
+	      nargs_c >= 1 && nargs_c <= 8 && def != XI_NODEF &&
+	      tvisfunc(&vals[callee_def]) &&
+	      isluafunc(funcV(&vals[callee_def]))) {
+	    GCfunc *hfn = funcV(&vals[callee_def]);
+	    GCproto *hpt = funcproto(hfn);
+	    const LXIR *hxi = NULL;
+	    if (lj_xi_helper_check(hfn, &hxi) &&
+		hxi->numparams == nargs_c &&
+		(uint32_t)hpt->numparams == nargs_c) {
+	      for (k = 0; k < nargs_c; k++) {
+		uint32_t ad = opargs[arg_first + k];
+		if (!tvisnumber(&vals[ad]))
+		  return XI_EXEC_FALLBACK;
+	      }
+	      if (depth >= XI_MAX_CALL_DEPTH)
+		return XI_EXEC_FALLBACK;
+	      {
+		uint32_t hneed = hxi->ndefs > hxi->framesize ?
+				 hxi->ndefs : hxi->framesize;
+		if (!lua_checkstack(L, (int)nargs_c + (int)hneed + 6))
+		  return XI_EXEC_FALLBACK;
+	      }
+	      vals = L->top - ndefs;
+	      call_end_off = savestack(L, L->top);
+	      {
+		TValue *hbase = L->top;
+		L->top = hbase + nargs_c;
+		for (k = 0; k < nargs_c; k++) {
+		  uint32_t ad = opargs[arg_first + k];
+		  copyTV(L, &hbase[k], &vals[ad]);
+		}
+	      }
+	      nres = xi_exec(L, hfn, hpt, hxi, (int)nargs_c, 0,
+			     depth + 1);
+	      call_end = restorestack(L, call_end_off);
+	      vals = call_end - ndefs;
+	      if (nres != 1 || !tvisnumber(&call_end[0])) {
+		L->top = call_end;
+		return XI_EXEC_FALLBACK;
+	      }
+	      copyTV(L, &vals[def], &call_end[0]);
+	      L->top = call_end;
+	      break;
+	    }
+	  }
 	  return XI_EXEC_FALLBACK;
+	}
 	if (depth >= XI_MAX_CALL_DEPTH)
 	  return XI_EXEC_FALLBACK;
 	{
@@ -779,6 +1052,13 @@ static int xi_compile_lua(lua_State *L)
   } else {
     xi_stats.reused++;
   }
+  {
+    const LXIR *hxi = NULL;
+    /* Compile-time helper-sidecar discovery/attachment (internal; no public
+    ** stats/API row). Non-pure/missing runtime helpers remain on the safe
+    ** historical whole-call fallback path. */
+    (void)lj_xi_m8_helper_lookup(L, fn, xi, 1, &hxi);
+  }
   xi_stats.compiled++;
   lua_pushvalue(L, 1);
   lua_pushcclosure(L, xi_call, 1);
@@ -860,7 +1140,13 @@ static int xi_preload_lua(lua_State *L)
       return 2;
     }
     if (bsz == size && memcmp(buf, data, size) == 0) {
+      const LXIR *hxi = NULL;
       lj_mem_free(G(L), buf, bsz);
+      if (lj_xi_m8_helper_lookup(L, fn, existing, 1, &hxi) == 0) {
+	lua_pushnil(L);
+	lua_pushliteral(L, "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT");
+	return 2;
+      }
       lua_pushboolean(L, 1);
       return 1;
     }
@@ -892,6 +1178,16 @@ static int xi_preload_lua(lua_State *L)
     lj_mem_free(G(L), tmp, tmp->size);
   }
   setmref(pt->xi, xi);
+  {
+    const LXIR *hxi = NULL;
+    if (lj_xi_m8_helper_lookup(L, fn, xi, 1, &hxi) == 0) {
+      setmref(pt->xi, NULL);
+      lj_mem_free(G(L), xi, xi->size);
+      lua_pushnil(L);
+      lua_pushliteral(L, "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT");
+      return 2;
+    }
+  }
   lua_pushboolean(L, 1);
   return 1;
 }

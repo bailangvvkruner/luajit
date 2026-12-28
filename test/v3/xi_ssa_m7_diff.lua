@@ -16,18 +16,20 @@ local unpack_fn = unpack or table.unpack
 if debug.getinfo(1, "f").func then jitmod.off(debug.getinfo(1, "f").func) end
 local jit_on = jitmod.status()
 
-local M7_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
+local M7_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M8 JIT"
 local UNSUPPORTED = "unsupported bytecode opcode"
 local STALE_ERRS = {
   "XI IR is not eligible for M3 branch/PHI loop JIT",
   "XI IR is not eligible for M4 branch/PHI loop JIT",
   "XI IR is not eligible for M5 branch/PHI loop JIT",
   "XI IR is not eligible for M6 table-store loop JIT",
+  "XI IR is not eligible for M7 coercion/table-store loop JIT",
   "prototype has unsupported flags for M3 JIT",
   "prototype has unsupported flags for M4 JIT",
   "prototype has unsupported flags for M5 JIT",
-  "prototype has unsupported flags for M6 JIT"
+  "prototype has unsupported flags for M6 JIT",
+  "prototype has unsupported flags for M7 JIT"
 }
 
 local checks, failures = 0, 0
@@ -1789,7 +1791,35 @@ do
   local mixed = assert(loadfile("v3/bench/mixed_workload.lua"))()
   reject_fn("mixed_workload", mixed.fn, UNSUPPORTED)
   local callmod = assert(loadfile("v3/bench/call_helper_loop.lua"))()
-  reject_fn("call_helper_loop", callmod.fn, M7_ERR)
+  do
+    -- M8 lift: call_helper_loop moved from historical M7 reject to the
+    -- accepted M8 pure-helper gate; preserve bytecode/dump/stats checks.
+    local label = "call_helper_loop"
+    local bc0, dump0 = bc_list(callmod.fn), dump_bytes(callmod.fn)
+    local blob0 = xi.dump(callmod.fn)
+    local js0 = jit_snapshot()
+    local w, err = xi.jit.compile(callmod.fn)
+    local js1 = jit_snapshot()
+    verify(w ~= nil, "accept " .. label .. " wrapper")
+    verify(err == nil, "accept " .. label .. " no error")
+    verify(js1.compile_attempts == js0.compile_attempts + 1,
+           "accept " .. label .. " compile attempts")
+    verify(js1.compile_rejections == js0.compile_rejections,
+           "accept " .. label .. " compile rejections unchanged")
+    verify(js1.trace_built == js0.trace_built,
+           "accept " .. label .. " compile builds no trace")
+    verify(js1.trace_aborts == js0.trace_aborts,
+           "accept " .. label .. " compile aborts unchanged")
+    verify(xi.dump(callmod.fn) == blob0,
+           "accept " .. label .. " blob stable")
+    verify(bc_same(bc_list(callmod.fn), bc0),
+           "accept " .. label .. " bytecode stable")
+    verify(dump_bytes(callmod.fn) == dump0,
+           "accept " .. label .. " dump stable")
+    verify(not has_stale_message(err or ""),
+           "accept " .. label .. " no stale message")
+    print("ACCEPT\t" .. label .. "\tM8_PURE_HELPER")
+  end
   local allocmod = assert(loadfile("v3/bench/table_alloc_loop.lua"))()
   reject_fn("table_alloc_loop", allocmod.fn, M7_ERR)
   local strmod = assert(loadfile("v3/bench/string_ops_loop.lua"))()

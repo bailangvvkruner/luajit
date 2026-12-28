@@ -68,6 +68,7 @@ are `V3_SELFHOST_TIMEOUT=300` / `V3_SELFHOST_WRAP_TIMEOUT=900`.
 | `v3/core-xi-m3` | XI-SSA M3 branch merged into `v3-integ` (based `b7f064a`): `LXIR_VERSION=4`/`XIB1` format 2 def→slot/natural-loop metadata, independent verifier/selftest negatives, opt-in `xi.jit.compile`/`xi.jit.stats`, XI-built closed numeric-loop root traces via the standard trace state machine/optimizer/assembler with snapshots/deopt and side-trace blocking; original candidate FAIL on 2 independent probes (forged preload constant, JIT-patched dump), fixed on integration; integrated tree PASS (independent 909-check diff + 674-check trace audit) |
 | `v3/core-xi-m4` | XI-SSA M4 branch based on `v3-integ` `dab1c711`, merged (`7b0264f5` + verifier `9ccbe1e3`, merge `e536eae3`): read-only table loads in verified closed numeric-loop traces — `TGETS`/`TGETB`/numeric-key `TGETV`, outside-loop TAB bases with metatable-null guard, raw `RecordIndex`/table-PC snapshots, numeric normalization/clean abort; no serializer/M2/recorder/trace core change; independent verifier harness `test/v3/xi_ssa_m4_diff.lua` 2046 checks, updated M3 diff 918 checks, `v3/verify_m4/` trace audit 1343 + source/docs audit 69, `XI_SSA_M4_PROOF.md`; candidate independent PASS; integrated-tree result recorded in proof |
 | `v3/qemu-arm64-runtime` | ARM64 QEMU runtime validation/fix branch based on `v3-integ` `9990ca23` (code/test commit `f6fbcfe1`): fixes appended normal-opcode dispatch ranges (`BC_IDIV`/`BC_COMPOUND`/`BC_VARGT` vs `BC_FUNCF`/call-hook slots), `vm_arm64.dasc` trace-exit hook static dispatch (`TMP1`), dual-number FFI bitop operand reads, XI dual-number ADD/SUB/MUL/MOD/UNM integer semantics, and dual-number serializer/preload differential expectations; clean ARM64 cross build 0 warnings/errors, QEMU `test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload diffs 13410/8442/5262/1131/918/2046 PASS both modes, same-tree x64 regression 116/116 RC=0; not a new baseline backend, RV64 remains untested; see `docs/ARM64_QEMU_VALIDATION.md` |
+| `v3/x64-m8` (frozen candidate `05562798`) | Based on M7 merged tree `c4134e23`: bounded #2 `call_helper_loop` helper-call slice (P0 pure-helper predicate/sidecar/M2 strict execution + guarded JIT helper inline). Runtime frame `SLOAD`/guarded `UREFC`/`ULOAD`/`EQ` check the helper closure at exact GETUPVAL source PCs; helper arithmetic inlined with official IR/folding, no calls/allocs/stores/tables/strings/barriers/side traces; unchanged `LXIR_VERSION=4`/XIB1 format 2/flags/serializer; M2 eligible shape zero fallback/deopt, XI JIT single loop root trace, `-joff` accepted no trace; W2 test `xi_ssa_m8.lua`; W3 independent verification/diff/proof in progress; not merged into `v3-integ`; no general call-frame/whole-call deopt or #4/#5/default-promotion/performance claim |
 | `v3-integ` | Current integration head: M7 merge `aaff9a1c` (+ lead docs); XI-SSA M0–M7 (M5 `0768bdbf`/`a66eb404`, M6 `8d9f006a`/`8c7693c0`, M7 `defa2d93`/`86a39224`), C1/C2 evidence (`82174ad3`, `156dde12`), canonical preload format 2, standalone seed M0a/M0b/M0c, platform policy Stage A–C, Stage B obsolete-backend removal, full prior feature set; M7 lead remote validation: clean build `LuaJIT 2.1.1798372001` sha `d12030dc…70587` 0 warnings/errors, M7 diff 1447/0 both modes identical stdout SHA, trace 208/0, IR 470/0, source/docs 152/0, full `run.sh` 64x2=128 PASS, gate ALL PASS, policy 72/0, seed PASS; current counts 64 scripts / xi 18 / quick 62 / default 128 invocations / ASan 65 files x2 = 130 |
 
 See [`docs/V3_STATUS.md`](docs/V3_STATUS.md) for the full feature-branch table,
@@ -112,7 +113,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 62 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 64 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -144,22 +145,26 @@ for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
 sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 ```
 
-Test counts at the current verified M7 merged tree (M7 candidate `defa2d93` independently
-verified by W3 `86a39224`, merged `aaff9a1c`; historical verified M6 tree counts were
+Test counts at the W3 M8 combined merged tree (frozen candidate `05562798`
+`xi_ssa_m8.lua` / `XI_SSA_M8.md` merged with verifier-owned
+`test/v3/xi_ssa_m8_diff.lua`; independent W3 verification/proof finalization in
+progress; combined tree counts are 66 scripts / xi 20 / quick 64 / default 132
+invocations / ASan 67 files x2 = 134; historical candidate-only count was
+65/19/63/130/66x2=132; historical verified M7 tree counts were
+64/18/62/128/65x2=130, and verified M6 tree counts were
 62 scripts / xi 16 / quick 60 / default 124 / ASan 63x2=126; runtime pass
-results for M6 remain recorded in `XI_SSA_M6_PROOF.md`):
+results remain recorded in `XI_SSA_M7_PROOF.md` / `XI_SSA_M6_PROOF.md`):
 
-- `test/v3/*.lua`: **64 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 18 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+- `test/v3/*.lua`: **66 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 20 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
   `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`,
-  `xi_ssa_m7`, `xi_ssa_m7_diff`
-  [verified M7 implementation test plus verifier-owned harness; see
-  `XI_SSA_M7.md` and `XI_SSA_M7_PROOF.md`]). Two are internal benchmarks
-  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 64
-  x default/`-joff` (128 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 62 x2 (124) and skips
-  the benchmarks; ASan selector 65 files x2 = 130.
+  `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8` (frozen candidate `05562798`),
+  `xi_ssa_m8_diff` (verifier-owned). Two are internal benchmarks
+  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 66
+  x default/`-joff` (132 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 64 x2 (128) and skips
+  the benchmarks; ASan selector 67 files x2 = 134.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
@@ -235,6 +240,7 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/XI_SSA_M5.md`](docs/XI_SSA_M5.md) / [`docs/XI_SSA_M5_PROOF.md`](docs/XI_SSA_M5_PROOF.md) | XI-SSA M5 closed acyclic branch/PHI scalar control-flow loop JIT slice (frozen prerequisite, not measured fallback-gain proof): unchanged v4/format 2, acyclic interior CFG metadata, generalized eligibility/liveness, boolean/numeric PHIs, short-circuit guards, read-only table loads in arms, official trace builder/snapshots/clean abort; frozen candidate `0768bdbf` independently verified **PASS** by verifier `a66eb404` (M5 diff 1924 checks both modes identical stdout SHA-256 `6ae2787e...eae`, trace audit 904, IR metadata 163, source/docs 75, M3 918, M4 2042, full `run.sh` 120/120, determinism 400/100 + 5 full runs, stress 1400/0, ASan 61x2=122 with 0 ASan/LSan failures and tolerated recover-mode UBSan; earlier candidate `07f20bc9` FAIL history preserved; gate-compat addendum in proof) |
 | [`docs/XI_SSA_M6.md`](docs/XI_SSA_M6.md) / [`docs/XI_SSA_M6_PROOF.md`](docs/XI_SSA_M6_PROOF.md) | XI-SSA M6 effect-safe raw table-store loop JIT slice (verified, merged `17a87fff`): frozen W2 candidate `8d9f006a`, independent W3 verifier PASS `8c7693c0`; raw body-only stores to outside-loop TNEW/TDUP/PARAM tables (`TSETV`/`TSETS`/`TSETB`), official `lj_record_idx` store/growth/barrier/metamethod paths, guard-before-effect + exact post-store snapshots/no whole-call replay, pending same-iteration readback forwarding, unchanged v4/format 2 and transient eligibility/param-store flags; M6 diff `1359/0` default/-joff identical stdout SHA `12df8a67...e22901`, trace audit `1739/0`, IR metadata `429/0`, source/docs `127/0`, full `run.sh` 62x2=124, W3 stress `840/0`, ASan 63x2=126 (0 ASan/LSan, recover-mode UBSan tolerated); `table_store_loop` n=200000 checksum `9999864` accepted XI trace (`trace_built=1`, `trace_aborts=0`), `-joff` accepted no trace; lead integrated remote validation PASS; x64-only, not full #1092/default-promotion/performance claim |
 | [`docs/XI_SSA_M7.md`](docs/XI_SSA_M7.md) / [`docs/XI_SSA_M7_PROOF.md`](docs/XI_SSA_M7_PROOF.md) | XI-SSA M7 bounded #3 numeric-string arithmetic coercion loop JIT slice (verified, merged `aaff9a1c`): frozen W2 candidate `defa2d93`, independent W3 verifier PASS `86a39224`; official `lj_strscan_num`/`lj_vm_foldarith`, guarded `IR_STRTO` (`IRT_NUM`) with exact arithmetic-PC snapshots, no string stores/returns/PHIs/keys/comparisons/`CAT`/`LEN`/calls/allocs, unchanged v4/format 2/flags/serializer; M2 eligible closed-loop coercion zero fallback/deopt (`executed=1`, `xi_insns>14`), gate `fallback_coercion` checksums 500500/249125, XI JIT trace_built=1/abort=0/blacklist/penalties=0 single loop trace/patch, `-joff` compile no trace; M7 diff 1447/0 dual-mode same SHA, trace 208/0, IR 470/0, source/docs 152/0, stress 830/0, ASan 65x2=130; lead integrated remote validation PASS; x64-only, no #2/#4/#5/default-promotion/full-3.0/performance claim |
+| [`docs/XI_SSA_M8.md`](docs/XI_SSA_M8.md) | XI-SSA M8 frozen candidate `05562798` (based on M7 merged tree `c4134e23`; W3 independent verification/proof in progress): bounded #2 `call_helper_loop` helper-call slice via P0 pure-helper predicate/sidecar/M2 strict execution plus guarded JIT helper inline with runtime frame `SLOAD`/guarded `UREFC`/`ULOAD`/`EQ` at exact GETUPVAL source PC, official arithmetic IR/folding, no calls/allocs/stores/tables/strings/barriers/side traces, unchanged v4/format 2/flags/serializer; rejects call+store/alloc/string and mixed/alloc/string_ops workloads honestly; no general call-frame/whole-call deopt, #4/#5/default-promotion/full-3.0/performance claim |
 | [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a (historical/archived) kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
 | [`docs/SELFHOST_SEED_M0B.md`](docs/SELFHOST_SEED_M0B.md) / [`docs/SELFHOST_SEED_M0B_PROOF.md`](docs/SELFHOST_SEED_M0B_PROOF.md) | Standalone seed M0b (default): generic data-driven VM engine, guest IR schema, call frames/multi-return/closures/GC roots, caps and independent H-T1–H-T8 proof |
 | [`docs/SELFHOST_SEED_M0C.md`](docs/SELFHOST_SEED_M0C.md) | Standalone seed M0c (opt-in): canonical `LJ3VM` external program format, validated loader bounds/invariants/ownership/error policy, generator/build/CLI integration, tests and honest limits; default M0b compiled-in route unchanged |

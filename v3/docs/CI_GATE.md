@@ -39,9 +39,12 @@ follow-up branch `v3/qemu-arm64-runtime` (based on `9990ca23`, code/test fix
 provisional ARM64 backend: clean cross build 0 warnings/errors, QEMU
 `test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload differentials PASS, and same-tree
 x64 regression 116/116 (`ARM64_QEMU_VALIDATION.md`); this is not a new baseline
-backend and RV64 remains untested. Counts below are the current verified M7 merged tree counts
-(64 scripts / 18 xi / quick 62 / default 128 invocations / ASan 65 files x2 = 130; M7 candidate
-`defa2d93` independently PASS by verifier `86a39224` and merged `aaff9a1c`; lead integration
+backend and RV64 remains untested. Counts below are the W3 M8 combined merged-tree counts
+(66 scripts / 20 xi / quick 64 / default 132 invocations / ASan 67 files x2 = 134; frozen candidate `05562798`
+`xi_ssa_m8.lua` / `XI_SSA_M8.md` merged with verifier `xi_ssa_m8_diff.lua`; independent W3 proof finalization in progress;
+historical candidate-only count was 65/19/63/130/66x2=132;
+historical verified M7 tree counts were 64 scripts / 18 xi / quick 62 / default 128 invocations / ASan 65 files x2 = 130;
+M7 candidate `defa2d93` independently PASS by verifier `86a39224` and merged `aaff9a1c`; lead integration
 validation: clean build `LuaJIT 2.1.1798372001` binary SHA-256
 `d12030dcc904eeea09eb94a100d56248a6cbca4727c4187613618d436a070587` 0 warnings/errors,
 M7 diff 1447/0 both modes identical stdout SHA `4fdaa7ef...a664`, trace 208/0, IR 470/0,
@@ -150,21 +153,22 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The current verified M7 merged tree has **64 scripts**:
+`pattern_redos.lua`). The W3 M8 combined merged tree (candidate `05562798` + verifier diff) has **66 scripts**:
 syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 `test_idiv_bitmm`, `test_namedvararg`, `test_syntax_edges`, `dump_compat`),
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 + `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
 `global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
-`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 18
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 20
 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`,
 `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`,
 `xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`,
-`xi_ssa_m6`, `xi_ssa_m6_diff`, `xi_ssa_m7`, `xi_ssa_m7_diff`; M7 implementation and verifier diff
-included/verified; historical verified M6 tree was 62). The two
+`xi_ssa_m6`, `xi_ssa_m6_diff`, `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`
+(frozen candidate `05562798`), `xi_ssa_m8_diff` (verifier-owned); historical
+verified M7 tree was 64 and M6 tree was 62). The two
 internal benchmarks are `pattern_bench.lua` and `global_plus_microbench.lua`;
-default gate runs all 64 in both modes (128 invocations), while
-`V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 62 in both modes (124 invocations)
+default gate runs all 66 in both modes (132 invocations), while
+`V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 64 in both modes (128 invocations)
 and prints `SKIP` lines for the two benchmarks.
 
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
@@ -218,7 +222,7 @@ Modes:
 - Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
   `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
   `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
-  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 62 non-benchmark
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 64 non-benchmark
   `test/v3/*.lua` scripts in default + `-joff` (internal benchmarks print
   `SKIP`).
 
@@ -257,12 +261,13 @@ Notes:
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 65 files x 2 modes (130 invocations/
-  PASS on the current verified M7 merged tree; including the
-  eighteen `xi_ssa_*.lua` files; M7 implementation and verifier diff included/verified,
-  historical verified M6 tree was 63x2=126; verifier-owned
-  `xi_ssa_m3_diff.lua`/`xi_ssa_m4_diff.lua`/`xi_ssa_m5_diff.lua`/`xi_ssa_m6_diff.lua`/`xi_ssa_m7_diff.lua`
-  remain separate from the W2-owned M6/M7 tests).
+  the slow ~469s suite). This resolves to 67 files x 2 modes (134 invocations/
+  on the W3 M8 combined merged tree; frozen candidate `05562798` + verifier
+  `xi_ssa_m8_diff.lua`, candidate-only historical count 66x2=132; including the twenty `xi_ssa_*.lua` files;
+  historical verified M7 tree was 65x2=130
+  and M6 tree was 63x2=126; verifier-owned
+  `xi_ssa_m3_diff.lua`/`xi_ssa_m4_diff.lua`/`xi_ssa_m5_diff.lua`/`xi_ssa_m6_diff.lua`/`xi_ssa_m7_diff.lua`/`xi_ssa_m8_diff.lua`
+  remain separate from the W2-owned M6/M7/M8 tests).
   `ctfe_memory.lua`, `test_bitop_metamethods.lua`, `test_ffi128_ops.lua` and
   `dump_compat.lua` are covered by the normal gate only and are not selected by
   `asan.sh`.

@@ -21,20 +21,22 @@ local unpack_fn = unpack or table.unpack
 if debug.getinfo(1, "f").func then jitmod.off(debug.getinfo(1, "f").func) end
 local jit_on = jitmod.status()
 
-local M7_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
-local M3_ERR = "XI IR is not eligible for M3 branch/PHI loop JIT"
-local M4_ERR = "XI IR is not eligible for M4 branch/PHI loop JIT"
-local M5_ERR = "XI IR is not eligible for M5 branch/PHI loop JIT"
+local M7_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M8 JIT"
+local M3_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local M4_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local M5_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
 local STALE_ERRS = {
   "XI IR is not eligible for M3 branch/PHI loop JIT",
   "XI IR is not eligible for M4 branch/PHI loop JIT",
   "XI IR is not eligible for M5 branch/PHI loop JIT",
   "XI IR is not eligible for M6 table-store loop JIT",
+  "XI IR is not eligible for M7 coercion/table-store loop JIT",
   "prototype has unsupported flags for M3 JIT",
   "prototype has unsupported flags for M4 JIT",
   "prototype has unsupported flags for M5 JIT",
-  "prototype has unsupported flags for M6 JIT"
+  "prototype has unsupported flags for M6 JIT",
+  "prototype has unsupported flags for M7 JIT"
 }
 
 local checks, failures = 0, 0

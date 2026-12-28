@@ -21,8 +21,8 @@ local unpack_fn = unpack or table.unpack
 if debug.getinfo(1, "f").func then jitmod.off(debug.getinfo(1, "f").func) end
 local jit_on = jitmod.status()
 
-local M5_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
+local M5_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M8 JIT"
 
 local checks, failures = 0, 0
 local printed_fail = 0

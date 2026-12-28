@@ -18,8 +18,8 @@ if maininfo and maininfo.func then jitmod.off(maininfo.func) end
 -- Earlier M3/M4/M5/M6 acceptance histories remain covered by positive blocks;
 -- all non-widened rejection coverage below is preserved with the active M7
 -- error wording (assertion strength unchanged).
-local M5_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
-local M5_PROTO_ERR = "prototype has unsupported flags for M7 JIT"
+local M5_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local M5_PROTO_ERR = "prototype has unsupported flags for M8 JIT"
 
 local checks, failures = 0, 0
 local function check(cond, label)

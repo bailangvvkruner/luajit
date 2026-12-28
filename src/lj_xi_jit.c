@@ -37,6 +37,12 @@
 #include "lj_strscan.h"
 #endif
 
+/* Shared M8 pure-helper predicate/lifecycle (defined in lj_xi_lower.c). */
+int lj_xi_helper_check(GCfunc *fn, const LXIR **out);
+int lj_xi_helper_prepare(lua_State *L, GCfunc *fn, const LXIR **out);
+int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
+			   int attach, const LXIR **out);
+
 /* -- Separate M5 JIT statistics ----------------------------------------- */
 
 typedef struct XIJitStats {
@@ -99,10 +105,11 @@ static int xi_jit_compile_lua(lua_State *L)
   lua_pushliteral(L, "JIT compiler not available");
   return 2;
 #else
-  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI)) {
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
+		   PROTO_NOJIT|PROTO_ILOOP)) {
     xi_jit_stats.compile_rejections++;
     lua_pushnil(L);
-    lua_pushliteral(L, "prototype has unsupported flags for M7 JIT");
+    lua_pushliteral(L, "prototype has unsupported flags for M8 JIT");
     return 2;
   }
   {
@@ -132,8 +139,18 @@ static int xi_jit_compile_lua(lua_State *L)
       if (tmp) lj_mem_free(G(L), tmp, tmp->size);
       xi_jit_stats.compile_rejections++;
       lua_pushnil(L);
-      lua_pushliteral(L, "XI IR is not eligible for M7 coercion/table-store loop JIT");
+      lua_pushliteral(L, "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT");
       return 2;
+    }
+    {
+      const LXIR *hxi = NULL;
+      if (lj_xi_m8_helper_lookup(L, fn, xi, 1, &hxi) == 0) {
+	if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+	xi_jit_stats.compile_rejections++;
+	lua_pushnil(L);
+	lua_pushliteral(L, "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT");
+	return 2;
+      }
     }
     if (!attached && tmp) setmref(pt->xi, tmp);
     lj_trace_flushproto(G(L), pt);
@@ -171,7 +188,8 @@ enum {
   XI_DK_TAB = 3,
   XI_DK_DYN = 4,	/* table-load result (or MOV of one) */
   XI_DK_SCALAR = 5,
-  XI_DK_OTHER = 6
+  XI_DK_OTHER = 6,
+  XI_DK_FUNC = 7
 };
 
 enum {
@@ -240,6 +258,10 @@ typedef struct XIRecScratch {
   uint8_t *defused;	/* operand/live-PHI closure for preload/resolution */
   uint8_t *defexituse;
   uint8_t *tabguarded;
+  /* M8 runtime helper guard/inline state (one call site per trace). */
+  GCfunc *m8hfn;
+  const LXIR *m8hxi;
+  uint32_t m8uget_def;
   /* Per-slot SLOAD caches. */
   TRef *slotnum;
   TRef *slottab;
@@ -369,9 +391,15 @@ int lj_xi_jit_root_blocked(jit_State *J)
   LXIR *xi;
   if (!J->pt || !J->pc) return 0;
   xi = proto_xi(J->pt);
-  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
-      !(xi->flags & XI_F_JIT_ELIGIBLE))
+  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION)
     return 0;
+  if (!(xi->flags & XI_F_JIT_ELIGIBLE)) {
+    /* Pure helper sidecars have no loops; block default-JIT root traces at
+    ** their function entry so an oracle/warmup call cannot create an
+    ** unrelated helper trace alongside the M8 loop trace. Semantics of the
+    ** pure numeric helper are unchanged when interpreted by the VM. */
+    return J->fn && lj_xi_helper_check(J->fn, NULL);
+  }
   if (bc_op(*J->pc) == BC_LOOP && xi->nloops == 1 &&
       proto_bcpos(J->pt, J->pc) == xi_loops(xi)[0].loop_pc)
     return 0;
@@ -960,6 +988,221 @@ static void xi_prepare_arith(jit_State *J, XIRecScratch *sc,
   *rb = xi_to_num_tref(J, b);
 }
 
+/* M8: emit the runtime frame-function SLOAD, guarded UREFC/ULOAD and exact
+** helper-closure equality guard at the real GETUPVAL source PC. No
+** constification or static GCupval* address is allowed. */
+static void xi_emit_m8_getupval(jit_State *J, XIRecScratch *sc,
+				const XIInsn *in)
+{
+  uint32_t imm = in->imm;
+  GCupval *uvp;
+  cTValue *tv;
+  GCfunc *hfn;
+  const LXIR *hxi = NULL;
+  TRef fn, uref, loaded;
+  uint32_t uv;
+  if (!sc->m8hfn && in->def >= sc->ndefs)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (in->def >= sc->ndefs || in->a != XI_NODEF || in->b != XI_NODEF)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (imm >= (uint32_t)sc->pt->sizeuv ||
+      imm >= (uint32_t)J->fn->l.nupvalues ||
+      gcref(J->fn->l.uvptr[imm]) == NULL)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  uvp = gco2uv(gcref(J->fn->l.uvptr[imm]));
+  tv = uvval(uvp);
+  if (!tvisfunc(tv) || !isluafunc(funcV(tv)))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  hfn = funcV(tv);
+  if (!lj_xi_helper_check(hfn, &hxi))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (in->srcpc < sc->entry_pc || in->srcpc >= sc->pt->sizebc)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  xi_check_post_effect_guard_pc(J, sc, in->srcpc);
+  /* One source-PC snapshot for all guards below; any failure exits at the
+  ** original GETUPVAL bytecode and re-issues GETUPVAL+CALL once. */
+  xi_snap_for_guard(J, sc, in->srcpc);
+  fn = xi_emitir_raw(J, IRTG(IR_SLOAD, IRT_FUNC),
+		     (int32_t)J->baseslot - 1 - LJ_FR2,
+		     IRSLOAD_TYPECHECK | IRSLOAD_READONLY);
+  J->base[-1-LJ_FR2] = fn;
+  uv = ((imm & 0x7fu) << 8) |
+       (hashrot(uvp->dhash, uvp->dhash + HASH_BIAS) & 0xffu);
+  uref = xi_emitir(J, IRTG(IR_UREFC, IRT_PGC), fn, uv);
+  loaded = xi_emitir(J, IRTG(IR_ULOAD, IRT_FUNC), uref, 0);
+  xi_emitir(J, IRTG(IR_EQ, IRT_FUNC), loaded, lj_ir_kfunc(J, hfn));
+  sc->m8hfn = hfn;
+  sc->m8hxi = hxi;
+  sc->m8uget_def = in->def;
+  sc->trefs[in->def] = loaded;
+  sc->rawtrefs[in->def] = loaded;
+  xi_cv_clear(&sc->cv[in->def]);
+}
+
+/* M8: inline the verified straight-line pure-helper numeric sidecar using
+** only official IR arithmetic/constant emitters and stack-local mapping (no
+** calls, frames, allocations, tables, strings, barriers, guards, or heap
+** scratch). All runtime guards were emitted at GETUPVAL before this point. */
+static void xi_emit_m8_call(jit_State *J, XIRecScratch *sc, const XIInsn *in,
+			    TRef *tr_out, XICVal *cv_out)
+{
+  const LXIR *hxi = sc->m8hxi;
+  const XIBlock *hb;
+  const XIInsn *hi;
+  const XIConst *hconsts;
+  TRef htr[64];
+  XICVal hcv[64];
+  uint8_t hkind[64];
+  TRef argtr[8];
+  XICVal argcv[8];
+  uint32_t k, j, nargs = in->imm, retseen = 0;
+  TRef res = 0;
+  XICVal rescv;
+  xi_cv_clear(&rescv);
+  if (!hxi || !sc->m8hfn || in->a != sc->m8uget_def ||
+      in->a >= sc->ndefs || in->def == XI_NODEF ||
+      in->def >= sc->ndefs || nargs < 1 || nargs > 8 ||
+      hxi->ndefs == 0 || hxi->ndefs > 64 ||
+      hxi->ninsns == 0 || hxi->ninsns > 64 ||
+      hxi->nblocks != 2 || hxi->numparams != nargs ||
+      hxi->proto_sizebc != (uint32_t)funcproto(sc->m8hfn)->sizebc ||
+      in->b > sc->xi->nopargs ||
+      (uint64_t)in->b + nargs > sc->xi->nopargs ||
+      in->srcpc < sc->entry_pc || in->srcpc >= sc->pt->sizebc)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  memset(htr, 0, sizeof(htr));
+  memset(hkind, 0, sizeof(hkind));
+  for (k = 0; k < nargs; k++) {
+    uint32_t ad = sc->opargs[in->b + k];
+    TRef atr;
+    if (ad >= sc->ndefs || sc->cv[ad].tag != XICV_NUM)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    atr = xi_get_tref(J, sc, ad);
+    if (!tref_isnumber(atr))
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    argtr[k] = xi_to_num_tref(J, atr);
+    argcv[k] = sc->cv[ad];
+    argcv[k].tag = XICV_NUM;
+  }
+  if (!lj_xi_helper_check(sc->m8hfn, &hxi) || hxi != sc->m8hxi)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  hb = xi_blocks(hxi);
+  hi = xi_insns(hxi);
+  hconsts = xi_consts(hxi);
+  if (hb[0].first_insn != 0 || hb[0].nphis != 0 ||
+      hb[1].first_insn != hb[0].ninsns || hb[1].nphis != 0 ||
+      (uint64_t)hb[1].first_insn + hb[1].ninsns != hxi->ninsns)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  for (j = 0; j < hb[0].ninsns; j++) {
+    const XIInsn *pi = &hi[j];
+    if (pi->op == XI_OP_PARAM) {
+      uint32_t p = pi->imm, d = pi->def;
+      if (p >= nargs || d >= 64 || hkind[d] != 0)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      htr[d] = argtr[p];
+      hcv[d] = argcv[p];
+      hkind[d] = 1;
+    } else if (pi->op == XI_OP_CONST) {
+      uint32_t d = pi->def;
+      if (pi->imm >= hxi->nconsts || d >= 64 || hkind[d] != 0 ||
+	  hconsts[pi->imm].tag != XI_C_NIL)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      hkind[d] = 2;  /* canonical dead entry-nil constant */
+    } else if (pi->op == XI_OP_BR) {
+      if (j + 1 != hb[0].ninsns)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+    } else {
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    }
+  }
+  for (j = 0; j < hb[1].ninsns; j++) {
+    const XIInsn *o = &hi[hb[1].first_insn + j];
+    uint32_t d = o->def;
+    if (o->op == XI_OP_RET1) {
+      if (retseen || j + 1 != hb[1].ninsns || o->a >= 64 ||
+	  hkind[o->a] != 1 || htr[o->a] == 0)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      res = htr[o->a];
+      rescv = hcv[o->a];
+      rescv.tag = XICV_NUM;
+      retseen = 1;
+      continue;
+    }
+    if (d >= 64 || hkind[d] != 0)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    switch (o->op) {
+    case XI_OP_CONST: {
+      const XIConst *kc;
+      if (o->imm >= hxi->nconsts ||
+	  hconsts[o->imm].tag != XI_C_NUM)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      kc = &hconsts[o->imm];
+      htr[d] = lj_ir_knum(J, kc->num);
+      hcv[d].tag = XICV_NUM;
+      hcv[d].b = 0;
+      hcv[d].num = kc->num;
+      hkind[d] = 1;
+      break;
+    }
+    case XI_OP_MOV:
+      if (o->a >= 64 || hkind[o->a] != 1 || htr[o->a] == 0)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      htr[d] = htr[o->a];
+      hcv[d] = hcv[o->a];
+      hkind[d] = 1;
+      break;
+    case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+    case XI_OP_DIV: case XI_OP_MOD: {
+      IROp irop = (IROp)((int)IR_ADD + (int)(o->op - XI_OP_ADD));
+      TRef ra, rb, tr;
+      if (o->a >= 64 || o->b >= 64 ||
+	  hkind[o->a] != 1 || hkind[o->b] != 1 ||
+	  htr[o->a] == 0 || htr[o->b] == 0 ||
+	  hcv[o->a].tag != XICV_NUM || hcv[o->b].tag != XICV_NUM)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      ra = xi_to_num_tref(J, htr[o->a]);
+      rb = xi_to_num_tref(J, htr[o->b]);
+      if (o->op == XI_OP_MOD) {
+	TRef q = xi_emitir(J, IRTN(IR_DIV), ra, rb);
+	q = xi_emitir(J, IRTN(IR_FPMATH), q, IRFPM_FLOOR);
+	tr = xi_emitir(J, IRTN(IR_MUL), q, rb);
+	tr = xi_emitir(J, IRTN(IR_SUB), ra, tr);
+      } else {
+	tr = xi_emitir(J, IRTN(irop), ra, rb);
+      }
+      htr[d] = tr;
+      hcv[d].tag = XICV_NUM;
+      hcv[d].b = 0;
+      hcv[d].num = lj_vm_foldarith(hcv[o->a].num, hcv[o->b].num,
+				    (int)irop - (int)IR_ADD);
+      hkind[d] = 1;
+      break;
+    }
+    case XI_OP_UNM: {
+      TRef tr;
+      if (o->a >= 64 || hkind[o->a] != 1 || htr[o->a] == 0 ||
+	  hcv[o->a].tag != XICV_NUM)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      tr = xi_emitir(J, IRTN(IR_NEG), xi_to_num_tref(J, htr[o->a]),
+		     lj_ir_ksimd(J, LJ_KSIMD_NEG));
+      htr[d] = tr;
+      hcv[d].tag = XICV_NUM;
+      hcv[d].b = 0;
+      hcv[d].num = -hcv[o->a].num;
+      hkind[d] = 1;
+      break;
+    }
+    default:
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+      return;
+    }
+  }
+  if (!retseen || res == 0 || rescv.tag != XICV_NUM || !tref_isnumber(res))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  *tr_out = res;
+  *cv_out = rescv;
+}
+
 static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
 {
   uint32_t op = in->op, def = in->def;
@@ -968,6 +1211,10 @@ static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
   xi_cv_clear(&out);
   if (op == XI_OP_TSETV || op == XI_OP_TSETS || op == XI_OP_TSETB) {
     xi_emit_table_store(J, sc, in);
+    return;
+  }
+  if (op == XI_OP_GETUPVAL) {
+    xi_emit_m8_getupval(J, sc, in);
     return;
   }
   if (def >= sc->ndefs) lj_trace_err(J, LJ_TRERR_BADTYPE);
@@ -1045,6 +1292,9 @@ static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
     }
   case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB:
     tr = xi_emit_table_read(J, sc, in, &raw, &out);
+    break;
+  case XI_OP_CALL:
+    xi_emit_m8_call(J, sc, in, &tr, &out);
     break;
   default:
     lj_trace_err(J, LJ_TRERR_BADTYPE);
@@ -1265,7 +1515,7 @@ static void xi_builder_mark_use(jit_State *J, XIRecScratch *sc, uint32_t d)
 }
 
 static uint32_t xi_builder_insn_uses(XIRecScratch *sc, const XIInsn *in,
-				     uint32_t uses[3])
+				     uint32_t uses[9])
 {
   switch (in->op) {
   case XI_OP_MOV: case XI_OP_UNM: case XI_OP_NOT:
@@ -1281,6 +1531,18 @@ static uint32_t xi_builder_insn_uses(XIRecScratch *sc, const XIInsn *in,
     uses[0] = in->a; uses[1] = in->b; uses[2] = in->imm; return 3;
   case XI_OP_TSETS: case XI_OP_TSETB:
     uses[0] = in->a; uses[1] = in->b; return 2;
+  case XI_OP_GETUPVAL:
+    return 0;
+  case XI_OP_CALL: {
+    uint32_t k, imm = in->imm;
+    if (in->b > sc->xi->nopargs ||
+	(uint64_t)in->b + imm > sc->xi->nopargs || imm > 8)
+      return 0;
+    uses[0] = in->a;
+    for (k = 0; k < imm; k++)
+      uses[1 + k] = sc->opargs[in->b + k];
+    return 1 + imm;
+    }
   default:
     return 0;
   }
@@ -1308,6 +1570,7 @@ int lj_xi_jit_record_loop(jit_State *J)
   BCIns *bc;
   uint32_t n, ndefs, framesize, i, j, k;
   uint32_t header, latch, entry = XI_NODEF, loop_pc, entry_pc;
+  int m8 = 0;
   size_t off_trefs, off_rawtrefs, off_cv, off_defblock, off_defop;
   size_t off_defconst, off_defa, off_defb, off_defkind, off_defphi;
   size_t off_defused, off_defexituse, off_tabguarded;
@@ -1545,6 +1808,51 @@ int lj_xi_jit_record_loop(jit_State *J)
     if (defblock[i] == XI_NODEF)
       lj_trace_err(J, LJ_TRERR_BADTYPE);
 
+  /* M8 call-shape detection and defensive metadata validation. */
+  {
+    uint32_t calls = 0, ugets = 0, udef = XI_NODEF, cdef = XI_NODEF;
+    uint32_t cpc = XI_NODEF, upc = XI_NODEF;
+    for (i = 0; i < xi->ninsns; i++) {
+      const XIInsn *in = &insns[i];
+      if (in->op == XI_OP_GETUPVAL) {
+	ugets++;
+	udef = in->def;
+	upc = in->srcpc;
+	if (in->def == XI_NODEF || in->def >= ndefs ||
+	    in->imm >= (uint32_t)pt->sizeuv ||
+	    in->a != XI_NODEF || in->b != XI_NODEF)
+	  lj_trace_err(J, LJ_TRERR_BADTYPE);
+      } else if (in->op == XI_OP_CALL) {
+	calls++;
+	cdef = in->def;
+	cpc = in->srcpc;
+	if (in->def == XI_NODEF || in->def >= ndefs ||
+	    in->a >= ndefs || in->imm < 1 || in->imm > 8 ||
+	    in->b > xi->nopargs ||
+	    (uint64_t)in->b + in->imm > xi->nopargs ||
+	    in->srcpc >= pt->sizebc)
+	  lj_trace_err(J, LJ_TRERR_BADTYPE);
+	for (k = 0; k < in->imm; k++) {
+	  uint32_t ad = opargs[in->b + k];
+	  if (ad >= ndefs || defblock[ad] == XI_NODEF)
+	    lj_trace_err(J, LJ_TRERR_BADTYPE);
+	}
+      }
+    }
+    if (calls || ugets) {
+      m8 = 1;
+      if (calls != 1 || ugets != 1 || udef == XI_NODEF ||
+	  cdef == XI_NODEF || upc >= cpc ||
+	  upc >= pt->sizebc)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      for (i = 0; i < xi->ninsns; i++) {
+	const XIInsn *in = &insns[i];
+	if (in->op == XI_OP_CALL && in->a != udef)
+	  lj_trace_err(J, LJ_TRERR_BADTYPE);
+      }
+    }
+  }
+
   /* Mark natural loop, partition cond/body, find body entry. */
   bmark[header] = 1;
   bmark[latch] = 1;
@@ -1594,6 +1902,29 @@ int lj_xi_jit_record_loop(jit_State *J)
   }
   if (entry == XI_NODEF) lj_trace_err(J, LJ_TRERR_BADTYPE);
   sc.entry = entry;
+
+  /* M8 accepted outer: one straight-line body block, no PHIs/data branches,
+  ** exactly one GETUPVAL followed by one CALL. */
+  if (m8) {
+    uint32_t bcount = 0, ng = 0, nc = 0, ugpc = XI_NODEF, cpc = XI_NODEF;
+    const XIBlock *bb;
+    for (i = 0; i < n; i++) if (bbody[i]) bcount++;
+    if (bcount != 1 || entry != latch || blocks[latch].nphis != 0)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    bb = &blocks[latch];
+    if (bb->ninsns < 2) lj_trace_err(J, LJ_TRERR_BADTYPE);
+    for (j = 0; j + 1 < bb->ninsns; j++) {
+      const XIInsn *in = &insns[bb->first_insn + j];
+      if (in->op == XI_OP_BR || in->op == XI_OP_BRTRUE ||
+	  in->op == XI_OP_BRFALSE)
+	lj_trace_err(J, LJ_TRERR_BADTYPE);
+      if (in->op == XI_OP_GETUPVAL) { ng++; ugpc = in->srcpc; }
+      else if (in->op == XI_OP_CALL) { nc++; cpc = in->srcpc; }
+    }
+    if (ng != 1 || nc != 1 || ugpc >= cpc ||
+	ugpc < entry_pc || cpc >= pt->sizebc)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+  }
 
   /* Body reverse reachability to latch, condition forward reach to entry. */
   breachL[latch] = 1;
@@ -1672,6 +2003,10 @@ int lj_xi_jit_record_loop(jit_State *J)
       defkind[i] = XI_DK_DYN;
     } else if (op == XI_OP_TNEW || op == XI_OP_TDUP) {
       defkind[i] = XI_DK_TAB;
+    } else if (op == XI_OP_GETUPVAL) {
+      defkind[i] = XI_DK_FUNC;
+    } else if (op == XI_OP_CALL) {
+      defkind[i] = XI_DK_NUM;
     } else {
       defkind[i] = XI_DK_OTHER;
     }
@@ -1731,7 +2066,7 @@ int lj_xi_jit_record_loop(jit_State *J)
     if (!bmark[i]) continue;
     for (j = 0; j < bl->ninsns; j++) {
       const XIInsn *in = &insns[bl->first_insn + j];
-      uint32_t uses[3], nu, u;
+      uint32_t uses[9], nu, u;
       if (in->op == XI_OP_RETN) {
 	for (k = 0; k < in->imm; k++) {
 	  uint32_t d = opargs[in->a + k];
@@ -1753,7 +2088,7 @@ int lj_xi_jit_record_loop(jit_State *J)
     if (bmark[i]) continue;
     for (j = 0; j < bl->ninsns; j++) {
       const XIInsn *in = &insns[bl->first_insn + j];
-      uint32_t uses[3], nu, u;
+      uint32_t uses[9], nu, u;
       if (in->op == XI_OP_RETN) {
 	for (k = 0; k < in->imm; k++) {
 	  uint32_t a = opargs[in->a + k];
@@ -1814,7 +2149,7 @@ int lj_xi_jit_record_loop(jit_State *J)
     if (bmark[i]) continue;
     for (j = 0; j < bl->ninsns; j++) {
       const XIInsn *in = &insns[bl->first_insn + j];
-      uint32_t uses[3], nu, u;
+      uint32_t uses[9], nu, u;
       if (in->op == XI_OP_RETN) {
 	for (k = 0; k < in->imm; k++) {
 	  uint32_t a = opargs[in->a + k];

@@ -38,6 +38,90 @@ fail_line() {
 
 section() { echo; echo "=== $* ==="; }
 
+
+# Final M8 fail-closed manifest validation: the M8 candidate is frozen, so
+# pending placeholders, missing/extra/malformed entries, forbidden verifier
+# paths, or hash mismatches must fail doc_check. No pending exemption exists.
+M8_MANIFEST="$ROOT/v3/verify_m8/frozen_candidate.sha256"
+M8_EXPECTED_PATHS=(
+  src/lj_xi.h
+  src/lj_xi.c
+  src/lj_xi_lower.c
+  src/lj_xi_ser.c
+  src/lj_xi_jit.c
+  src/lj_record.c
+  src/lj_trace.c
+  src/lj_jit.h
+  src/Makefile.dep
+  test/v3/xi_ssa_m3.lua
+  test/v3/xi_ssa_m4.lua
+  test/v3/xi_ssa_m5.lua
+  test/v3/xi_ssa_m6.lua
+  test/v3/xi_ssa_m7.lua
+  test/v3/xi_ssa_m8.lua
+  v3/docs/XI_SSA_M3.md
+  v3/docs/XI_SSA_M4.md
+  v3/docs/XI_SSA_M5.md
+  v3/docs/XI_SSA_M6.md
+  v3/docs/XI_SSA_M7.md
+  v3/docs/XI_SSA_M8.md
+)
+declare -A M8_ALLOWED=()
+declare -A M8_SEEN=()
+for rel in "${M8_EXPECTED_PATHS[@]}"; do
+  M8_ALLOWED["$rel"]=1
+done
+if [ ! -f "$M8_MANIFEST" ]; then
+  fail_line "missing M8 frozen candidate manifest: v3/verify_m8/frozen_candidate.sha256"
+else
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ''|'#'*|' '*)
+        case "$line" in
+          ''|'#'*) continue ;;
+        esac
+        fail_line "malformed M8 manifest line (leading whitespace): $line"
+        continue
+        ;;
+    esac
+    case "$line" in
+      *'<PENDING_FREEZE>'*)
+        fail_line "pending M8 manifest entry: $line"
+        continue
+        ;;
+    esac
+    if [[ ! "$line" =~ ^([0-9a-f]{64})'  '([^[:space:]]+)$ ]]; then
+      fail_line "malformed M8 manifest line: $line"
+      continue
+    fi
+    hash="${BASH_REMATCH[1]}"
+    rel="${BASH_REMATCH[2]}"
+    if [ -z "${M8_ALLOWED[$rel]:-}" ]; then
+      fail_line "unexpected/forbidden M8 manifest path: $rel"
+      continue
+    fi
+    if [ -n "${M8_SEEN[$rel]:-}" ]; then
+      fail_line "duplicate M8 manifest path: $rel"
+      continue
+    fi
+    M8_SEEN["$rel"]=1
+    if [ ! -f "$ROOT/$rel" ]; then
+      fail_line "missing M8 manifest file: $rel"
+    else
+      actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
+      if [ "$actual" != "$hash" ]; then
+        fail_line "M8 manifest hash mismatch: $rel (got $actual want $hash)"
+      fi
+    fi
+  done < "$M8_MANIFEST"
+  for rel in "${M8_EXPECTED_PATHS[@]}"; do
+    if [ -z "${M8_SEEN[$rel]:-}" ]; then
+      fail_line "missing M8 manifest entry: $rel"
+    fi
+  done
+  echo "doc_check: M8 frozen manifest entries=${#M8_SEEN[@]}/${#M8_EXPECTED_PATHS[@]} (fail-closed pending/missing/extra/malformed/mismatch)"
+fi
+
 echo "doc_check: root=$ROOT"
 
 section "required V3 documentation"
@@ -63,6 +147,8 @@ v3/docs/XI_SSA_M4.md
 v3/docs/XI_SSA_M5.md
 v3/docs/XI_SSA_M6.md
 v3/docs/XI_SSA_M7_PROOF.md
+v3/docs/XI_SSA_M8.md
+v3/docs/XI_SSA_M8_PROOF.md
 v3/docs/ARM64_QEMU_VALIDATION.md
 v3/docs/ROUTE_REVIEW.md
 v3/docs/SELFHOST_SEED_M0.md
@@ -114,6 +200,19 @@ if [ -f "$ROOT/test/v3/xi_ssa_m7_diff.lua" ]; then
   echo "PASS test exists: test/v3/xi_ssa_m7_diff.lua"
 else
   fail_line "missing required verifier-owned test: test/v3/xi_ssa_m7_diff.lua"
+fi
+# Candidate-owned M8 implementation test: always required after freeze.
+if [ -f "$ROOT/test/v3/xi_ssa_m8.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m8.lua"
+else
+  fail_line "missing required V3 test: test/v3/xi_ssa_m8.lua"
+fi
+# Verifier-owned M8 differential test: always required; never exempted or
+# compensated by any pending count adjustment.
+if [ -f "$ROOT/test/v3/xi_ssa_m8_diff.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m8_diff.lua"
+else
+  fail_line "missing required verifier-owned test: test/v3/xi_ssa_m8_diff.lua"
 fi
 
 section "stale claims in V3 markdown docs"
