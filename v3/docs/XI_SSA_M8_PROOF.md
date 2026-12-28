@@ -507,3 +507,34 @@ logs, `23_rev2_repeat_initial_flake.log`, `24_rev2_stress_initial_harness_flakes
 `24_rev2_stress_joff_reset_flake.log`, plus harness-sync logs. Revision-1 FAIL
 history remains in `00`–`08`, `05_probe_call_store_replay.log`,
 `06_defect_probe_modes.log`, and `repro_call_store_replay.lua`.
+
+## Post-verification cleanup correction (appended; historical PASS unchanged)
+
+This correction is appended after independent verification; it does not
+invalidate the candidate PASS, change candidate identity, or claim any new
+candidate failure. Existing historical facts and logs remain intact.
+
+- The original 05:04 UTC cleanup check (`30_rev2_cleanup_verify.log`) was
+  name-filter based: it matched container/workspace names only, so its
+  `NO_MATCHING_*` results did not cover randomly named containers. It missed
+  orphan container `nervous_pascal` (init pid `29097`), which was still
+  running at 100% CPU on `./src/luajit test/v3/xi_ssa_m8_diff.lua` and whose
+  mount source was `/data/openwrt-build/workspaces/luajit3_x64_m8_verify`
+  (the M8 verify workspace).
+- The orphan was from the initial revision-2 diff iteration launched around
+  04:13 UTC (`15a`/`15b` sync logs), before the final
+  `test/v3/xi_ssa_m8_diff.lua` fix (`15c`/`15d`); its unbounded later
+  invocation kept running the old in-memory broken diff script. It was not
+  from the final PASS verification runs/logs, whose results (including final
+  diff 425/0, gate, ASan, and the 05:04 cleanup) are unaffected.
+- The lead killed and removed `nervous_pascal` at ~2026-12-28 05:15–05:17 UTC
+  and verified by mount/process inspection:
+  `NO_RUNNING_CONTAINERS_MOUNTED_ON_LUAJIT3_WORKSPACES`,
+  `NO_CONTAINERS_MOUNTED_ON_LUAJIT3_WORKSPACES`,
+  `NO_M8_DIFF_PROCESSES`; lead temp scripts removed (`0` remaining). Evidence:
+  `/workspace/luajit3/coord/x64/lead_logs/m8_cleanup.log`.
+- Future cleanup checks must inspect container mounts and process command
+  lines, not rely on container/workspace names alone.
+- Outside-repo verifier note:
+  `/workspace/luajit3/coord/x64/m8_verify_logs/32_rev2_cleanup_correction.md`.
+
