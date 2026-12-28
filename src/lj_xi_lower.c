@@ -2205,9 +2205,111 @@ done:
 ** inside the loop, returns, or effectful table values.
 */
 enum {
-  XIK_NONE = 0, XIK_NUM, XIK_BOOL, XIK_TAB, XIK_DYN, XIK_SCALAR, XIK_OTHER
+  XIK_NONE = 0, XIK_NUM, XIK_BOOL, XIK_TAB, XIK_DYN, XIK_SCALAR, XIK_FUNC, XIK_OTHER
 };
 #define XI_PHI_OP 255u
+
+
+/* M8 outer-shape precheck. Runs only when GETUPVAL/CALL appear in the LXIR.
+** The accepted outer must be effect-free and contain exactly one upvalue
+** lookup and one direct call site in the linear loop body. This scan is
+** allocation-free and rejects any table/string/allocation/store/global/
+** branch/return-form operations before the generic M5-M7 eligibility path. */
+static int xi_m8_outer_precheck(GCproto *pt, const LXIR *xi)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const XIConst *consts = xi_consts(xi);
+  const XIDefSlot *defslots = xi_defslots(xi);
+  const XIBlock *b0;
+  uint32_t n = xi->nblocks, nbc = pt->sizebc;
+  uint32_t i, j, calls = 0, ugets = 0, rets = 0, pcount = 0;
+  int hadnil = 0;
+  if (!pt || !xi) return 0;
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
+		   PROTO_NOJIT|PROTO_ILOOP)) return 0;
+  if (xi->nblocks < 2 || xi->entry != 0) return 0;
+  b0 = &blocks[0];
+  if (b0->nphis != 0 || b0->npreds != 0 || b0->nsucc != 1 ||
+      b0->succ[0] >= n || b0->ninsns < 2) return 0;
+  if ((uint64_t)b0->first_insn + b0->ninsns > xi->ninsns) return 0;
+  for (j = 0; j + 1 < b0->ninsns; j++) {
+    const XIInsn *in = &insns[b0->first_insn + j];
+    if (in->op == XI_OP_PARAM) {
+      if (pcount >= xi->numparams || in->imm != pcount ||
+	  in->def == XI_NODEF || in->def >= xi->ndefs ||
+	  in->a != XI_NODEF || in->b != XI_NODEF)
+	return 0;
+      pcount++;
+    } else if (in->op == XI_OP_CONST) {
+      uint32_t d;
+      if (hadnil || in->imm >= xi->nconsts || in->def == XI_NODEF ||
+	  in->imm == XI_NODEF || in->a != XI_NODEF || in->b != XI_NODEF ||
+	  consts[in->imm].tag != XI_C_NIL)
+	return 0;
+      d = in->def;
+      if (d >= xi->ndefs || d >= xi->ndefslots ||
+	  defslots[d].slot != xi->numparams ||
+	  defslots[d].nslots != xi->framesize - xi->numparams)
+	return 0;
+      hadnil = 1;
+    } else {
+      return 0;
+    }
+  }
+  {
+    const XIInsn *last = &insns[b0->first_insn + b0->ninsns - 1];
+    if (last->op != XI_OP_BR || last->def != XI_NODEF ||
+	last->a != XI_NODEF || last->b != XI_NODEF)
+      return 0;
+  }
+  if (pcount != xi->numparams) return 0;
+  if (xi->framesize > xi->numparams) {
+    if (!hadnil) return 0;
+  } else if (hadnil) {
+    return 0;
+  }
+  for (i = 0; i < n; i++) {
+    const XIBlock *bl = &blocks[i];
+    if ((uint64_t)bl->first_insn + bl->ninsns > xi->ninsns) return 0;
+    if (i == 0) continue;  /* Canonical prelude already validated above. */
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      uint32_t op = in->op;
+      if (op >= XI_OP__MAX || in->srcpc >= nbc) return 0;
+      switch (op) {
+      case XI_OP_PARAM:
+	return 0;
+      case XI_OP_CONST:
+	if (in->imm >= xi->nconsts) return 0;
+	if (consts[in->imm].tag != XI_C_NUM) return 0;
+	break;
+      case XI_OP_MOV: case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD: case XI_OP_UNM:
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+      case XI_OP_BR: case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+	break;
+      case XI_OP_GETUPVAL:
+	if (in->imm >= (uint32_t)pt->sizeuv) return 0;
+	ugets++;
+	break;
+      case XI_OP_CALL:
+	if (in->imm < 1 || in->imm > 8) return 0;
+	if (in->b > xi->nopargs ||
+	    (uint64_t)in->b + in->imm > xi->nopargs)
+	  return 0;
+	calls++;
+	break;
+      case XI_OP_RET1:
+	rets++;
+	break;
+      default:
+	return 0;
+      }
+    }
+  }
+  return calls == 1 && ugets == 1 && rets == 1;
+}
 
 static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 {
@@ -2232,6 +2334,7 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
   uint32_t *minpc = NULL, *maxpc = NULL, *stack = NULL, *indeg = NULL;
   uint32_t i, j, k, top, cnt;
   int eligible = 0;
+  int m8 = 0;
 
   if (xi_compute_eligibility_m4(L, pt, xi)) return 1;
   if (xi->nloops != 1) return 0;
@@ -2248,6 +2351,14 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
     return 0;
   loop_pc = lp->loop_pc;
   entry_pc = lp->entry_pc;
+  {
+    uint32_t mi;
+    for (mi = 0; mi < xi->ninsns; mi++) {
+      uint32_t mop = insns[mi].op;
+      if (mop == XI_OP_GETUPVAL || mop == XI_OP_CALL) { m8 = 1; break; }
+    }
+  }
+  if (m8 && !xi_m8_outer_precheck(pt, xi)) return 0;
 
   mark = lj_mem_newvec(L, n ? n : 1, uint8_t);
   cond = lj_mem_newvec(L, n ? n : 1, uint8_t);
@@ -2589,6 +2700,30 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
     if (cnt != bc) goto done;
   }
 
+  /* M8 accepted outer: one straight-line body block (entry == latch), no
+  ** phis or data branches, exactly one GETUPVAL followed by one CALL. */
+  if (m8) {
+    uint32_t bcount = 0, ng = 0, nc = 0, ugpc = XI_NODEF, cpc = XI_NODEF;
+    const XIBlock *bb;
+    for (i = 0; i < n; i++) if (body[i]) bcount++;
+    if (bcount != 1 || entry != lp->latch ||
+	blocks[lp->latch].nphis != 0)
+      goto done;
+    bb = &blocks[lp->latch];
+    if (bb->ninsns < 2) goto done;
+    for (j = 0; j + 1 < bb->ninsns; j++) {
+      const XIInsn *in = &insns[bb->first_insn + j];
+      uint32_t op = in->op;
+      if (op == XI_OP_BR || op == XI_OP_BRTRUE || op == XI_OP_BRFALSE)
+	goto done;
+      if (op == XI_OP_GETUPVAL) { ng++; ugpc = in->srcpc; }
+      else if (op == XI_OP_CALL) { nc++; cpc = in->srcpc; }
+    }
+    if (ng != 1 || nc != 1 || ugpc >= cpc ||
+	ugpc < entry_pc || cpc >= nbc)
+      goto done;
+  }
+
   /* Guard-before-effect / post-effect resume PC ordering (static): a body
   ** store must execute in source-PC forward order and no post-store body
   ** block reachable in the same iteration may start at or before it.
@@ -2733,6 +2868,17 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	case XI_OP_TGETB:
 	  if (in->a >= ndefs || in->imm > 0xffu) goto done;
 	  break;
+	case XI_OP_GETUPVAL:
+	  if (!m8 || !body[i] || in->imm >= (uint32_t)pt->sizeuv ||
+	      in->a != XI_NODEF || in->b != XI_NODEF)
+	    goto done;
+	  break;
+	case XI_OP_CALL:
+	  if (!m8 || !body[i] || in->a >= ndefs || in->imm < 1 ||
+	      in->imm > 8 || in->b > xi->nopargs ||
+	      (uint64_t)in->b + in->imm > xi->nopargs)
+	    goto done;
+	  break;
 	default:
 	  goto done;
 	}
@@ -2827,6 +2973,10 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
       kind[i] = XIK_DYN;
     } else if (op == XI_OP_TNEW || op == XI_OP_TDUP) {
       kind[i] = XIK_TAB;
+    } else if (op == XI_OP_GETUPVAL) {
+      kind[i] = XIK_FUNC;
+    } else if (op == XI_OP_CALL) {
+      kind[i] = XIK_NUM;
     } else {
       kind[i] = XIK_OTHER;
     }
@@ -3091,6 +3241,29 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
 	}
 	break;
       }
+      case XI_OP_GETUPVAL:
+	if (!m8 || !body[i] || kind[d] != XIK_FUNC ||
+	    in->imm >= (uint32_t)pt->sizeuv)
+	  goto done;
+	break;
+      case XI_OP_CALL: {
+	uint32_t ak;
+	if (!m8 || !body[i] || in->a >= ndefs ||
+	    dop[in->a] != XI_OP_GETUPVAL || kind[in->a] != XIK_FUNC ||
+	    in->imm < 1 || in->imm > 8 || in->b > xi->nopargs ||
+	    (uint64_t)in->b + in->imm > xi->nopargs ||
+	    kind[d] != XIK_NUM)
+	  goto done;
+	used[in->a] = 1;
+	for (ak = 0; ak < in->imm; ak++) {
+	  uint32_t ad = opargs[in->b + ak];
+	  if (ad >= ndefs) goto done;
+	  XI_USE(ad, 0);
+	  if (!(kind[ad] == XIK_NUM || kind[ad] == XIK_SCALAR))
+	    goto done;
+	}
+	break;
+      }
       default:
 	goto done;
       }
@@ -3352,6 +3525,10 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
       if (kind[i] == XIK_NONE || kind[i] == XIK_TAB ||
 	  kind[i] == XIK_OTHER)
 	goto done;
+      if (kind[i] == XIK_FUNC) {
+	if (!m8 || dop[i] != XI_OP_GETUPVAL) goto done;
+	continue;
+      }
       if (kind[i] == XIK_SCALAR && dop[i] == XI_OP_CONST)
 	goto done;
       continue;
@@ -3387,8 +3564,10 @@ static int xi_compute_eligibility(lua_State *L, GCproto *pt, const LXIR *xi)
     if (b == XI_NODEF || !mark[b]) continue;
     islive = live[i] || (b == lp->header && exituse[i]);
     if (dop[i] == XI_PHI_OP) {
-      if (kind[i] == XIK_TAB) goto done;
+      if (kind[i] == XIK_TAB || kind[i] == XIK_FUNC) goto done;
       if (islive && !(kind[i] == XIK_NUM || kind[i] == XIK_BOOL)) goto done;
+    } else if (kind[i] == XIK_FUNC) {
+      if (!m8 || dop[i] != XI_OP_GETUPVAL) goto done;
     } else if (!(kind[i] == XIK_NUM || kind[i] == XIK_BOOL ||
 		 kind[i] == XIK_DYN || kind[i] == XIK_SCALAR)) {
       goto done;
@@ -4290,6 +4469,225 @@ done:
   xivec_free(L, &c.undo);
   xivec_free(L, &bcblocks);
   return ok;
+}
+
+
+/* -- M8 pure numeric helper predicate (shared by M2/API/JIT) ------------- */
+
+static int xi_helper_proto_ok(GCproto *pt)
+{
+  if (!pt) return 0;
+  if (pt->sizeuv != 0 || pt->numparams < 1 || pt->numparams > 8 ||
+      pt->sizebc < 2 || pt->sizebc > 64 ||
+      pt->framesize < pt->numparams || pt->framesize > 255)
+    return 0;
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
+		   PROTO_NOJIT|PROTO_ILOOP))
+    return 0;
+  {
+    BCOp op0 = bc_op(proto_bc(pt)[0]);
+    /* The interpreter/default JIT may patch BC_FUNCF to its I/J variant.
+    ** Both are normalized to the same original fixed-arg entry opcode. */
+    if (op0 != BC_FUNCF && op0 != BC_IFUNCF && op0 != BC_JFUNCF)
+      return 0;
+  }
+  return 1;
+}
+
+#define XI_HELPER_OFF_OK(x_, off_, count_, sz_) \
+  ((uint64_t)(off_) <= (uint64_t)(x_)->size && \
+   (uint64_t)(count_) <= ((uint64_t)(x_)->size - (uint64_t)(off_)) / (sz_))
+
+static int xi_helper_sidecar_ok(GCproto *pt, const LXIR *xi)
+{
+  const XIBlock *bl;
+  const XIInsn *in;
+  const XIConst *cs;
+  const XIDefSlot *ds;
+  const uint32_t *pr;
+  const uint8_t *preq;
+  uint8_t kd[64];
+  uint32_t ndefs, i, j, seen = 0, nilconst = XI_NODEF;
+  int havenil = 0, retseen = 0;
+  if (!pt || !xi || !xi_helper_proto_ok(pt)) return 0;
+  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
+      xi->flags != 0 || xi->size < sizeof(LXIR))
+    return 0;
+  if (xi->numparams != (uint32_t)pt->numparams ||
+      xi->framesize != (uint32_t)pt->framesize ||
+      xi->proto_sizebc != (uint32_t)pt->sizebc ||
+      xi->proto_sizekgc != (uint32_t)pt->sizekgc)
+    return 0;
+  ndefs = xi->ndefs;
+  if (xi->entry != 0 || xi->nblocks != 2 ||
+      xi->ninsns < 4 || xi->ninsns > 64 ||
+      xi->nphis != 0 || xi->nphiargs != 0 || xi->npreds != 1 ||
+      xi->nloops != 0 || xi->nopargs != 0 ||
+      ndefs == 0 || ndefs > 64 || xi->ndefslots != ndefs ||
+      xi->nconsts > LXIR_MAX_CONSTS)
+    return 0;
+  if (!XI_HELPER_OFF_OK(xi, xi->off_blocks, 2, sizeof(XIBlock)) ||
+      !XI_HELPER_OFF_OK(xi, xi->off_insns, xi->ninsns, sizeof(XIInsn)) ||
+      !XI_HELPER_OFF_OK(xi, xi->off_preds, xi->npreds, sizeof(uint32_t)) ||
+      !XI_HELPER_OFF_OK(xi, xi->off_consts, xi->nconsts, sizeof(XIConst)) ||
+      !XI_HELPER_OFF_OK(xi, xi->off_paramreq, xi->numparams,
+			sizeof(uint8_t)) ||
+      !XI_HELPER_OFF_OK(xi, xi->off_defslots, xi->ndefslots,
+			sizeof(XIDefSlot)))
+    return 0;
+  bl = xi_blocks(xi);
+  in = xi_insns(xi);
+  cs = xi_consts(xi);
+  ds = xi_defslots(xi);
+  pr = xi_preds(xi);
+  preq = xi_paramreq(xi);
+  if (bl[0].first_insn != 0 || bl[0].ninsns < 2 ||
+      bl[0].nphis != 0 || bl[0].npreds != 0 ||
+      bl[0].nsucc != 1 || bl[0].succ[0] != 1)
+    return 0;
+  if (bl[1].first_insn != bl[0].ninsns || bl[1].ninsns < 2 ||
+      (uint64_t)bl[1].first_insn + bl[1].ninsns != xi->ninsns ||
+      bl[1].nphis != 0 || bl[1].npreds != 1 || bl[1].nsucc != 0 ||
+      pr[0] != 0)
+    return 0;
+  memset(kd, 0, sizeof(kd));
+  for (i = 0; i < xi->numparams; i++) {
+    const XIInsn *pi = &in[i];
+    uint32_t d;
+    if (pi->op != XI_OP_PARAM || pi->imm != i ||
+	pi->def == XI_NODEF || pi->a != XI_NODEF ||
+	pi->b != XI_NODEF || pi->def >= ndefs)
+      return 0;
+    d = pi->def;
+    if (kd[d] != 0 || d >= 64) return 0;
+    kd[d] = 1;
+    if (ds[d].slot != i || ds[d].nslots != 1) return 0;
+    seen++;
+  }
+  if (xi->framesize > xi->numparams) {
+    const XIInsn *ni = &in[xi->numparams];
+    uint32_t d;
+    if (ni->op != XI_OP_CONST || ni->imm >= xi->nconsts ||
+	ni->def == XI_NODEF || ni->def >= ndefs ||
+	ni->a != XI_NODEF || ni->b != XI_NODEF ||
+	cs[ni->imm].tag != XI_C_NIL || cs[ni->imm].idx != 0)
+      return 0;
+    d = ni->def;
+    if (kd[d] != 0) return 0;
+    kd[d] = 2;  /* canonical dead entry-nil constant */
+    havenil = 1;
+    nilconst = ni->imm;
+    if (ds[d].slot != xi->numparams ||
+	ds[d].nslots != xi->framesize - xi->numparams)
+      return 0;
+    seen++;
+  }
+  {
+    const XIInsn *br = &in[bl[0].ninsns - 1];
+    if (br->op != XI_OP_BR || br->def != XI_NODEF ||
+	br->a != XI_NODEF || br->b != XI_NODEF || br->srcpc != 0)
+      return 0;
+  }
+  for (i = 0; i < xi->nconsts; i++) {
+    if (cs[i].tag == XI_C_NUM) {
+      if (cs[i].idx != 0) return 0;
+    } else if (cs[i].tag == XI_C_NIL) {
+      if (!havenil || i != nilconst || cs[i].idx != 0) return 0;
+    } else {
+      return 0;
+    }
+  }
+  for (i = 0; i < xi->numparams; i++) {
+    if (preq[i] != XI_PREQ_NUM) return 0;
+  }
+  for (j = 0; j < bl[1].ninsns; j++) {
+    const XIInsn *hi = &in[bl[1].first_insn + j];
+    uint32_t op = hi->op;
+    uint32_t d = hi->def;
+    if (op == XI_OP_RET1) {
+      if (retseen || j + 1 != bl[1].ninsns ||
+	  d != XI_NODEF || hi->a >= ndefs || hi->b != XI_NODEF ||
+	  kd[hi->a] != 1)
+	return 0;
+      retseen = 1;
+      continue;
+    }
+    if (d == XI_NODEF || d >= ndefs || d >= 64 || kd[d] != 0)
+      return 0;
+    switch (op) {
+    case XI_OP_CONST:
+      if (hi->imm >= xi->nconsts || cs[hi->imm].tag != XI_C_NUM ||
+	  cs[hi->imm].idx != 0 || hi->a != XI_NODEF ||
+	  hi->b != XI_NODEF)
+	return 0;
+      kd[d] = 1;
+      break;
+    case XI_OP_MOV:
+      if (hi->a >= ndefs || hi->b != XI_NODEF || kd[hi->a] != 1)
+	return 0;
+      kd[d] = 1;
+      break;
+    case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+    case XI_OP_DIV: case XI_OP_MOD:
+      if (hi->a >= ndefs || hi->b >= ndefs ||
+	  kd[hi->a] != 1 || kd[hi->b] != 1)
+	return 0;
+      kd[d] = 1;
+      break;
+    case XI_OP_UNM:
+      if (hi->a >= ndefs || hi->b != XI_NODEF || kd[hi->a] != 1)
+	return 0;
+      kd[d] = 1;
+      break;
+    default:
+      return 0;
+    }
+    seen++;
+  }
+  if (!retseen || seen != ndefs) return 0;
+  return 1;
+}
+
+int lj_xi_helper_check(GCfunc *fn, const LXIR **out)
+{
+  GCproto *pt;
+  const LXIR *xi;
+  if (!fn || !isluafunc(fn) || fn->l.nupvalues != 0) return 0;
+  pt = funcproto(fn);
+  xi = proto_xi(pt);
+  if (!xi || !xi_helper_sidecar_ok(pt, xi)) return 0;
+  if (out) *out = xi;
+  return 1;
+}
+
+int lj_xi_helper_prepare(lua_State *L, GCfunc *fn, const LXIR **out)
+{
+  GCproto *pt;
+  const LXIR *xi;
+  if (!L || !fn || !isluafunc(fn) || fn->l.nupvalues != 0) return 0;
+  pt = funcproto(fn);
+  if (!xi_helper_proto_ok(pt)) return 0;
+  xi = proto_xi(pt);
+  if (xi) {
+    char verr[128];
+    if (!lj_xi_verify(L, pt, xi, verr, sizeof(verr))) return 0;
+    if (!xi_helper_sidecar_ok(pt, xi)) return 0;
+    if (out) *out = xi;
+    return 1;
+  }
+  {
+    LXIR *tmp = NULL;
+    char cerr[160];
+    if (!lj_xi_compile_proto(L, pt, &tmp, cerr, sizeof(cerr)) || !tmp)
+      return 0;
+    if (!xi_helper_sidecar_ok(pt, tmp)) {
+      lj_mem_free(G(L), tmp, tmp->size);
+      return 0;
+    }
+    setmref(pt->xi, tmp);
+    if (out) *out = tmp;
+    return 1;
+  }
 }
 
 /* -- Verifier ------------------------------------------------------------ */

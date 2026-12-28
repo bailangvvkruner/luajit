@@ -61,7 +61,7 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
 - 正确性门禁：`gate.sh` 串行、每进程/外层 timeout、输出校验；外部 arena
   `luajit3_test` 11/11、`luajit2_test` 508（报告值，按 `V3_CHECK_LJ2=1`）、
   `lua5.1_test` 既有 baseline `gc.lua` 失败，非本次回归。
-- W3 M8 prep 计划完整合并树文件计数（M8 候选 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 尚未冻结；W3 prep 已含 verifier `xi_ssa_m8_diff.lua`；合并目标 66/20/64/132/67×2=134，候选单独 65/19/63/130/66×2=132；历史已验 M7 合并树 64/18/62/128/65×2=130，独立 proof 见 `XI_SSA_M7_PROOF.md`，M6 独立 proof 见 `XI_SSA_M6_PROOF.md`）：
+- 当前 W3 M8 合并树文件计数（冻结候选 `05562798` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 已与 verifier `xi_ssa_m8_diff.lua` 合入，独立 W3 验证/proof 收尾中；合并树 66/20/64/132/67×2=134，历史候选单独 65/19/63/130/66×2=132；历史已验 M7 合并树 64/18/62/128/65×2=130，独立 proof 见 `XI_SSA_M7_PROOF.md`，M6 独立 proof 见 `XI_SSA_M6_PROOF.md`）：
   `test/v3/*.lua` **66** 个（默认门禁 66×default/`-joff` =
   132 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 64×2 = 128；
   其中 `run_gc_tests.lua` 为包装器；含 20 个 XI 测试；

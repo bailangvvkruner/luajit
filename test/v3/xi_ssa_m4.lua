@@ -18,8 +18,8 @@ local jit_on = jitmod.status()
 -- M6 keeps the v4 M4 table-loop metadata contract and widens the accepted loop
 -- shape with branch/PHI control flow and raw table stores; rejection texts are
 -- the active M6 texts.
-local M4_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
+local M4_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M8 JIT"
 
 local checks, failures = 0, 0
 local MAX_FAIL_PRINT = 80
