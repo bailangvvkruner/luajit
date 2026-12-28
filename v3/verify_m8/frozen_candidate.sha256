@@ -1,5 +1,5 @@
 # LuaJIT v3 XI-SSA M8 frozen candidate SHA-256 manifest.
-# Frozen candidate: 05562798a0c27671e576954a6d260939a44ad3d8 (tree fb5f40fa3635eb12bd27883e85412084c9cd63ed)
+# Frozen candidate: b9129a0827ade4ea739e86346712b29415dda8bf (tree 199e57c13aed952736165257273e165326fdb275; revision 2, supersedes failed revision 1 05562798a0c27671e576954a6d260939a44ad3d8)
 # Base: c4134e233516f9267313c8d7840db7e321f98a54
 # 21 entries: 9 frozen core paths, 6 candidate tests (M3..M8), 6 candidate docs (XI_SSA_M3..M8).
 # All entries must be exact 64 lowercase hex SHA-256; missing/extra/malformed/
@@ -7,7 +7,7 @@
 # frozen_candidate_paths.txt. This manifest records candidate-owned blobs only;
 # shared count docs and v3/scripts/doc_check.sh are reconciled by W3.
 1a6ce40be51c695b64a2449ac97bfab9097ddecdb635396c70d89355f8488bfa  src/lj_xi.h
-67b92248cabd8f3af527849d928975af3c9df2ef9660be82dbe8f8cec35e3cab  src/lj_xi.c
+5d7dbf9b585610f78ac5893544d83ba753c47eb256a69f4bea5c309dc32af646  src/lj_xi.c
 bded9725b116858b5c0bc96ba227e15bc4c8c6ede7bc3d5c47c4f9b56eeec749  src/lj_xi_lower.c
 72f0de945c23fc295fb712e25dd20b186e4dca70c54a1ce0ea08fbe0d1c5a43a  src/lj_xi_ser.c
 f747dadeb988d0a5563a38fc4bf619bf376032c494175f5082b03079c09ad7e7  src/lj_xi_jit.c
@@ -20,10 +20,10 @@ c282a7a56a6354ca9c2b8a7cde1e61cca4db2dfc2ff57f5b57cb426f66725851  test/v3/xi_ssa
 10e4bba8b7e53f07e5bca78fe4c3ad0bca7c6ef60f8097f25aa24931c05303f0  test/v3/xi_ssa_m5.lua
 96c08970d2069820aff58d227fdeb7ccc656871f9f7e3c822911bf6f46daf950  test/v3/xi_ssa_m6.lua
 996c2ff95b8fb3a6792ba645785867835fa8696db4e2c95dadc932ae3bf3fcc6  test/v3/xi_ssa_m7.lua
-0cc6e2b8bb09fdf7517a6d3c797b1a5ac123be583637038cba8c957e49a0232e  test/v3/xi_ssa_m8.lua
+e57fe5ec65835c45261439a600eb0babb34086622bcfc86e073a70431a5b875a  test/v3/xi_ssa_m8.lua
 86aa1460a613c2542afc9ebc13c715ea107314f454c122b5e06088dbc251191d  v3/docs/XI_SSA_M3.md
 f8663de1d2296e056f6c60aaa457b33fe298ef787f869a824de674fa6629925c  v3/docs/XI_SSA_M4.md
 1c2bd3808f4d2784a55f4e9dddb9154996cfef7b487107b3afbfe31f7da99a8b  v3/docs/XI_SSA_M5.md
 ac609af347079d6bef91c82b4279bc791edc2737f1bade24e342d28ad53fdb48  v3/docs/XI_SSA_M6.md
 af43543befc34e0fccf5c0c04467e83cfa30dcd181e2ed3e700d71352021a62f  v3/docs/XI_SSA_M7.md
-ff61dd7ea0999ce5cc98548116e3194c3667db1dec17a7c5a81a2ce9a202ca5c  v3/docs/XI_SSA_M8.md
+bc15c9f3b735e3b2df66e2907776e39a24e701e6fda6b1659fccb9c07b5d10ae  v3/docs/XI_SSA_M8.md
