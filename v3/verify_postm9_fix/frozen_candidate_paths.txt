@@ -1,0 +1,64 @@
+# LuaJIT v3 XI-SSA post-M9 fix candidate manifest path policy (PREP).
+# Approved base: 4b43a13daf3bbce36b248efdcf53fc4a5cf9a930 (tree
+# 7a088af5c5139ae582fd9be3d94345d4a1870e4a, v3-integ plus audit2 fixes).
+# The post-M9 fix candidate SHA-256 values are pending freeze; this policy is
+# fixed before freeze. Manifest entries are limited to the 26 frozen candidate
+# paths below: 10 core paths, 8 candidate tests (M3..M9 plus new post-M9 fix
+# test), and 8 candidate docs (XI_SSA_M3..M9 plus new post-M9 fix doc).
+# Shared combined-tree count/status docs and v3/scripts/doc_check.sh are
+# reconciled by W3 on the verifier branch and MUST NOT appear in the candidate
+# manifest. The immutable gate workload v3/bench/table_alloc_loop.lua (SHA-256
+# 11ad5d090a98f28ff2dd188270a7ef32e6338fb25faa0eb8184ff7554b69820e) and
+# v3/bench/table_store_loop.lua are checked by source_docs_audit.sh and must not
+# appear in the candidate manifest.
+# Any verifier-owned harness/proof/verify_postm9_fix/verify_m9/verify_m8/coord
+# path is forbidden.
+# Approved production source boundary vs base 4b43a13d: only
+# src/lj_xi_jit.c, src/lj_record.c, src/lj_record.h and src/Makefile.dep may
+# differ; all other tracked src paths remain byte-identical to base.
+
+[required_core]
+src/lj_xi.h
+src/lj_xi.c
+src/lj_xi_lower.c
+src/lj_xi_ser.c
+src/lj_xi_jit.c
+src/lj_record.c
+src/lj_record.h
+src/lj_trace.c
+src/lj_jit.h
+src/Makefile.dep
+
+[required_candidate]
+test/v3/xi_ssa_m3.lua
+test/v3/xi_ssa_m4.lua
+test/v3/xi_ssa_m5.lua
+test/v3/xi_ssa_m6.lua
+test/v3/xi_ssa_m7.lua
+test/v3/xi_ssa_m8.lua
+test/v3/xi_ssa_m9.lua
+test/v3/xi_ssa_postm9_fix.lua
+v3/docs/XI_SSA_M3.md
+v3/docs/XI_SSA_M4.md
+v3/docs/XI_SSA_M5.md
+v3/docs/XI_SSA_M6.md
+v3/docs/XI_SSA_M7.md
+v3/docs/XI_SSA_M8.md
+v3/docs/XI_SSA_M9.md
+v3/docs/XI_SSA_POSTM9_FIX.md
+
+[forbidden_verifier_owned]
+test/v3/xi_ssa_postm9_fix_diff.lua
+test/v3/xi_ssa_m3_diff.lua
+test/v3/xi_ssa_m4_diff.lua
+test/v3/xi_ssa_m5_diff.lua
+test/v3/xi_ssa_m6_diff.lua
+test/v3/xi_ssa_m7_diff.lua
+test/v3/xi_ssa_m8_diff.lua
+test/v3/xi_ssa_m9_diff.lua
+v3/verify_postm9_fix/
+v3/verify_m8/
+v3/verify_m9/
+v3/docs/XI_SSA_POSTM9_FIX_PROOF.md
+v3/docs/XI_SSA_M8_PROOF.md
+v3/docs/XI_SSA_M9_PROOF.md

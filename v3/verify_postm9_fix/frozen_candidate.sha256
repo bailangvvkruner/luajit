@@ -1,0 +1,44 @@
+# LuaJIT v3 XI-SSA post-M9 fix frozen candidate SHA-256 manifest (PREP TEMPLATE).
+# Approved base commit: 4b43a13daf3bbce36b248efdcf53fc4a5cf9a930
+# Approved base tree:   7a088af5c5139ae582fd9be3d94345d4a1870e4a
+# Candidate commit/tree/relver: PENDING_FREEZE (do not invent hashes).
+# All non-comment entries are <PENDING_FREEZE> placeholders until W2 freezes the
+# candidate. Frozen mode rejects any pending/missing/extra/malformed/duplicate/
+# forbidden/mismatched entry. Pending mode requires exactly 26 placeholders and
+# zero frozen hash lines. Verifier-owned paths are forbidden by policy.
+#
+# Required manifest entries (26): 10 core paths, 8 candidate tests
+# (M3..M9 unchanged + new post-M9 fix test), and 8 candidate docs
+# (XI_SSA_M3..M9 unchanged + new post-M9 fix doc). Immutable historical M9
+# pins (manifest 8e10206bc659a30269e0c9e7c8124b82b9e73d6cc9f90a1fea980d5c88d92eb0,
+# proof 046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962) are
+# enforced independently by manifest_check.sh and source_docs_audit.sh.
+#
+# Planned changed core paths vs base 4b43a13d: src/lj_xi_jit.c, src/lj_record.c,
+# src/lj_record.h, src/Makefile.dep. Other core paths must equal base bytes.
+<PENDING_FREEZE>  src/lj_xi.h
+<PENDING_FREEZE>  src/lj_xi.c
+<PENDING_FREEZE>  src/lj_xi_lower.c
+<PENDING_FREEZE>  src/lj_xi_ser.c
+<PENDING_FREEZE>  src/lj_xi_jit.c
+<PENDING_FREEZE>  src/lj_record.c
+<PENDING_FREEZE>  src/lj_record.h
+<PENDING_FREEZE>  src/lj_trace.c
+<PENDING_FREEZE>  src/lj_jit.h
+<PENDING_FREEZE>  src/Makefile.dep
+<PENDING_FREEZE>  test/v3/xi_ssa_m3.lua
+<PENDING_FREEZE>  test/v3/xi_ssa_m4.lua
+<PENDING_FREEZE>  test/v3/xi_ssa_m5.lua
+<PENDING_FREEZE>  test/v3/xi_ssa_m6.lua
+<PENDING_FREEZE>  test/v3/xi_ssa_m7.lua
+<PENDING_FREEZE>  test/v3/xi_ssa_m8.lua
+<PENDING_FREEZE>  test/v3/xi_ssa_m9.lua
+<PENDING_FREEZE>  test/v3/xi_ssa_postm9_fix.lua
+<PENDING_FREEZE>  v3/docs/XI_SSA_M3.md
+<PENDING_FREEZE>  v3/docs/XI_SSA_M4.md
+<PENDING_FREEZE>  v3/docs/XI_SSA_M5.md
+<PENDING_FREEZE>  v3/docs/XI_SSA_M6.md
+<PENDING_FREEZE>  v3/docs/XI_SSA_M7.md
+<PENDING_FREEZE>  v3/docs/XI_SSA_M8.md
+<PENDING_FREEZE>  v3/docs/XI_SSA_M9.md
+<PENDING_FREEZE>  v3/docs/XI_SSA_POSTM9_FIX.md
