@@ -391,9 +391,15 @@ int lj_xi_jit_root_blocked(jit_State *J)
   LXIR *xi;
   if (!J->pt || !J->pc) return 0;
   xi = proto_xi(J->pt);
-  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
-      !(xi->flags & XI_F_JIT_ELIGIBLE))
+  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION)
     return 0;
+  if (!(xi->flags & XI_F_JIT_ELIGIBLE)) {
+    /* Pure helper sidecars have no loops; block default-JIT root traces at
+    ** their function entry so an oracle/warmup call cannot create an
+    ** unrelated helper trace alongside the M8 loop trace. Semantics of the
+    ** pure numeric helper are unchanged when interpreted by the VM. */
+    return J->fn && lj_xi_helper_check(J->fn, NULL);
+  }
   if (bc_op(*J->pc) == BC_LOOP && xi->nloops == 1 &&
       proto_bcpos(J->pt, J->pc) == xi_loops(xi)[0].loop_pc)
     return 0;

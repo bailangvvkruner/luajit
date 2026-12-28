@@ -239,7 +239,7 @@ do
     { "store_value_string",
       [[return function(n) local t={} local i=0
         while i<n do t[1]="x" i=i+1 end return t end]],
-      "XI IR is not eligible for M7 coercion/table-store loop JIT" },
+      "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT" },
     { "string",
       [[return function(n) local i=0 local s=0
         while i<n do s=s.."x" i=i+1 end return s end]], nil },
@@ -247,29 +247,29 @@ do
       [[local u=1
         return function(n) local i=0 local s=0
         while i<n do s=s+u i=i+1 end return s end]],
-      "XI IR is not eligible for M7 coercion/table-store loop JIT" },
+      "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT" },
     { "call",
       [[local function id(x) return x end
         return function(n) local i=0 local s=0
         while i<n do s=s+id(i) i=i+1 end return s end]],
-      "XI IR is not eligible for M7 coercion/table-store loop JIT" },
+      "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT" },
     { "alloc",
       [[return function(n) local i=0
         while i<n do local t={} i=i+1 end return i end]],
-      "XI IR is not eligible for M7 coercion/table-store loop JIT" },
+      "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT" },
     { "nested_loop",
       [[return function(n) local i=0 local s=0
         while i<n do local j=0
           while j<2 do s=s+j j=j+1 end
           i=i+1
         end return s end]],
-      "XI IR is not eligible for M7 coercion/table-store loop JIT" },
+      "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT" },
     { "return_in_loop",
       [[return function(n) local i=0 local s=0
         while i<n do if i==2 then return s end
           s=s+i i=i+1
         end return s end]],
-      "XI IR is not eligible for M7 coercion/table-store loop JIT" },
+      "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT" },
     { "for_loop",
       [[return function(n) local s=0
         for i=1,n do s=s+i end return s end]], nil },
@@ -278,17 +278,17 @@ do
         while i<n do s=s+i i=i+1 end
         local j=0 while j<n do s=s+j j=j+1 end
         return s end]],
-      "XI IR is not eligible for M7 coercion/table-store loop JIT" },
+      "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT" },
     { "vararg",
       [[return function(n,...) local i=0 local s=0
         while i<n do s=s+i i=i+1 end return s end]],
-      "prototype has unsupported flags for M7 JIT" },
+      "prototype has unsupported flags for M8 JIT" },
     { "child_proto",
       [[return function(n)
         local function inner() return n end
         local i=0 local s=0
         while i<n do s=s+i i=i+1 end return s end]],
-      "prototype has unsupported flags for M7 JIT" },
+      "prototype has unsupported flags for M8 JIT" },
   }
   local function reject_loop_body(f)
     for k = 1, 100 do f(3) end
@@ -335,7 +335,7 @@ do
   local before_bc = bc_snapshot(f)
   local before_dump = string.dump(f)
   local w, err = xi.jit.compile(f)
-  check(w == nil and err == "XI IR is not eligible for M7 coercion/table-store loop JIT",
+  check(w == nil and err == "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT",
         "M2 non-loop shape rejected")
   check(bc_equal(bc_snapshot(f), before_bc) and
         string.dump(f) == before_dump,

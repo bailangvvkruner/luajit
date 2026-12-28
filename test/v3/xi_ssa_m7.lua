@@ -13,8 +13,8 @@ local xi = require("jit.xi")
 local ju = require("jit.util")
 local bitm = require("bit")
 
-local M7_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
+local M7_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M8 JIT"
 local unpack_fn = unpack or table.unpack
 
 local fails = {}
@@ -1840,12 +1840,17 @@ do
     eq(xi.jit.stats().compile_rejections, js0.compile_rejections + 1,
        "mixed_workload rejection counted")
   end
-  for _, name in ipairs({ "call_helper_loop", "table_alloc_loop",
-                          "string_ops_loop" }) do
+  for _, name in ipairs({ "table_alloc_loop", "string_ops_loop" }) do
     local mod = assert(loadfile("v3/bench/" .. name .. ".lua"))()
     local w, err = xi.jit.compile(mod.fn)
     check(w == nil and type(err) == "string" and #err > 0,
           name .. " remains rejected: " .. tostring(err))
+  end
+  do
+    local mod = assert(loadfile("v3/bench/call_helper_loop.lua"))()
+    local w, err = xi.jit.compile(mod.fn)
+    check(w ~= nil and err == nil,
+          "call_helper_loop accepted under M8: " .. tostring(err))
   end
 end
 

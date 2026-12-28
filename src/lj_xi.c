@@ -226,7 +226,7 @@ int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
 {
   const XIInsn *insns;
   uint32_t i, uget_imm = 0, uget_def = XI_NODEF;
-  uint32_t nu = 0, nc = 0;
+  uint32_t nu = 0, nc = 0, call_nargs = 0;
   int have_call = 0, have_uget = 0;
   GCupval *uvp;
   cTValue *tv;
@@ -246,6 +246,7 @@ int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
       uget_def = in->def;
     } else if (in->op == XI_OP_CALL) {
       have_call = 1; nc++;
+      call_nargs = in->imm;
       if (in->def == XI_NODEF || in->a != uget_def ||
 	  in->imm < 1 || in->imm > 8)
 	return 0;
@@ -263,6 +264,7 @@ int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
   tv = uvval(uvp);
   if (!tvisfunc(tv) || !isluafunc(funcV(tv))) return 0;
   hfn = funcV(tv);
+  if ((uint32_t)funcproto(hfn)->numparams != call_nargs) return 0;
   if (attach) {
     if (!L || !lj_xi_helper_prepare(L, hfn, &hxi)) return 0;
 #if LJ_HASJIT
@@ -278,6 +280,7 @@ int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
   } else {
     if (!lj_xi_helper_check(hfn, &hxi)) return 0;
   }
+  if (!hxi || hxi->numparams != call_nargs) return 0;
   if (out) *out = hxi;
   return 1;
 }
