@@ -5,14 +5,27 @@ Status: design specification for the x64 core track; original design baseline
 counts. It sets the contract, exit criteria, freeze policy, and staged path for
 converging the XI-SSA work toward a main x64 execution/compilation path.
 
-## Current status snapshot (post-M8/G2d; authoritative pointer for this spec)
+## Current status snapshot (post-M9; authoritative pointer for this spec)
 
-- **Current integration**: `v3-integ` = `74d3e9a4` (M8 merge `17008d55` +
-  W3 cleanup-correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge
-  `9c0b8763` + G4 docs-cleanup merge `74d3e9a4` + lead docs); M8 frozen
-  candidate `b9129a08`, independent W3 PASS `5414d086`, G2d W1 `58c4d6a1`
-  (bench/docs-only follow-up; reviewed/merged by lead, W3 not applicable);
-  x64-only active track.
+- **Current integration**: `v3-integ` = `a2b7c0dbba48ceab6b6445d8817bd5484d700b33`
+  (tree `911e5f9e740872eeff29cbb9295c06831a22cd9b`); lead accepted W3 exact-SHA
+  M9 `STATUS=PASS` and merged `v3/x64-m9-verify` (HEAD
+  `d1ffb97d72ff9538197c6b265ab117b26a5a3bc5`, tree `911e5f9e...`) `--no-ff` into
+  `v3-integ`, candidate blobs preserved, integ clean. W2 frozen candidate is
+  `bddb91d5a8564d6f7a1a071219d33ab090d0a456` (tree
+  `e605ab9b9c1df94f765ccb109b88d6fd1d80e501`, branch `v3/x64-m9`, base
+  `fc35335e1737dede025a9a77ef3993459f2ebd27`); W3 merge candidate
+  `82036f62e1ceaf75d693a9dc8f8a96e220cf6abd` preserved candidate blobs. W3
+  proof `v3/docs/XI_SSA_M9_PROOF.md` SHA-256
+  `046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962`
+  `STATUS=PASS`; lead remote integration validation workspace
+  `luajit3_m9_integ` core/aux/gate/cleanup PASS (`coord/x64/lead_logs/m9_*`).
+  Historical integration head `74d3e9a4` (M8 merge `17008d55` + W3
+  cleanup-correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge
+  `9c0b8763` + G4 docs-cleanup merge `74d3e9a4` + lead docs; M8 frozen
+  candidate `b9129a08`, independent W3 PASS `5414d086`, G2d W1 `58c4d6a1`,
+  bench/docs-only follow-up reviewed/merged by lead, W3 not applicable) is kept
+  as historical baseline; x64-only active track.
 - **Verified merged slices**: M0–M2 executable LXIR/verifier/interpreter
   foundation + preload tooling; M3 numeric-loop and M4 read-only-table-load
   root-trace slices; M5 closed acyclic branch/PHI **prerequisite** slice (not a
@@ -20,28 +33,42 @@ converging the XI-SSA work toward a main x64 execution/compilation path.
   isolated `table_store_loop` shape); M7 bounded numeric-string arithmetic
   coercion (C1 #3 isolated `fallback_coercion` shape); M8 effect-free outer +
   pure numeric helper call (C1 #2 isolated `call_helper_loop` **pure-helper
-  only** shape). C1 9-workload evidence, C2 restricted fuzz/strict-`lj_xi*`
-  UBSan/checkhook, and G2b/G2c/G2d low-load shared-host indicative timings are
-  recorded in `X64_BENCH_BASELINE.md`, `V3_STATUS.md`, and `coord/x64/`.
+  only** shape); M9 bounded #4 body-local fresh `TNEW` plain fixed-array
+  raw-access loop (isolated `table_alloc_loop` shape: `hbits==0`, fixed
+  in-capacity keys, straight-line numeric loop, preceding-store forwarding; no
+  escape/TDUP/dynamic/hash/string keys/general allocation/GC barriers/calls/
+  branches/PHIs with allocation/metamethods/strings/FFI/coroutines/varargs/
+  child/nojit/ILOOP; `table_alloc_loop.lua` unchanged; source boundary
+  `fc35335e..a2b7c0db` only `src/lj_xi_jit.c` +169/-11 and `src/lj_xi_lower.c`
+  +325/-28; `LXIR_VERSION=4`/`XIB1` format 2/flags/serializer and M8 reject
+  literals unchanged). C1 9-workload evidence, C2 restricted fuzz/strict-
+  `lj_xi*` UBSan/checkhook, and G2b/G2c/G2d low-load shared-host indicative
+  timings are recorded in `X64_BENCH_BASELINE.md`, `V3_STATUS.md`, and
+  `coord/x64/`. Current tree counts 68 scripts / xi 22 / quick 66 / default 136
+  / ASan 69 files x2=138 (historical W2 candidate-alone
+  67/21/65/134/68x2=136; historical M8 merged tree
+  66/20/64/132/67x2=134).
 - **Remaining blockers**: #2 general call-frame/whole-call fallback-deopt
   remains open (M8 resolves only the isolated effect-free pure-helper shape);
-  #4 per-iteration allocations/GC escape remains open; #5 string `CAT`/`LEN`
-  remains open. Unified IR/VM/JIT replacement, `dasc` retirement, and full
-  LuaJIT 3.0 remain uncompleted.
+  #4 general allocations/GC escape remains open (M9 resolves only the bounded
+  body-local fresh `TNEW` fixed-array slice verified and merged at
+  `a2b7c0db`); #5 string `CAT`/`LEN` remains open. Unified IR/VM/JIT
+  replacement, `dasc` retirement, and full LuaJIT 3.0 remain uncompleted.
 - **Gates and freeze**: **C4 feature default promotion = 0; C5 x64 core/main =
-  0**; every M5–M8 path remains opt-in (`xi.jit.compile`) with original
+  0**; every M5–M9 path remains opt-in (`xi.jit.compile`) with original
   bytecode as default/fallback/oracle. ARM64/RV64/selfhost-seed/Platform
   Stage B–C extension remain frozen; historical ARM64 QEMU provisional-backend
   record is not current x64 capability or a new baseline backend. No
-  performance/C4/default-promotion claim is made.
+  default-promotion/performance/speedup/C4/C5/unified IR/VM/full-3.0/
+  hook-aware XI mcode/selfhost ASan/strict-zero-UB claim is made.
 - **Three separated prior audit estimates** (historical, from
   `coord/x64/GOALS.md` / `coord/x64/g4_convergence_ledger.md`, not new
   measurements and not from `ROUTE_REVIEW.md`): direction alignment ~75–85%,
   direct core work share ~10–18%, #1092 core completion ~5–10%. Do not combine
   them into one metric.
 - **Authoritative convergence ledger / audit**: see
-  `coord/x64/g4_convergence_ledger.md` (post-M8 status facts, frozen
-  non-claims, stale-doc audit). This spec's C0–C5 contract and design remain
+  `coord/x64/g4_convergence_ledger.md` (post-M9 status facts including §8,
+  frozen non-claims, stale-doc audit). This spec's C0–C5 contract and design remain
   authoritative; the M5 proposal in §6 and the post-M5 note in §7 are
   historical/resolved records.
 
@@ -54,7 +81,7 @@ bridge into the official trace JIT**:
   per-proto CFG-SSA IR (v4) with no GC pointers in the IR; scalar/string
   constants reference prototype KGc indices; the independent verifier
   recomputes and checks layout, CFG/dominance/PHI/SSA rules, parameter guards,
-  def->slot metadata, natural-loop metadata, and slice eligibility (M4–M8).
+  def->slot metadata, natural-loop metadata, and slice eligibility (M4–M9).
 - **XI C interpreter** (`src/lj_xi.c`): executes verified LXIR directly over
   real Lua `TValue` stack slots without bytecode dispatch. M0-M2 cover scalar
   control flow, local/raw tables with write barriers, strings, read-only
@@ -65,7 +92,7 @@ bridge into the official trace JIT**:
   non-escaping local tables; it is **not** per-instruction deoptimization.
 - **XI-to-trace bridge** (`src/lj_xi_jit.c`, hook in `src/lj_record.c` at root
   `BC_LOOP`, blocking/accounting in `src/lj_trace.c`): `xi.jit.compile(fn)`
-  lowers a verified v4 sidecar for the closed loop slices M3–M8 (numeric/read-only-table loops, M5 acyclic branch/PHI, M6 raw table stores, M7 bounded numeric-string coercion, M8 effect-free pure-helper call)
+  lowers a verified v4 sidecar for the closed loop slices M3–M9 (numeric/read-only-table loops, M5 acyclic branch/PHI, M6 raw table stores, M7 bounded numeric-string coercion, M8 effect-free pure-helper call, M9 bounded #4 body-local fresh `TNEW` fixed-array raw-access loop)
   into official trace IR using the real frame, `lj_ir_set`/`lj_opt_fold`,
   `lj_snap_add`, `lj_record_idx`, the standard optimizer/assembler/snapshot
   path, and `BC_LOOP`->`BC_JLOOP` patching. Guard exits restore the exact
@@ -78,7 +105,7 @@ bridge into the official trace JIT**:
 
 Non-claims for the current tree:
 
-- M0–M8 slices (including the historical M0–M4 foundation) are **not a unified main engine**, **not a new VM**, **not zero-bytecode
+- M0–M9 slices (including the historical M0–M4 foundation and the bounded M9 body-local TNEW fixed-array slice) are **not a unified main engine**, **not a new VM**, **not zero-bytecode
   or zero-warmup execution**, and **not a complete LuaJIT 3.0 implementation**.
 - The official bytecode interpreter, bytecode recorder, and handwritten
   `*.dasc` backends remain the default execution/JIT paths and the exact
@@ -127,7 +154,7 @@ architecture has five explicit layers and contracts:
 
 | Stage | Purpose | Required contract | Default behavior |
 | --- | --- | --- | --- |
-| S0 (foundation M0–M4; M5–M8 opt-in evidence slices) | Proving slices | Verified sidecar only; closed templates; official bridge for loop traces; exact fallback | Fully opt-in (`xi.compile`, `xi.jit.compile`); default unchanged |
+| S0 (foundation M0–M4; M5–M9 opt-in evidence slices) | Proving slices | Verified sidecar only; closed templates; official bridge for loop traces; exact fallback | Fully opt-in (`xi.compile`, `xi.jit.compile`); default unchanged |
 | S1 evidence + shared semantics | Real x64 workload and semantic base | Reproducible benchmark/fallback harness; shared op/guard/snapshot metadata checked by verifier; fuzz/sanitizer/CI evidence | Still opt-in; no default promotion |
 | S2 feature promotion | Move proven features/paths from opt-in to default | S1 exit criteria plus pre-registered no-regression/win thresholds and independent verification; explicit opt-out/fallback retained | Promotion is per feature/path, not whole-track |
 | S3 x64 core/main | XI path becomes the default core path for eligible x64 functions | All S2 gates for the supported surface; explicit fallback map for remaining bytecode/recorder/dasc paths; old paths are retained until a separate retirement gate | Default on for eligible functions; original bytecode remains fallback/oracle |
@@ -185,9 +212,9 @@ The following gates are measurable and independently reviewable. Numbers from
 future measurements must keep their logs/digests and host conditions; no gate
 may be relaxed after seeing results without a recorded waiver.
 
-- **C0 — current baseline**: opt-in APIs only; verified LXIR and closed M3–M8
-  loop-bridge slices (M4 read-only loads through M8 pure-helper call; M5
-  prerequisite, no measured fallback gain); existing differential/verifier/
+- **C0 — current baseline**: opt-in APIs only; verified LXIR and closed M3–M9
+  loop-bridge slices (M4 read-only loads through M9 bounded body-local TNEW
+  fixed-array loop; M5 prerequisite, no measured fallback gain); existing differential/verifier/
   audit suites pass; default execution unchanged; explicit fallback to original
   bytecode. (Already the honest labeling requirement, not evidence of
   convergence.)
@@ -249,10 +276,11 @@ may be relaxed after seeing results without a recorded waiver.
 2. **Semantic generalization from closed templates (W2)**: move from M4 closed
    shapes to general CFG/body branches/PHIs/loops and then stores/allocations,
    strings, calls, upvalues/globals, metamethods, errors, and deopt semantics,
-   ordered by measured real-program fallback blockers. M5–M8 resolved only
+   ordered by measured real-program fallback blockers. M5–M9 resolved only
    isolated closed slices (branch/PHI prerequisite, raw table stores,
-   numeric-string coercion, effect-free pure-helper call); general CFG/body
-   branches, allocations/GC escape, strings `CAT`/`LEN`, general call-frame/
+   numeric-string coercion, effect-free pure-helper call, bounded body-local
+   fresh `TNEW` fixed-array loop); general CFG/body
+   branches, general allocations/GC escape (M9 only bounded slice), strings `CAT`/`LEN`, general call-frame/
    whole-call fallback-deopt, and remaining semantics stay open.
 3. **Shared guard/deopt/snapshot semantics**: one specification and verifier
    contract for interpreter guards, trace guard ordering, snapshots, exits,
@@ -270,7 +298,7 @@ may be relaxed after seeing results without a recorded waiver.
 ## 5. Explicit freeze for non-x64 and adjacent tracks
 
 While the x64 core track runs, **ARM64, RV64, selfhost-seed, and platform
-Stage B/C extension are frozen** (in force post-M8 through G2d/G4 docs at `74d3e9a4`):
+Stage B/C extension are frozen** (in force post-M9 through lead M9 merge at `a2b7c0db`; historical G2d/G4 docs at `74d3e9a4` preserved):
 
 - No new ARM64/RV64 runtime/backend work, no new selfhost-seed features or
   loader/format extensions, and no new Stage B/C platform-policy removal or
@@ -348,8 +376,10 @@ ranking first (the W1 initial 4-workload baseline is in
 `X64_BENCH_BASELINE.md`), then choose the next semantic slice by measured
 blocker impact rather than adding another closed template. ARM64/RV64/selfhost
 seed/Platform Stage B/C extension remains frozen while the x64 track runs.
-**Historical status:** this note predates M6–M8; the C1 ranking and M6/M7/M8
-slices subsequently completed as recorded in the top post-M8 snapshot. The
+**Historical status:** this note predates M6–M9; the C1 ranking and M6/M7/M8/M9
+slices subsequently completed as recorded in the top post-M9 snapshot (M9
+bounded body-local `TNEW` fixed-array slice verified by W3 PASS `d1ffb97d` and
+merged at `a2b7c0db`, lead remote integration validation PASS). The
 freeze rule and remaining blockers (#2 general call-frame/whole-call
-fallback-deopt, #4 allocations/GC escape, #5 string `CAT`/`LEN`) remain in
-force per the top snapshot and `coord/x64/g4_convergence_ledger.md`.
+fallback-deopt, #4 general alloc/GC-escape, #5 string `CAT`/`LEN`) remain in
+force per the top snapshot and `coord/x64/g4_convergence_ledger.md` §8.
