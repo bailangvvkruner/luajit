@@ -266,7 +266,7 @@ else
   badmsg "candidate test test/v3/xi_ssa_postm9_fix.lua missing"
 fi
 if [ -f v3/docs/XI_SSA_POSTM9_FIX_PROOF.md ]; then
-  ckgrep "proof records valid status" v3/docs/XI_SSA_POSTM9_FIX_PROOF.md '^STATUS=(PREP_PENDING|PENDING|PASS|FAIL)[[:space:]]*$'
+  ckgrep "proof records PASS status" v3/docs/XI_SSA_POSTM9_FIX_PROOF.md '^STATUS=PASS[[:space:]]*$'
 fi
 ckgrep "verifier diff has CORE-03 oracle" test/v3/xi_ssa_postm9_fix_diff.lua 'unordered|0 / 0|0/0'
 ckgrep "verifier diff has no-replay smoke" test/v3/xi_ssa_postm9_fix_diff.lua 'no-replay|replay'

@@ -513,6 +513,11 @@ else
 fi
 if [ -f "$ROOT/v3/docs/XI_SSA_POSTM9_FIX_PROOF.md" ]; then
   echo "PASS doc exists: v3/docs/XI_SSA_POSTM9_FIX_PROOF.md"
+  if grep -q '^STATUS=PASS[[:space:]]*$' "$ROOT/v3/docs/XI_SSA_POSTM9_FIX_PROOF.md"; then
+    echo "PASS post-M9 fix proof records STATUS=PASS"
+  else
+    fail_line "post-M9 fix proof does not record STATUS=PASS"
+  fi
 else
   fail_line "missing required V3 doc: v3/docs/XI_SSA_POSTM9_FIX_PROOF.md"
 fi
