@@ -15,42 +15,21 @@ optional external arena. Tests/benchmarks are strictly serial and wrapped with
 coreutils `timeout`; only compilation may use `make -j`. The scripts target
 Linux with Bash/GNU make/coreutils (`timeout`, `date +%s%N`, `sed -E`).
 
-Current code base for this document is `v3-integ` after the XI preload
-fix/harness, selfhost seed M0c, platform baseline Stage A+C merges (with Stage C
-schema/capability fix `v3/platform-baseline-probe-fix`), Stage B obsolete-backend
-removal (`v3/platform-baseline-remove`: deleted x86/arm/ppc/mips/mips64
-VM/DynASM/emitter/disassembler backends and legacy non-GC64 x64 path; x64 GC64 +
-provisional arm64 only; experimental, not #1092 consensus), the XI-SSA M3 merge
-with integration fixes and independent verification PASS on the integrated tree
-(independent 909-check differential harness + 674-check trace audit; original
-candidate failed 2 independent probes), and the XI-SSA M4 read-only table-load
-loop JIT merge (`v3/core-xi-m4`, based on `dab1c711`: `TGETS`/`TGETB`/
-numeric-key `TGETV` in closed numeric-loop root traces, typed SLOADs,
-metatable-null guard, raw `lj_record_idx`, table-PC snapshots and clean abort;
-no stores/allocations/calls/side traces) and its independent verifier branch
-`v3/core-xi-m4-verify` (`9ccbe1e3`, merged `e536eae3`; M4 diff 2046 checks,
-updated M3 diff 918 checks, `v3/verify_m4/` trace audit 1343 + source/docs
-audit 69, `XI_SSA_M4_PROOF.md`), plus dependency/doc-check audit fixes
-`ce48013e`; independent reviewers then verified the integrated trees: M4 PASS
-on `ce48013e` (commit `e706203e`, `XI_SSA_M4_PROOF.md`) and Stage B PASS
-167/0 on `06c69c17` (commit `9424ecf2`, `PLATFORM_B_PROOF.md` §8). A separate
-follow-up branch `v3/qemu-arm64-runtime` (based on `9990ca23`, code/test fix
-`f6fbcfe1`) adds remote Docker/QEMU ARM64 runtime validation with the retained
-provisional ARM64 backend: clean cross build 0 warnings/errors, QEMU
-`test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload differentials PASS, and same-tree
-x64 regression 116/116 (`ARM64_QEMU_VALIDATION.md`); this is not a new baseline
-backend and RV64 remains untested. Counts below are the W3 M8 combined merged-tree counts
+Current code base for this document is the x64-first `v3-integ` tree at
+**`1693ccd5`** (M8 merge `17008d55` + W3 cleanup-correction merge `2b186c5e` + lead docs; M8 frozen candidate `b9129a08`, independent W3 PASS `5414d086`). It includes verified/merged M0–M8 opt-in slices (M0–M2 executable IR/verifier/interpreter foundation + canonical preload; M3 closed numeric-loop; M4 read-only table-load loop; M5 closed acyclic branch/PHI prerequisite, not a measured fallback-gain proof; M6 effect-safe raw table-store loop; M7 bounded numeric-string arithmetic coercion; M8 effect-free outer + pure numeric helper call), C1 9-workload evidence, C2 restricted fuzz/strict-`lj_xi*` UBSan/checkhook, G2b/G2c low-load shared-host indicative timings, Stage B obsolete-backend removal (`x86/arm/ppc/mips/mips64` VM/DynASM/emitter/disassembler deleted; x64 GC64 + provisional arm64 only; experimental, not #1092 consensus), and standalone seed M0a–M0c/preload tooling. Active work is **x64-only**; ARM64/RV64/selfhost-seed/Platform Stage B–C extension remain frozen. Remaining blockers: #2 general call-frame/whole-call fallback-deopt (M8 resolves only the isolated effect-free pure-helper shape), #4 allocations/GC escape, #5 string `CAT`/`LEN`; C4/C5=0 and all M5–M8 paths remain opt-in (no performance/C4/full-3.0/unified-IR claim). Current M8 evidence pointers: `v3/docs/XI_SSA_M8_PROOF.md`, `coord/x64/lead_logs/m8_*.log`, `coord/x64/g4_convergence_ledger.md`. The separate `v3/qemu-arm64-runtime` branch (based on `9990ca23`, code/test fix `f6fbcfe1`) is a **historical/frozen** remote Docker/QEMU validation of the retained provisional ARM64 backend (clean cross build 0 warnings/errors, QEMU `test/v3/run.sh` 58×2=116 RC=0, M0–M4/preload differentials PASS, same-tree x64 regression 116/116; `ARM64_QEMU_VALIDATION.md`); it is not current x64 capability, not a new baseline backend, and RV64 remains untested.
+
+Counts below are the W3 M8 combined merged-tree counts
 (66 scripts / 20 xi / quick 64 / default 132 invocations / ASan 67 files x2 = 134; verified candidate `b9129a08`
 `xi_ssa_m8.lua` / `XI_SSA_M8.md` merged with verifier `xi_ssa_m8_diff.lua`; W3 independent proof PASS `XI_SSA_M8_PROOF.md`, merge `17008d55`;
-historical candidate-only count was 65/19/63/130/66x2=132; M8 W3 PASS: M8 diff `425/0` dual-mode stdout SHA `76eba05b...ce0e`, trace 153/0, IR 138/0, source/docs 139/0, pre-S2 46/0, full `run.sh` 66x2=132, stress 930/0, ASan/UBSan 67x2=134 PASS (0 ASan/LSan, recover-mode UBSan tolerated), checkhook 32/0; lead M8 clean build binary SHA-256 `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283` 0 warnings/errors, core/probe/aux/gate ALL PASS, cleanup correction recorded;
-historical verified M7 tree counts were 64 scripts / 18 xi / quick 62 / default 128 invocations / ASan 65 files x2 = 130;
+historical candidate-only count was 65/19/63/130/66x2=132; M8 W3 PASS: M8 diff `425/0` dual-mode stdout SHA `76eba05b...ce0e`, trace 153/0, IR 138/0, source/docs 139/0, pre-S2 46/0, full `run.sh` 66x2=132, stress 930/0, ASan/UBSan 67x2=134 PASS (0 ASan/LSan, recover-mode UBSan tolerated), checkhook 32/0; lead M8 clean build binary SHA-256 `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283` 0 warnings/errors, core/probe/aux/gate ALL PASS, cleanup correction recorded).
+Historical validation/count snapshots (kept for provenance, not current-tree claims): historical verified M7 tree counts were 64 scripts / 18 xi / quick 62 / default 128 invocations / ASan 65 files x2 = 130;
 M7 candidate `defa2d93` independently PASS by verifier `86a39224` and merged `aaff9a1c`; lead integration
 validation: clean build `LuaJIT 2.1.1798372001` binary SHA-256
 `d12030dcc904eeea09eb94a100d56248a6cbca4727c4187613618d436a070587` 0 warnings/errors,
 M7 diff 1447/0 both modes identical stdout SHA `4fdaa7ef...a664`, trace 208/0, IR 470/0,
 source/docs 152/0, full `run.sh` 64x2=128 PASS, gate ALL PASS, policy 72/0, seed PASS,
 W3 stress 830/0, ASan/UBSan 65x2=130 PASS (0 ASan/LSan, recover-mode UBSan tolerated);
-historical verified M6 tree was 62 scripts / 16 xi / quick 60 / default 124 / ASan 63 files x2 = 126). M6 frozen candidate `8d9f006a` independently PASS by verifier `8c7693c0` and merged as
+historical verified M6 tree was 62 scripts / 16 xi / quick 60 / default 124 / ASan 63 files x2 = 126. M6 frozen candidate `8d9f006a` independently PASS by verifier `8c7693c0` and merged as
 `17a87fff`; lead integrated validation on the merged tree: clean build `LuaJIT 2.1.1798371001`
 (binary SHA-256 `874eec82fd0ec8b3311115c69e13c0a27cc28e27e3d10fe946b4612fddcbbd71`, 0 warnings/errors),
 M6 diff `1359/0` both modes identical stdout SHA, trace audit `1739/0`, IR metadata `429/0`,
@@ -342,8 +321,8 @@ Key facts:
   buildvm + `lj_vm.S` + `lj_*def.h`/`jit/vmdef.lua` with a pointer-size-
   compatible host compiler; real dasc/buildvm errors are `FAIL`, missing
   toolchain/host compiler/QEMU are `SKIP`.
-- Current integrated-tree validation (remote x64 Docker workspace
-  `luajit3_core`, `v3-integ` `ce48013e` = Stage B + M4 + audit fixes): clean
+- **Historical integrated-tree validation snapshots** (superseded by the current M8 `1693ccd5` tree/evidence above; preserved for provenance. Current M8 W3/lead evidence is in `XI_SSA_M8_PROOF.md` and `coord/x64/lead_logs/m8_*.log`). Historical snapshot: remote x64 Docker workspace
+  `luajit3_core`, `v3-integ` `ce48013e` = Stage B + M4 + audit fixes: clean
   x64 build 0 warnings/errors (`LuaJIT 2.1.1798359117`, binary SHA-256
   `77b9f53e…10b3`); `sh test/v3/run.sh` RC=0 (58×2=116 calls); default
   `crossbuild.sh` (`x64 arm64`) gives `pass=4 skip=1 fail=0
@@ -370,7 +349,7 @@ Key facts:
   `x86 mips rv64` accounting `expected_removed=2 expected_unimplemented=1`;
   historical enhancement-tooling all-target `pass=14 skip=5 fail=0` predates
   the policy cutover and is not a live support claim.
-- **ARM64 QEMU follow-up validation** (`v3/qemu-arm64-runtime`, base
+- **Historical/frozen ARM64 QEMU follow-up validation** (`v3/qemu-arm64-runtime`, base
   `9990ca23`, code/test fix `f6fbcfe1`): remote Docker container
   `lj3-qemu-arm64` (`owbuild-builder:bookworm` + `qemu-user-static` +
   `gcc-aarch64-linux-gnu`/`libc6-dev-arm64-cross`), clean synced tree with
@@ -393,8 +372,8 @@ Key facts:
   health/limits and logs are in `ARM64_QEMU_VALIDATION.md`; the container is
   removed and remote processes checked after validation; all commands used
   remote-internal `timeout` + external serial `flock`.
-- Full cross/QEMU execution remains environment-dependent; ARM64 QEMU is now
-  manually validated on the remote builder, but there is no automated
+- Full cross/QEMU execution remains environment-dependent; historical/frozen ARM64 QEMU was
+  manually validated on the remote builder (not current x64 capability), but there is no automated
   per-commit RV64/ARM64 baseline runtime CI matrix, and build success/tiny
   smoke alone would not replace a runtime test matrix.
 
@@ -533,7 +512,7 @@ so offline use requires a prebuilt image containing the same packages.
 - Full cross/QEMU runs and `zig cc` remain environment-dependent; local checks
   can only validate static preprocessing/DynASM/buildvm generation without the
   corresponding toolchains. Stage B deleted obsolete x86/arm/ppc/mips/mips64
-  backends, so only x64 and arm64 can be built or statically generated. ARM64
+  backends, so only x64 and arm64 can be built or statically generated. Historical/frozen ARM64
   QEMU user-mode runtime validation is recorded on `v3/qemu-arm64-runtime`
   (`ARM64_QEMU_VALIDATION.md`) including full `test/v3` and M0–M4/preload;
   physical ARM64 hardware, ARM64 ASan/UBSan, ARM64 Crypto backend and RV64
@@ -552,7 +531,7 @@ so offline use requires a prebuilt image containing the same packages.
   read-only prerequisite reports and never claim runtime/JIT/backend support.
   Stage B deleted the obsolete x86/arm/ppc/mips/mips64 backends and their
   host buildvm branches; this experimental v3 policy is not #1092 consensus.
-  Stage B's own validation was x64 runtime + static ARM64; a later follow-up
+  Stage B's own validation was x64 runtime + static ARM64; a later historical/frozen follow-up
   `v3/qemu-arm64-runtime` validated the retained provisional ARM64 backend under
   QEMU user-mode (`ARM64_QEMU_VALIDATION.md`), without implementing
   `arm64-crypto` or validating RV64. `PLATFORM_B_PROOF.md` etc. retain their
