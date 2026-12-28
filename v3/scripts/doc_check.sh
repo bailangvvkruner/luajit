@@ -260,15 +260,44 @@ for rel in v3/seed/generated_guest.c v3/seed/generated_guest.c.tmp \
     fail_line "verify_m0b hygiene check missing seed artifact path: $rel"
   fi
 done
-if [ -f "$ROOT/.relver" ] && [ "$(cat "$ROOT/.relver" 2>/dev/null)" = '$Format:%ct$' ]; then
-  echo "PASS tracked .relver archive template intact: \$Format:%ct\$"
-else
-  fail_line "tracked .relver must remain the git-archive template \$Format:%ct\$ (not numeric/materialized)"
+# Local/git checkouts must keep the tracked archive template.  Exported remote
+# workspaces intentionally sync without .git and may materialize a numeric
+# .relver (LuaJIT relver epoch); accept that only in non-git workspaces.
+IS_GIT_WORKTREE=0
+if [ -e "$ROOT/.git" ] && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  IS_GIT_WORKTREE=1
 fi
-if grep -Fxq '/.relver export-subst' "$ROOT/.gitattributes" 2>/dev/null; then
-  echo "PASS .gitattributes marks /.relver export-subst"
+RELVER_FILE="$ROOT/.relver"
+if [ ! -f "$RELVER_FILE" ]; then
+  fail_line "missing .relver (tracked git-archive template in git checkout, or materialized numeric file in remote workspace)"
 else
-  fail_line "missing /.relver export-subst rule in .gitattributes"
+  RELVER_CONTENT="$(cat "$RELVER_FILE" 2>/dev/null || true)"
+  if [ "$IS_GIT_WORKTREE" -eq 1 ]; then
+    if [ "$RELVER_CONTENT" = '$Format:%ct$' ]; then
+      echo "PASS tracked .relver archive template intact: \$Format:%ct\$"
+    else
+      fail_line "tracked .relver must remain the git-archive template \$Format:%ct\$ (not numeric/materialized)"
+    fi
+  elif printf '%s\n' "$RELVER_CONTENT" | grep -Eq '^[0-9]+$'; then
+    echo "NOTE non-git workspace has materialized numeric .relver; template check skipped"
+    echo "PASS non-git workspace numeric .relver accepted: $RELVER_CONTENT"
+  elif [ "$RELVER_CONTENT" = '$Format:%ct$' ]; then
+    echo "NOTE non-git workspace keeps .relver archive template (accepted; materialization optional)"
+    echo "PASS non-git workspace .relver archive template present: \$Format:%ct\$"
+  else
+    fail_line "non-git workspace .relver must be a materialized numeric relver or the archive template \$Format:%ct\$"
+  fi
+fi
+if [ -f "$ROOT/.gitattributes" ]; then
+  if grep -Fxq '/.relver export-subst' "$ROOT/.gitattributes" 2>/dev/null; then
+    echo "PASS .gitattributes marks /.relver export-subst"
+  else
+    fail_line "missing /.relver export-subst rule in .gitattributes"
+  fi
+elif [ "$IS_GIT_WORKTREE" -eq 1 ]; then
+  fail_line "missing .gitattributes with /.relver export-subst rule"
+else
+  echo "NOTE non-git workspace .gitattributes absent; export-subst rule check skipped"
 fi
 # Candidate-owned M7 implementation doc: required once frozen manifest is filled;
 # narrowly exempt only on the prep branch while manifest placeholders remain.

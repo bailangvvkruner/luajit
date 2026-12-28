@@ -264,8 +264,13 @@ identical output across modes. Timing-based `pattern_redos.lua` and the two
 internal benchmarks are excluded from stdio equality (benchmarks are also
 skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 68-script breakdown is:
 syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
-ctfe 2, xi 22). `v3/tests/jit_*.lua` (9 files) run default and `-joff` with rc
-checking only because several print mode-specific summaries.
+ctfe 2, xi 22). `v3/tests/jit_*.lua` (9 files) run default and `-joff` and
+compare output byte-for-byte, except the explicit mode-specific allowlist
+`jit_syntax_record.lua` and `jit_telemetry.lua` (per-mode stats/output), which
+are checked for rc only. `jit_hotpaths.lua` uses deterministic workload bodies
+and real expected-value assertions, not rc-only smoke checking. Perf/bench
+invocations and the luajit2 suite use cleared `LUA_PATH=`/`LUA_INIT=`; the
+lua5.1 suite intentionally sets its own controlled `LUA_PATH`/`LUA_INIT`.
 Wrappers/children launched by `global_plus_*`, `fix_global_plus.lua`, and
 `instr_assertdump.lua` propagate `V3_JIT_MODE`/`-joff`, use
 `V3_LUAJIT_BIN`/`arg[-1]` rather than matching the executable name, and assert

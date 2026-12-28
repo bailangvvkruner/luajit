@@ -105,7 +105,7 @@ used to leave the template in place and silently produce `ROLLING`.
 | 2 | arena `luajit3_test/test.lua` | `V3_CHECK_LJ3=1` | rc 0 and `11 passed, 0 failed` | `SKIP` |
 | 3 | six benches default JIT | `V3_CHECK_BENCH=1` | exact stdout per bench, timeout 120s | `SKIP` |
 | 4 | six benches `-joff` | `V3_CHECK_BENCH=1` | exact stdout per bench, timeout 120s | `SKIP` |
-| 5 | `v3/tests/jit_*.lua` | always if present | rc 0 in default and `-joff`, timeout 120s | internal (repo) |
+| 5 | `v3/tests/jit_*.lua` | always if present | rc 0 in default and `-joff`; output must match except explicit mode-specific allowlist (`jit_syntax_record.lua`, `jit_telemetry.lua`), timeout 120s | internal (repo) |
 | 6 | selfhost SSA/VM tests | `V3_CHECK_SELFHOST=1` | rc 0 and `ALL SELFHOST TESTS PASSED` | internal (repo) |
 | 7 | lua5.1 official suite | `V3_CHECK_51=0` | rc 0 and `final OK !!!`, timeout 180s | `SKIP` |
 | 8 | luajit2 suite | `V3_CHECK_LJ2=0` | rc 0, timeout 180s | `SKIP` |
@@ -158,9 +158,15 @@ and prints `SKIP` lines for the two benchmarks.
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
 default and `-joff` modes; mismatches fail the gate. `v3/tests/jit_*.lua` has
 **9 tests** at base (see section 2 order 5): they run in default and `-joff`
-for rc only, because several intentionally print mode-specific summaries.
+and compare output byte-for-byte, except the explicit mode-specific allowlist
+`jit_syntax_record.lua` and `jit_telemetry.lua`, which print per-mode stats/
+output and are checked for rc only. `jit_hotpaths.lua` uses deterministic
+workload bodies and real expected-value assertions (not rc-only), with
+`OK jit_hotpaths` as its final line.
 
-Every repo test is launched with `LUA_PATH=`, `LUA_INIT=`,
+Every repo test, perf/bench invocation, and the luajit2 suite is launched with
+cleared `LUA_PATH=`/`LUA_INIT=`; the lua5.1 suite intentionally supplies its
+own controlled `LUA_PATH`/`LUA_INIT`. Repo tests additionally receive
 `V3_LUAJIT_BIN=<tested binary>`, and `V3_JIT_MODE=on|off`. Tests that re-exec
 or spawn children (`global_plus_*`, `fix_global_plus.lua`, `instr_assertdump.lua`)
 propagate `-joff`/`V3_JIT_MODE` and assert the spawned child actually observes
