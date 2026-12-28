@@ -61,11 +61,11 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
 - 正确性门禁：`gate.sh` 串行、每进程/外层 timeout、输出校验；外部 arena
   `luajit3_test` 11/11、`luajit2_test` 508（报告值，按 `V3_CHECK_LJ2=1`）、
   `lua5.1_test` 既有 baseline `gc.lua` 失败，非本次回归。
-- 当前已验证 M7 合并树文件计数（候选 `defa2d93` 经 W3 独立 PASS `86a39224`、merge `aaff9a1c`；含 verifier `xi_ssa_m7_diff.lua`，M4/M5/M6/M7 独立 verifier 差分接管；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`，M7 独立 proof PASS 见 `XI_SSA_M7_PROOF.md`）：
-  `test/v3/*.lua` **64** 个（默认门禁 64×default/`-joff` =
-  128 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 62×2 = 124；
-  其中 `run_gc_tests.lua` 为包装器；含 18 个 XI 测试；
-  ASan selector 65 文件×2=130；历史已验 M6 树计数为 62/16/60/124/63×2=126）。`v3/tests/jit_*.lua` **9** 个×默认/`-joff`；selfhost **19** 个测试文件
+- W3 M8 prep 计划完整合并树文件计数（M8 候选 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 尚未冻结；W3 prep 已含 verifier `xi_ssa_m8_diff.lua`；合并目标 66/20/64/132/67×2=134，候选单独 65/19/63/130/66×2=132；历史已验 M7 合并树 64/18/62/128/65×2=130，独立 proof 见 `XI_SSA_M7_PROOF.md`，M6 独立 proof 见 `XI_SSA_M6_PROOF.md`）：
+  `test/v3/*.lua` **66** 个（默认门禁 66×default/`-joff` =
+  132 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 64×2 = 128；
+  其中 `run_gc_tests.lua` 为包装器；含 20 个 XI 测试；
+  ASan selector 67 文件×2=134；历史已验 M7 树计数为 64/18/62/128/65×2=130，历史已验 M6 树计数为 62/16/60/124/63×2=126）。`v3/tests/jit_*.lua` **9** 个×默认/`-joff`；selfhost **19** 个测试文件
   （16 guest + 3 host-only，含 `19_stack_tco.lua`）。确定性测试比较 default 与 `-joff` 输出，排除
   `pattern_redos.lua` 与两个计时基准。
 - benchmark：`test/v3/pattern_bench.lua`、`global_plus_microbench.lua` 与外部
