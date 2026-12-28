@@ -3024,6 +3024,22 @@ static const BCIns *rec_setup_root(jit_State *J)
   return pc;
 }
 
+/* Emit the standard volatile hookmask guard (XLOAD/BAND/EQ 0). Shared by the
+** standard recorder and the XI loop builder so their hook masks never diverge.
+** Callers must ensure a valid guard exit snapshot already exists.
+*/
+#ifdef LUAJIT_ENABLE_CHECKHOOK
+void lj_record_emit_checkhook_guard(jit_State *J)
+{
+  TRef tr = emitir(IRT(IR_XLOAD, IRT_U8),
+		   lj_ir_kptr(J, &J2G(J)->hookmask), IRXLOAD_VOLATILE);
+  tr = emitir(IRTI(IR_BAND), tr, lj_ir_kint(J, (LUA_MASKLINE|LUA_MASKCOUNT)));
+  emitir(IRTGI(IR_EQ), tr, lj_ir_kint(J, 0));
+}
+#else
+void lj_record_emit_checkhook_guard(jit_State *J) { UNUSED(J); }
+#endif
+
 /* Setup for recording a new trace. */
 void lj_record_setup(jit_State *J)
 {
@@ -3136,12 +3152,7 @@ void lj_record_setup(jit_State *J)
   ** from a signal handler or another native thread. Please have a look
   ** at the first few functions in luajit.c for an example (Ctrl-C handler).
   */
-  {
-    TRef tr = emitir(IRT(IR_XLOAD, IRT_U8),
-		     lj_ir_kptr(J, &J2G(J)->hookmask), IRXLOAD_VOLATILE);
-    tr = emitir(IRTI(IR_BAND), tr, lj_ir_kint(J, (LUA_MASKLINE|LUA_MASKCOUNT)));
-    emitir(IRTGI(IR_EQ), tr, lj_ir_kint(J, 0));
-  }
+  lj_record_emit_checkhook_guard(J);
   }
 #endif
   (void)xi_handled;
