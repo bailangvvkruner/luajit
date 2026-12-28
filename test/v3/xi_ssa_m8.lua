@@ -1570,6 +1570,7 @@ do
     end
     return f, helper
   ]]
+  if jit_on then reset_hotcounts() end
   local f = assert(loadstring(src, "=m8_call_store_param"))()
   local o = assert(loadstring(src, "=m8_call_store_param_oracle"))()
   nojit(o)
@@ -1703,6 +1704,7 @@ end
 -- instructions / fallbacks once / no midfallback/deopt/execution, original
 -- bytecode runs once with exact observable effects, and metadata is stable.
 local function entry_fallback_probe(label, src, make_args, verify)
+  if jit_on then reset_hotcounts() end
   local f = assert(loadstring(src, "=m8_ef_" .. label))()
   local o = fresh_fn(src)
   check(type(f) == "function", label .. " fixture function")
