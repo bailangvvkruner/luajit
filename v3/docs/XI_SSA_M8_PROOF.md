@@ -1,17 +1,15 @@
-# X64 W3 independent M8 verification proof (FAIL — candidate defect)
+# X64 W3 independent M8 revision-2 verification proof (PASS; revision-1 FAIL preserved)
 
-STATUS=FAIL
+STATUS=PASS
 
-This is the W3 verifier-owned independent verification proof for the frozen M8
-candidate `05562798a0c27671e576954a6d260939a44ad3d8` (tree
-`fb5f40fa3635eb12bd27883e85412084c9cd63ed`, branch `v3/x64-m8`, base
-`c4134e233516f9267313c8d7840db7e321f98a54`). It is a FAIL report: an
-independent minimal reproducer on the exact frozen candidate bytes and exact
-expected binary shows an effectful call+store shape is accepted by
-`xi.compile` and replays a completed table store on the whole-call fallback.
-This violates the pre-registered gate and lead-approved Option A contract
-(any accepted effectful path or replay is FAIL/scope violation). The
-pre-registered gate below is preserved verbatim from plan rev 2.
+This is the W3 verifier-owned independent verification proof for the frozen
+M8 revision-2 candidate `b9129a0827ade4ea739e86346712b29415dda8bf` (tree
+`199e57c13aed952736165257273e165326fdb275`, branch `v3/x64-m8`, base
+`c4134e233516f9267313c8d7840db7e321f98a54`). It records an independent PASS
+on the exact frozen candidate blobs and exact expected binary, while preserving
+the earlier revision-1 candidate `05562798a0c27671e576954a6d260939a44ad3d8`
+FAIL history exactly as reported. The pre-registered gate below is copied
+verbatim from plan rev 2.
 
 ## Pre-registered gate (verbatim from plan rev 2)
 
@@ -159,153 +157,353 @@ pre-registered gate below is preserved verbatim from plan rev 2.
   files, report `STATUS=FAIL` to lead/W2, and require a new freeze/reverify.
 <!-- PRE_REGISTERED_GATE_END -->
 
-## Frozen candidate identity and merge/manifest record
+## Revision-1 FAIL history (preserved; not overwritten)
+
+- Revision-1 candidate `05562798a0c27671e576954a6d260939a44ad3d8` (tree
+  `fb5f40fa3635eb12bd27883e85412084c9cd63ed`, branch `v3/x64-m8`) was merged
+  into verifier branch `v3/x64-m8-verify` at
+  `2264c7282edd155985eced0b4d6988b54d5e3560` (tree
+  `e7be716c0d1cbb74b55bd9161c8afef072c6cb04`), with 21/21 candidate blobs
+  identical, frozen manifest SHA-256
+  `a7464b67bc1f82717a6c4ee4ebad66bbea77a9556b18d244b2aacf28a698b597`, and
+  proof/track committed at FAIL HEAD
+  `499df87c5b8497d728786cba444f8505f21f4904` (tree
+  `66654b0280a2f25de8b79000c576dc1f3ab468f1`; proof SHA-256
+  `7c9581c60d8e9292bd93dbc4abb42fb055aa22eb2db009c6357b364d0613b420`;
+  track SHA-256
+  `545a6ec9be6e2d3d6b5c1ea51a367df647e303bda3e2c9d12b6da5b63b485b17`).
+- Exact-SHA build identity then was `LuaJIT 2.1.1798373001` binary SHA-256
+  `38d51efd5d84989901bc37e6baeb0be0a70ac7d9e58273daf0fe0c2df328971c`.
+- Revision-1 defect found by W3's independent reproducer
+  `coord/x64/m8_verify_logs/repro_call_store_replay.lua` (logs
+  `05_probe_call_store_replay.log`, `06_defect_probe_modes.log`): the
+  effectful call+store shape
+  `t[i] = t[i] + 1; acc = acc + helper(...)` was accepted by `xi.compile`
+  even though `xi.jit.compile` rejected it with the exact M8 message. The M2
+  wrapper executed the first raw table store, then hit whole-call fallback at
+  `CALL` and replayed the completed store. Fresh oracle for `t={0,0,0,0,0},
+  n=5` gave result `410` and table `1,1,1,1,1`; the XI wrapper returned
+  coincidentally `410` but table `2,1,1,1,1`, with stats delta
+  `fallbacks=1 midfallbacks=1 deopts=1 executed=0 xi_insns=23` in both default
+  and `-joff`. This violated pre-registered §4.2 items 1/5 and §4.3. W2's
+  `call_store_param` test used idempotent `t[i] = i + 1`, masking the replay.
+  W3 stopped fail-fast without editing candidate files; all revision-1 logs
+  `00`–`08` and that FAIL report remain preserved in
+  `/workspace/luajit3/coord/x64/m8_verify_logs/`.
+
+## Revision-2 frozen candidate identity, merge, and manifest
 
 - Candidate SHA/tree/branch/base:
-  `05562798a0c27671e576954a6d260939a44ad3d8` /
-  `fb5f40fa3635eb12bd27883e85412084c9cd63ed` / `v3/x64-m8` /
+  `b9129a0827ade4ea739e86346712b29415dda8bf` /
+  `199e57c13aed952736165257273e165326fdb275` / `v3/x64-m8` /
   `c4134e233516f9267313c8d7840db7e321f98a54`.
+- Candidate fix chain audited independently (W2 worktree
+  `/workspace/luajit3/wt_x64_m8_impl` clean at exact frozen HEAD):
+  `35af2d56d3e65a5f4352cbbd52de2bd36ebea524` (`fix(xi): block noneligible
+  effect replay before M2 fallback`, changes only `src/lj_xi.c` and
+  `test/v3/xi_ssa_m8.lua`), `d828ed467367717344428bb10bfbce94ec406a48`
+  (test-only hotcount isolation: two `if jit_on then reset_hotcounts() end`
+  lines in `test/v3/xi_ssa_m8.lua`), and
+  `b9129a0827ade4ea739e86346712b29415dda8bf` (docs only: `README.md`,
+  `v3/docs/V3_STATUS.md`, `v3/docs/XI_SSA_M8.md`).
+- Production diff from base `c4134e23` through `b9129a08` is confined to
+  `src/lj_xi.c` (298 added lines), `src/lj_xi_jit.c` (355 added) and
+  `src/lj_xi_lower.c` (402 added); all other core hashes match base/manifest.
+  `src/lj_xi.h`, `src/lj_xi_ser.c`, `src/lj_record.c`, `src/lj_trace.c`,
+  `src/lj_jit.h`, `src/Makefile.dep`, the six candidate tests and six candidate
+  docs are frozen at manifest hashes. Source/docs audit verifies no serialized
+  format/opcode/flag/version change (`LXIR_VERSION=4u`, `XI_SER_FORMAT=2u`,
+  unchanged opcodes) and active M8 messages only.
+- The M2 revision-2 entry-safety audit confirms the fix in `35af2d56`:
+  `xi_m2_entry_safe` runs a static allocation-free scan before any XI
+  instruction and returns entry fallback when a non-JIT-eligible sidecar has
+  call+effect with upvalue/loop shapes or parameter-table stores; it preserves
+  the legacy straight-line generic `CALL` + local-table exception. The tested
+  effectful loop call+store and all probed entry shapes now fall back once
+  before any effect with exact original oracle semantics/effects; no effect
+  replay occurs.
 - Verifier worktree/branch: `/workspace/luajit3/wt_x64_m8_verify` /
-  `v3/x64-m8-verify`; merge commit
-  `2264c7282edd155985eced0b4d6988b54d5e3560` (tree
-  `e7be716c0d1cbb74b55bd9161c8afef072c6cb04`), parents prior verifier prep
-  `2061c67b159988750a3a71b45c680a11e4eb34d7` and frozen candidate
-  `05562798a0c27671e576954a6d260939a44ad3d8`.
-- All 21 candidate manifest paths are byte-identical to the frozen candidate
-  (`CANDIDATE_BLOBS_IDENTICAL=21/21`); `v3/verify_m8/frozen_candidate.sha256`
-  has 21 finalized entries (no pending), SHA-256
-  `a7464b67bc1f82717a6c4ee4ebad66bbea77a9556b18d244b2aacf28a698b597`,
-  and `sha256sum -c` reports 21/21 OK.
-- Combined verifier-owned `doc_check.sh` fail-closed check passes at this
-  HEAD: manifest entries `21/21`, combined tree counts 66 scripts / 20 XI /
-  64 quick / 132 default / 67×2=134 ASan, `failures=0`.
-- Clean remote exact-candidate build (log `04_remote_build.log`): relver
-  `1798373001`; `BUILD_RC=0`; build warnings/errors/rolling lines all `0`;
-  binary version `LuaJIT 2.1.1798373001`; binary SHA-256
-  `38d51efd5d84989901bc37e6baeb0be0a70ac7d9e58273daf0fe0c2df328971c`, exact
-  expected identity; 9 core hashes match the manifest.
-- Remote workspace `luajit3_x64_m8_verify` via `owbuild.py`, serialized by
-  `/workspace/luajit3/run.lock` with internal timeout; no local compilation,
-  no credentials printed, no push/merge/upstream/CNB actions.
+  `v3/x64-m8-verify`. Revision-2 candidate merged with `--no-ff --no-commit`
+  into verifier branch at merge commit
+  `fdbcfa050acb09b6405cb192b2930e6d31989394` (tree
+  `6455c289b34d0fe039192b0b8454afbf53cb8718`; parents prior revision-1 FAIL
+  HEAD `499df87c5b8497d728786cba444f8505f21f4904` and frozen candidate
+  `b9129a0827ade4ea739e86346712b29415dda8bf`; message `v3: merge revision-2
+  frozen M8 candidate b9129a08 and refresh manifest`). Shared count docs were
+  reconciled to combined counts while all candidate production/test/doc blobs
+  stayed byte-identical.
+- All 21 candidate manifest paths are byte-identical to frozen candidate
+  `b9129a08` (`CANDIDATE_BLOBS_IDENTICAL=21/21`); `sha256sum -c` reports
+  21/21 OK. `v3/verify_m8/frozen_candidate.sha256` has 21 finalized entries,
+  SHA-256 `aaaf2f736a5b2e3656dab98dbbaf3ea2c79bf9bf8474d9fd57379740e12e7da2`.
+  Manifest entries: 9 core files (`src/lj_xi.h`, `lj_xi.c`, `lj_xi_lower.c`,
+  `lj_xi_ser.c`, `lj_xi_jit.c`, `lj_record.c`, `lj_trace.c`, `lj_jit.h`,
+  `Makefile.dep`), 6 candidate tests (`test/v3/xi_ssa_m3..m8.lua`), 6
+  candidate docs (`v3/docs/XI_SSA_M3..M8.md`). Verifier-owned paths
+  (`test/v3/xi_ssa_m8_diff.lua`, `v3/verify_m8/`, `v3/docs/XI_SSA_M8_PROOF.md`)
+  are forbidden by `v3/verify_m8/frozen_candidate_paths.txt`.
+- Combined `doc_check.sh` fail-closed PASS at final tree: manifest 21/21,
+  `failures=0`, combined counts 66 scripts / 20 XI / 64 quick / 132 default /
+  67×2=134 ASan, `manifest_pending=0`, `m8_missing_impl=0`. Candidate-owned
+  `test/v3/xi_ssa_m8.lua` and `v3/docs/XI_SSA_M8.md` are unconditionally
+  required; `test/v3/xi_ssa_m8_diff.lua` is always required.
+- Pre-registered gate preserved verbatim from plan rev 2 between markers:
+  9654 bytes, exact match.
+- Verification code/evidence commit on verifier branch:
+  `53db53b1f3bdce2f81eb9cd1aebc62619c38cdad` (tree
+  `59f420f1b5455a5eef36e3f04761bcc75e2c9b6b`; parent `fdbcfa05...`),
+  message `v3: complete M8 revision-2 independent verification harness and
+  evidence`. Final proof commit is recorded in the track after commit.
 
-## Defect found (independent minimal reproducer)
+## Remote exact-candidate build and identity
 
-**Defect:** effectful call+store outer shape is accepted by `xi.compile` and
-replays a completed M6 raw table store when the M8 runtime hits the whole-call
-fallback. This is a real candidate implementation/scope defect, not a
-verifier harness issue.
+- Unique workspace `luajit3_x64_m8_verify` via
+  `/home/node/.pi/agent/skills/openwrt-docker-build/scripts/owbuild.py`,
+  serialized by shared `flock /workspace/luajit3/run.lock` with internal
+  timeouts; no local compilation, no credentials printed, no
+  push/merge/upstream/CNB action.
+- Clean sync log `10_rev2_remote_sync_clean.log`: `OWBUILD_SYNC_OK`,
+  `SYNC_RC=0` (2026-12-28T04:06Z).
+- Clean build log `11_rev2_remote_build.log`: `.relver` pinned to
+  `1798373001`; `BUILD_RC=0`; `BUILD_WARN_LINES=0`, `BUILD_ERR_LINES=0`,
+  `BUILD_ROLLING_LINES=0`; binary version `LuaJIT 2.1.1798373001`; binary
+  SHA-256 `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283`
+  (exact expected identity).
+- 9 core hashes in build log match the 21-entry manifest, including
+  `src/lj_xi.h 1a6ce40b...`, `src/lj_xi.c 5d7dbf9b585610f78ac5893544d83ba753c47eb256a69f4bea5c309dc32af646`,
+  `src/lj_xi_lower.c bded9725...`, `src/lj_xi_ser.c 72f0de94...`,
+  `src/lj_xi_jit.c f747dade...`, `src/lj_record.c dedfd690...`,
+  `src/lj_trace.c 6115ce9e...`, `src/lj_jit.h 9194b66b...`,
+  `src/Makefile.dep f530bd75...`.
+- `LXIR_VERSION=4u`, `XI_SER_FORMAT=2u`; only `XI_LOOP_SIMPLE=1u` and
+  `XI_LOOP_BODY_CFG=2u`; no format/version/opcode change.
 
-Minimal reproducer (`coord/x64/m8_verify_logs/repro_call_store_replay.lua`):
+## Revision-2 exact reproducer, entry-safety, and pre-S2 evidence
 
-```lua
-local helper = function(x) return (x * 7 + 3) % 97 end
-local function f(t, n)
-  local i = 1
-  local acc = 0
-  while i <= n do
-    t[i] = t[i] + 1
-    acc = acc + helper((i * 13) % 101)
-    i = i + 1
-  end
-  return acc % 1000000007
-end
-```
+- Exact revision-1 reproducer rerun on revision-2 exact binary, default and
+  `-joff` (`12_rev2_exact_repro.log`): fresh original-bytecode oracle
+  `410` / table `1,1,1,1,1`; `xi.jit.compile(f)` still rejects with exact
+  message `XI IR is not eligible for M8 helper-call/coercion/table-store loop
+  JIT`; `xi.compile(f)` returns wrapper; wrapper result `410` and table
+  `1,1,1,1,1`; stats delta `1/0/0/0/0` (`fallbacks/midfallbacks/deopts/
+  executed/xi_insns`), no replay, both modes.
+- Independent verifier revision-2 entry-safety/no-replay probe
+  (`v3/verify_m8/probe_entry_safety_rev2.lua`, log
+  `13_rev2_entry_safety_probe.log`; `PROBE_SUMMARY checks=109 failures=0` in
+  both modes):
+  - Entry cases `param_increment`, `call_before_store`, `param_alias_mov`,
+    `local_escape_into_param`, `alloc_local_call`, `call_then_alloc`,
+    `meta_newindex`, `meta_index`, `string_coercion_call` all match fresh
+    original oracle/effects and have stats `1/0/0/0/0` (entry fallback once,
+    zero midfallback/deopt/execution/XI instructions), no duplicate effect.
+  - `effectful_helper`: result `410`, original helper counter `5` (once per
+    iteration), stats `1/1/1/0/18` (no whole-call replay; helper calls exactly
+    `n`). `straight_generic`: plain effectful callee called once, result `24`,
+    stats `1/1/1/0/9`. `straight_mut`: result `8,8`, mutation once, stats
+    `2/1/1/0/9`; no external duplicate callee effect. The legacy straight-line
+    generic `CALL` + local-table exception is exercised without widening the
+    Option A effect-free contract.
+- Independent verifier pre-S2 dynamic-guard evidence generated by
+  `v3/verify_m8/pre_s2_evidence.lua` on exact clean build
+  (`17b_rev2_pre_s2_evidence_fix.log` and committed
+  `v3/verify_m8/pre_s2_probe_evidence.txt`):
+  `source=W3-PRE-S2-PROBE`, `clean_build=ok`, `build_rc=0`,
+  `build_warnings=0`, `build_errors=0`, `build_rolling=0`,
+  `binary_version=LuaJIT 2.1.1798373001`,
+  `binary_sha256=f954e87e...d283`, `runtime_sload_func=1`,
+  `urefc_guarded_dynamic=1`, `uload_func_guard=1`, `closure_eq_guard=1`,
+  `getupval_snapshot_pc=6`, `constified_static_cell=0`, `call_ir=0`,
+  `frame_ir=0`, `alloc_ir=0`, `table_store_ir=0`, `setupvalue_exact=1`,
+  `upvaluejoin_exact=1`, `effect_count_once=1`, `replay=0`,
+  `trace_built=1`, `trace_aborts=0`.
+  `pre_s2_probe_audit.sh` passes fail-closed with `checks=46 failures=0`.
+- Diagnostic trace probe (`14_rev2_probe_trace.log`): `STAT 1 0 1 0 BUILT
+  true`, checksums `0/94/182/4707/4710/4804/46686/23316951`, `TRACE 1 NINS 41
+  NK 19 LINK 1 NEXIT 5 LINKTYPE loop`, raw IR shows guarded runtime
+  `SLOAD`, guarded `UREFC`, guarded `ULOAD`, guarded `EQ` against kfunc
+  constant, exact snapshot PCs, one `BC_LOOP(5)->BC_JLOOP` patch; setupvalue/
+  upvaluejoin/effect-once probes exact; `PROBE_RC=0`; standalone smoke
+  `46686` default/`-joff`; M7 `fallback_coercion` `500500`; M6
+  `table_store_loop` `49906`.
 
-On exact frozen candidate/binary, both default and `-joff` modes
-(logs `05_probe_call_store_replay.log`, `06_defect_probe_modes.log`):
+## Independent verification results (all on exact frozen candidate binary)
 
-- Fresh original-bytecode oracle with `t={0,0,0,0,0}, n=5`: result `410`,
-  table `1,1,1,1,1`.
-- `xi.jit.compile(f)` returns nil with exact active M8 rejection message
-  `XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT`.
-- `xi.compile(f)` nevertheless succeeds (`true`, `nil` error) and installs an
-  M2 wrapper for this call+store shape (flags 0).
-- Wrapper call returns coincidentally the same result `410`, but table is
-  `2,1,1,1,1`: first iteration's `t[1] = t[1] + 1` executes in M2 before the
-  `CALL` fallback, then the whole-call original-bytecode fallback runs the
-  entire function and increments `t[1]` a second time.
-- Stats delta: `fallbacks=1 midfallbacks=1 deopts=1 executed=0 xi_insns=23`
-  in both modes.
+- **Candidate M0–M8 tests** (`20_rev2_candidate_tests.log`,
+  `REMOTE_CANDIDATE_RC=0`): selftest `true`; `xi_ssa_m0`, `m1`, `m2`,
+  `preload`, `m3`, `m4`, `m5`, `m6`, `m7`, `m8` all PASS in default and
+  `-joff` (20 test invocations plus selftest).
+- **Core differential/audits** (`21_rev2_verify_core_final.log`,
+  `PASS xi_m8_verify_core failures=0`): all checks failures=0 in both modes
+  and stdout byte-identical default/`-joff` for every differential:
+  `xi_ssa_diff` 13410 (SHA `8ddc0c7e...`), `xi_ssa_m1_diff` 8442
+  (`d52b1497...`), `xi_ssa_m2_diff` 5262 (`9f8b9ee2...`),
+  `xi_ssa_preload_diff` 1131 (`638b8846...`), `xi_ssa_m3_diff` 926
+  (`980174e5...`), `xi_ssa_m4_diff` 2045 (`371496b1...`), `xi_ssa_m5_diff`
+  1928 (`434d165e...`), `xi_ssa_m6_diff` 1359 (`1da68e55...`),
+  `xi_ssa_m7_diff` 1443 (`57e7515d...`), `xi_ssa_m8_diff` 425
+  (`76eba05b...`, 24 lines, same SHA both modes).
+  - M8 trace audit: `PASS xi_m8_trace_audit checks=153 failures=0`
+    (`getupval_pc=6 call_pc=9 loop_pc=5 sload_func=1 urefc=1 uload=1 eq=1
+    nsnap=5`; allowed effect-free IR only, guarded dynamic chain, kfunc
+    constant, exact GETUPVAL-PC snapshot, one loop-linked root trace/patch,
+    no forbidden call/frame/alloc/store/string/coercion IR).
+  - M8 IR metadata audit: `PASS xi_m8_ir_metadata_audit checks=138
+    failures=0` (canonical XIB1 format 2, unchanged LXIR v4, outer GETUPVAL
+    srcpc 6/CALL srcpc 9 metadata, helper pure sidecar 593 bytes/deterministic,
+    outer dump payload-free, preload mutations rejected; mutated effectful
+    helper preload `compile=rejected`; M7 fallback_coercion regression exact).
+  - Source/docs audit: `PASS xi_m8_source_docs_audit checks=139 failures=0`.
+  - Pre-S2 evidence audit: `PASS xi_m8_pre_s2_probe_audit checks=46
+    failures=0`.
+  - Historical regression audits: M7 trace 208/0, M7 IR 470/0, M6 trace
+    1739/0, M6 IR 429/0, M5 trace 904/0, M5 IR 163/0.
+- **Repeat stability** (`23_rev2_repeat_final.log`,
+  `REMOTE_REPEAT_RC=0`): M8 diff 5 default + 5 `-joff` all SHA
+  `76eba05b7c5f53ec177ff201ff4d874b736204304093a9e03b30980c88f1ce0e`;
+  M7 diff 3/3 each mode SHA `57e7515d...`; M6 diff 3/3 SHA `1da68e55...`;
+  M3 diff 3/3 SHA `980174e5...`; M8 trace 5/5 pass; M8 IR metadata 3/3
+  pass; M7 trace 3/3; M6 trace 3/3; `PASS xi_m8_repeat_runs failures=0`.
+- **Fresh-process stress** (`24_rev2_stress.log`,
+  `REMOTE_STRESS_RC=0`): `STRESS_TOTAL runs=930 failures=0`;
+  `PASS xi_m8_fresh_process_stress failures=0`. Included M8 diff 100 default
+  + 20 `-joff` (all SHA `76eba05b...`), M8 candidate 300 default + 50
+  `-joff` (all SHA
+  `c4b3168d2c1a72827c5fdc7ed4d4dbbdb636c3eefbb877b425a84707586e3da6`),
+  M8 trace 50/50, M8 IR 30/30, M7/M6/M5 trace/IR regressions, and M3–M7 diff
+  stress; no drift/failure.
+- **Determinism** (`25_rev2_determinism.log`,
+  `REMOTE_DET_RC=0`): candidate `xi_ssa_m8.lua` 300 default + 50 `-joff`
+  fresh processes all PASS with identical stdout SHA
+  `c4b3168d...e3da6`; 5 full `test/v3/run.sh` passes each `rc=0`,
+  `headers=132`, `faillines=0`; `DET_TOTAL_TESTS_AND_PASSES impl_runs=350
+  runsh_runs=5 failures=0`; `PASS xi_m8_determinism_gate failures=0`.
+- **Aux/policy/seed/full suite** (`26_rev2_aux.log`,
+  `REMOTE_AUX_RC=0`): `DOC_CHECK_RC=0` (`failures=0`, manifest 21/21,
+  counts 66/20/64/132/67×2=134), `PLATFORM_RC=0`, `SEED_CHECK_RC=0`,
+  `RUNSH_RC=0`; full `run.sh` produced 132 test headers and all PASS lines
+  with 0 failure lines.
+- **Gate selfhost/docs** (`27_rev2_gate_selfhost_docs.log`,
+  `REMOTE_GATE_RC=0`): smoke version exact; v3 JIT tests default/`-joff`
+  pass; `PASS selfhost tests`; v3 test/v3 dual-output deterministic passes;
+  doc_check failures=0 counts 66/20/64/132/67×2=134 manifest 21/21; `ALL GATE
+  CHECKS PASSED`.
+- **Checkhook** (`28_rev2_checkhook.log`, `REMOTE_CHECKHOOK_RC=0`):
+  independent static checkhook copy build 10s, warnings/errors=0, binary SHA
+  `4e83a08f6df68bd540113984178bda482dc12d5933ec705414de5d78c111cebc`,
+  version `1798373001`; selftest, M0–M8 tests default/`-joff`, lifted M3–M8
+  diffs default/`-joff` all pass; 8-probe `M8_CHECKHOOK_SUMMARY
+  checks=8 failures=0` (plain_joff line 5007/count 13012 hits, plain_jit
+  5007/13012, xi_m2 3/7, xi_jit 7/13; all result `46686` exact);
+  `PASS xi_m8_checkhook_gate runs=32`.
+- **ASan/UBSan** (`29_rev2_asan.log`, `REMOTE_ASAN_RC=0`): independent static
+  sanitizer build 39s, version `1798373001`; selected 67 test files ×2=134
+  invocations all PASS, 0 ASan failures; `ASAN_DETECT_LEAKS=0` leak check off;
+  M8 test ub=34/7, M8 diff ub=23/5, selfhost ub=253; 2739 recoverable UBSan
+  diagnostic lines total tolerated (`V3_ASAN_STRICT_UB=0`; strict zero-UB
+  not claimed); `ASAN/UBSAN CHECKS PASSED`.
+- **Cleanup** (`30_rev2_cleanup_verify.log`, `REMOTE_CLEANUP_RC=0`):
+  non-self-matching `/proc` scan and remote container checks via owbuild ssh:
+  `NO_MATCHING_RUNNING_CONTAINERS`, `NO_MATCHING_CONTAINERS`,
+  `NO_MATCHING_PROCESSES`, `REMOTE_TMP=0`, `CLEANUP_RC=0`; worktree/integ/
+  candidate worktrees clean/untouched; no push/merge/upstream/CNB actions.
 
-This violates pre-registered §4.2 item 1/5 (effectful accepted path is
-FAIL/scope violation; call+store/M6 store shapes must reject pre-effect or
-fall back cleanly pre-effect with exact original effects once, no duplicate/
-replay) and §4.3 (no whole-call restart after an observed effect). The W2
-candidate's own `call_store_param` test used an idempotent store
-(`t[i] = i + 1`: overwriting `t[i]` with `i + 1` each pass), so
-it observed the same table after replay and missed the completed-effect
-replay; a non-idempotent raw store exposes it immediately.
+## Verifier-owned non-weakening harness corrections (documented)
 
-Per fail-fast W3 rules, verification stopped at this confirmed defect; no
-candidate files were edited and no weakening fix was invented. Remaining full
-suite/differential/trace/IR/pre-S2/ASan/checkhook/stress stages were not
-continued after the FAIL determination and are not claimed as passing.
+All post-freeze fixes touched only W3-owned verifier/test/doc files; candidate
+blobs remained byte-identical at manifest hashes. No candidate test/source/doc
+was edited and no gate check was weakened.
 
-## Scope and non-claims (Option A)
+1. **`v3/verify_m8/source_docs_audit.sh`:** the raw `lua_call` count matched a
+   new explanatory comment in `src/lj_xi.c` in addition to the single actual
+   fallback call. Changed to count actual calls
+   `lua_call[[:space:]]*\(`; strict count `1` retained; final `checks=139
+   failures=0`. (The same false positive was noted in revision-1 history and
+   was not a candidate defect.)
+2. **`v3/verify_m8/pre_s2_probe_audit.sh` + `pre_s2_evidence.lua`:** added an
+   independent verifier-owned `source=W3-PRE-S2-PROBE` evidence path alongside
+   W2's schema; every required field remains single-occurrence, exact and
+   fail-closed. The new generator initially misclassified the guarded closure
+   `EQ` because its constant operand is a negative trace ref (`op2=-9`);
+   corrected by resolving negative constant refs through official
+   `ju.tracek` (same fix in trace audit). After correction all exact fields
+   are 1/0 as listed above and the audit passes `checks=46 failures=0`.
+3. **`v3/verify_m8/trace_audit.lua`:** added negative constant operand
+   resolution through `ju.tracek` (strict `kfunc` constant still required);
+   converted two `ck` comparisons to `expect` so failures report got/want;
+   added `jitmod.off(ck); jitmod.off(expect)` because repeated verifier
+   `expect` calls could themselves compile an unrelated default-JIT return
+   trace (nins=30/nk=26 with `TOSTR`/`BUFS`/`USTORE`), causing the audit's
+   "exactly one compiled trace/no side/new traces" checks to flake. Disabling
+   verifier helper tracing is non-weakening: strict trace count, abort,
+   snapshot, guard, and patch assertions were preserved; 100/100 fresh trace
+   audit runs passed after the fix.
+4. **`v3/verify_m8/ir_metadata_audit.lua`:** allowed the helper sidecar's
+   unconditional `XI_OP_BR` (`op 27`) block terminator in the allowlist and
+   added an explicit `hop[28]+hop[29]==0` no-conditional-branch check; helper
+   still rejects CALL/GETUPVAL/table/alloc/store/string ops. Added verbose bad
+   instruction diagnostics only on failure. Final `checks=138 failures=0`.
+5. **Lifted M3–M7 verifier diffs:** updated active rejection literals to the
+   exact M8 messages (`XI IR is not eligible for M8 helper-call/coercion/
+   table-store loop JIT`, `prototype has unsupported flags for M8 JIT`);
+   preserved historical stale-message checks by adding M7 stale strings in
+   M6/M7 `STALE_ERRS`; lifted M7 `call_helper_loop` to accepted M8 pure helper
+   with added attempts/rejections/blob/bytecode/dump/stale-message checks;
+   all checks default=`-joff` SHA identical (M3 926, M4 2045, M5 1928, M6
+   1359, M7 1443).
+6. **Verifier `test/v3/xi_ssa_m8_diff.lua`:** replaced fail-closed stub with
+   full 425-check independent harness (gate M2/XI, pure/edge values,
+   setupvalue/upvaluejoin/effect once, revision-2 entry cases, pre-existing
+   partial-effect error, effectful helper, straight generic/local-table
+   exception, pure-predicate upvalue/vararg/loop helpers, unsupported outer
+   upvalue/global stores, malformed preload, preload/format/GC/weak/OOM,
+   seeded differential fuzz). Added nojit on verifier helpers and made
+   `reset_hotcounts()` no-op in `-joff`; this fixed verifier-harness flakes
+   (unrelated harness default traces/bytecode patches and `-joff` being
+   re-enabled by harness reset) without weakening any semantic assertion.
+   Final 100/100 fresh runs and stress 100/20 passed both modes with identical
+   stdout.
 
-- Accepted M8 shape is strictly effect-free outer logic plus a strict pure
-  numeric helper (`call_helper_loop` fixed gate). No general Lua call/frame or
-  whole-call fallback-deopt claim; no effectful accepted shape; no
-  per-instruction deopt claim.
-- M2 uses the lead-approved equivalent strict pure-helper sidecar zero-fallback
-  contract for this effect-free slice; any effectful accepted path is a
-  FAIL/scope violation.
-- Remote x64 Linux only; no ARM64/RV64 runtime support claim; no performance/
-  speedup, default-promotion, full LuaJIT 3.0, unified VM/IR, zero-warmup,
-  zero-bytecode, #4 allocation, #5 string, selfhost/Platform extension, or
-  strict zero-UB claim. `ASAN_DETECT_LEAKS=0`; recover-mode UBSan diagnostics
-  are counted and reported, not hidden.
-- Candidate source/tests/docs are immutable after freeze; W3 edits only
-  verifier-owned paths and reconciled shared count docs/doc_check.
+## Scope, limitations, and non-claims
 
-## Verification evidence (FAIL stop)
+- Accepted M8 slice is strictly effect-free outer logic plus a strict pure
+  numeric helper (`call_helper_loop` fixed gate). No general Lua call/frame,
+  per-instruction deopt, whole-call fallback-deopt, effectful accepted shape,
+  allocation/string expansion, globals/varargs/child protos/FFI/coroutines/
+  tailcall/multi-result widening, M6/M7 store/coercion expansion, or
+  production-path/format/opcode/version/serializer change is claimed.
+- The legacy straight-line generic `CALL` + local-table exception is exercised
+  and verified as an existing bounded shape; it is not a general effectful
+  accepted-path claim.
+- Remote x64 Linux only. No ARM64/RV64 runtime support, performance/speedup,
+  default-promotion, full LuaJIT 3.0, unified VM/IR, zero-warmup,
+  zero-bytecode, selfhost/Platform extension, checkhook-aware XI mcode
+  instrumentation, or strict zero-UB claim. Checkhook probe verifies hook
+  behavior/reentrancy only. `ASAN_DETECT_LEAKS=0`; recover-mode UBSan
+  diagnostics (2739 lines total) are reported honestly, not hidden.
+- Candidate source/tests/docs were immutable after freeze; W3 reports PASS but
+  only the lead accepts/returns decisions. No push, merge upstream, or CNB
+  actions were performed by W3.
+- Residual limits: remote runs used `1798373001` pinned numeric relver and
+  exact expected binary `f954e87e...d283`; checkhook/ASan builds are
+  independent static copies; no timing/speedup measurement was performed;
+  revision-1 FAIL evidence is retained and not retroactively altered.
 
-The exact build and minimal reproducer were run on the frozen candidate; the
-verdict is FAIL. Stages not run after the defect are explicitly not claimed.
+## Evidence log inventory (`/workspace/luajit3/coord/x64/m8_verify_logs/`)
 
-| Stage | Evidence log | Result |
-|---|---|---|
-| Prep/static scaffold | `coord/x64/m8_verify_logs/00_prep_static_checks.log` | prep static validation passed before freeze |
-| Frozen merge/manifest audit | this proof; `frozen_candidate.sha256` | 21/21 blobs identical; 21/21 manifest OK; `doc_check.sh` failures=0 (66/20/64/132/67×2=134) |
-| Remote clean sync/build/identity | `03_remote_sync_clean.log`, `04_remote_build.log` | clean build PASS; exact expected binary SHA/version; 0 warnings/errors/rolling |
-| Independent call+store replay reproducer (default and `-joff`) | `05_probe_call_store_replay.log`, `06_defect_probe_modes.log`, `repro_call_store_replay.lua` | **FAIL** — accepted effectful call+store shape replays completed table store (`oracle 1,1,1,1,1` vs `XI 2,1,1,1,1`; `fallbacks=1 midfallbacks=1 deopts=1 executed=0`) |
-| Candidate tests/diffs/trace/IR/pre-S2/aux/checkhook/ASan/stress/determinism | not run after FAIL | not claimed |
-| Cleanup | `07_remote_cleanup_verify.log`, `07a_remote_cleanup_verify_nonself.log` | `REMOTE_TMP=0`; `NO_MATCHING_RUNNING_CONTAINERS`; `NO_MATCHING_CONTAINERS`; `NO_MATCHING_PROCESSES` (non-self-matching `/proc` scan); log `07` retained self-match diagnostic history |
-
-## Verifier harness corrections
-
-No candidate files were edited. Prep/merge verifier-owned additions were
-limited to the fail-closed 21-entry manifest, finalized `doc_check.sh` count/
-manifest validation, reconciled shared count docs, and the verifier scaffold.
-One initial source/docs audit run warned on its own `lua_call` grep counting a
-comment string (`got=2 want=1`); this was not a candidate defect and was not
-used as a PASS result. No candidate source/test/doc bytes changed after
-freeze; no weakening edits were made.
-
-## Boundary observations and limitations
-
-- Accepted XI JIT trace must show official runtime `SLOAD(FUNC)` + guarded
-  `UREFC`/`ULOAD` + closure equality `EQ`, exact GETUPVAL source-PC snapshot,
-  no constified static cell, no call/frame/alloc/table/string/store/coercion
-  IR, one loop-linked root trace and one `BC_LOOP->BC_JLOOP` patch.
-- Helper sidecar via existing `proto->xi`; no helper payload in outer
-  `xi.dump`; preload live-closure revalidation; missing/stale/mutated/nonpure
-  helper clean rejection or safe original-once fallback.
-- All effectful/nonpure helper/table/alloc/string/M6/M7/call+store shapes are
-  independent negative tests requiring clean pre-effect rejection/fallback
-  once/no replay; no effectful accepted path.
-- Remote x64 Linux only; strict zero-UB not claimed; checkhook line/count
-  probe does not claim hook-aware XI mcode hooks; C-wrapper traceback frame
-  format remains a documented boundary unless separately approved.
-
-## Final verdict
-
-`STATUS=FAIL` — frozen candidate `05562798a0c27671e576954a6d260939a44ad3d8`
-fails independent verification. An effectful call+store shape accepted by
-`xi.compile` executes a completed table store and then whole-call replays the
-original bytecode, duplicating the effect (`t[1]` becomes `2` instead of
-oracle `1`) on exact expected binary
-`38d51efd5d84989901bc37e6baeb0be0a70ac7d9e58273daf0fe0c2df328971c` in both
-default and `-joff` modes. Candidate files were left untouched; lead returns
-this FAIL to W2 for a new fix/freeze and independent re-verification. Remote
-cleanup was verified.
+Revision-2 final evidence: `10_rev2_remote_sync_clean.log`,
+`11_rev2_remote_build.log`, `12_rev2_exact_repro.log`,
+`13_rev2_entry_safety_probe.log`, `14_rev2_probe_trace.log`,
+`17b_rev2_pre_s2_evidence_fix.log`, `20_rev2_candidate_tests.log`,
+`21_rev2_verify_core_final.log`, `22_rev2_probe.log`,
+`23_rev2_repeat_final.log`, `24_rev2_stress.log`,
+`25_rev2_determinism.log`, `26_rev2_aux.log`,
+`27_rev2_gate_selfhost_docs.log`, `28_rev2_checkhook.log`,
+`29_rev2_asan.log`, `30_rev2_cleanup_verify.log`, plus committed
+`v3/verify_m8/pre_s2_probe_evidence.txt`. Intermediate/diagnostic history
+preserved honestly: `15_rev2_m8_diff_initial.log`,
+`16_rev2_lifted_diffs_initial.log`, `17_rev2_pre_s2_evidence.log`
+(initial verifier EQ-const-ref diagnostic), `18*` IR/metadata diagnostic
+logs, `23_rev2_repeat_initial_flake.log`, `24_rev2_stress_initial_harness_flakes.log`,
+`24_rev2_stress_joff_reset_flake.log`, plus harness-sync logs. Revision-1 FAIL
+history remains in `00`–`08`, `05_probe_call_store_replay.log`,
+`06_defect_probe_modes.log`, and `repro_call_store_replay.lua`.
