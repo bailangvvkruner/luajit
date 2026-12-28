@@ -77,12 +77,13 @@ arm64 only; experimental, not #1092 consensus), the XI-SSA M3 merge
 merges (`v3/core-xi-m4` `7b0264f5`, `v3/core-xi-m4-verify` `9ccbe1e3`, merge
 `e536eae3`: 2046-check differential, updated M3 diff 918 checks, 1343-check
 trace audit, 69-check source/docs audit, `XI_SSA_M4_PROOF.md`), the XI-SSA
-M5/M6/M7 verified slices (M5 `0768bdbf`/`a66eb404`, M6 `8d9f006a`/`8c7693c0`,
-M7 `defa2d93`/`86a39224`, M7 merge `aaff9a1c`; M7 proof `XI_SSA_M7_PROOF.md`),
-and audit fixes `ce48013e`:
-`test/v3/` at the W3 M8 combined merged tree (candidate `05562798` + verifier diff) has **66 scripts** (64 correctness/wrapper scripts + 2
+M5/M6/M7/M8 verified slices (M5 `0768bdbf`/`a66eb404`, M6 `8d9f006a`/`8c7693c0`,
+M7 `defa2d93`/`86a39224`, M7 merge `aaff9a1c`; M8 `b9129a08`/`5414d086`, M8 merge
+`17008d55`; proofs `XI_SSA_M7_PROOF.md`/`XI_SSA_M8_PROOF.md`), and audit fixes
+`ce48013e`:
+`test/v3/` at the W3 M8 combined merged tree (verified candidate `b9129a08` + verifier diff) has **66 scripts** (64 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
-`xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`/`xi_ssa_m4`/`xi_ssa_m4_diff`/`xi_ssa_m5`/`xi_ssa_m5_diff`/`xi_ssa_m6`/`xi_ssa_m6_diff`/`xi_ssa_m7`/`xi_ssa_m7_diff`/`xi_ssa_m8` (frozen candidate `05562798`)/`xi_ssa_m8_diff` (verifier-owned); combined tree 66 scripts / xi 20 / quick 64 / default 132 / ASan 67x2=134, historical candidate-only 65/19/63/130/66x2=132; historical verified M7 tree was 64/18/62/128/65x2=130 and M6 tree was 62),
+`xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`/`xi_ssa_m4`/`xi_ssa_m4_diff`/`xi_ssa_m5`/`xi_ssa_m5_diff`/`xi_ssa_m6`/`xi_ssa_m6_diff`/`xi_ssa_m7`/`xi_ssa_m7_diff`/`xi_ssa_m8` (verified candidate `b9129a08`)/`xi_ssa_m8_diff` (verifier-owned); combined tree 66 scripts / xi 20 / quick 64 / default 132 / ASan 67x2=134, historical candidate-only 65/19/63/130/66x2=132; historical verified M7 tree was 64/18/62/128/65x2=130 and M6 tree was 62),
 `v3/tests/jit_*.lua` has 9 JIT tests, and
 `v3/selfhost/tests/` has 19 files (16 guest + 3 host-only, including
 `19_stack_tco.lua`; full suite ~469s). Default gate runs all 66 scripts in both modes (132 invocations) plus
@@ -90,7 +91,7 @@ internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_prelo
 selfhost by default; ASan selector is 67 files x2 = 134.
 `xi_ssa_m3_diff.lua`, `xi_ssa_m4_diff.lua`, `xi_ssa_m5_diff.lua`, `xi_ssa_m6_diff.lua`,
 `xi_ssa_m7_diff.lua`, and `xi_ssa_m8_diff.lua` are verifier-owned historical/active harnesses;
-`xi_ssa_m8.lua` (frozen candidate `05562798`) and synchronized M3/M4/M5/M6/M7 implementation tests are W2-owned.
+`xi_ssa_m8.lua` (verified candidate `b9129a08`) and synchronized M3/M4/M5/M6/M7 implementation tests are W2-owned.
 The independent verifier branch owns the diffs and adds independent proof/audit
 on verification.
 Arena `luajit3_test` is 11 tests and `luajit2_test` is
@@ -422,13 +423,13 @@ syntax `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
 host-only tests). On the W3 M8 combined merged tree the selector resolves to 67 files x 2 modes
-(134 invocations / static selector count; frozen candidate `05562798` + verifier diff included; historical candidate-only 66 files x2=132,
+(134 invocations / static selector count; verified candidate `b9129a08` + verifier diff included; historical candidate-only 66 files x2=132,
 historical verified M7 tree was 65x2=130 and M6 tree was 63x2=126; seed M0b/M0c have
 separate H-T1–H-T8 and M0c loader checks). `ctfe_memory.lua`,
 `test_bitop_metamethods.lua`, `test_ffi128_ops.lua`, and `dump_compat.lua` are
 covered by the normal gate only and are not selected by `asan.sh`; the twenty
 `xi_ssa_*.lua` files (including `xi_ssa_preload_diff.lua`, M3, M4, M5, M6, M7,
-frozen candidate `05562798`, and verifier-owned `xi_ssa_m3_diff.lua`/`xi_ssa_m4_diff.lua`/`xi_ssa_m5_diff.lua`/`xi_ssa_m6_diff.lua`/`xi_ssa_m7_diff.lua`/`xi_ssa_m8_diff.lua`) are selected and included in the 67;
+verified candidate `b9129a08`, and verifier-owned `xi_ssa_m3_diff.lua`/`xi_ssa_m4_diff.lua`/`xi_ssa_m5_diff.lua`/`xi_ssa_m6_diff.lua`/`xi_ssa_m7_diff.lua`/`xi_ssa_m8_diff.lua`) are selected and included in the 67;
 historical integrated M6 ASan/UBSan run recorded 63x2=126; historical at
 `ce48013e` passed 59×2=118 (0 ASan/LSan, 2151 recover-mode UBSan tolerated,
 `V3_ASAN_SKIP_SELFHOST=1`); M4
@@ -515,7 +516,7 @@ no secrets/caches are used. CI relies on apt/network access for toolchains.
   JIT mcode is not instrumented by ASan. `jit_stats_multistate.lua` compiles a
   C harness against the copied build's `src/libluajit.a`, honoring
   `V3_TEST_CC`/`V3_TEST_CFLAGS` (set by `asan.sh`) and `TMPDIR`.
-- `gate.sh` runs `test/v3` and `v3/tests` whenever present; at the planned full W3 M8
+- `gate.sh` runs `test/v3` and `v3/tests` whenever present; on the verified full W3 M8
   combined tree full gate keeps all 66 `test/v3` scripts including the 2 internal
   benchmarks and `run_gc_tests` wrapper, plus 9 `v3/tests/jit_*.lua` and 19
   selfhost test files (16 guest + 3 host-only; full suite ~469s, gate defaults

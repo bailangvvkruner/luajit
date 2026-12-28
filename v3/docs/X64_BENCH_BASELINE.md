@@ -851,3 +851,51 @@ G2c updates the isolated coercion gate status and remaining blocker list. No
 default promotion, full-3.0, speedup, or C4 claim is made. W1 self-run
 evidence was reviewed and merged by lead; W3 review is not applicable to
 this bench/docs-only follow-up.
+
+## M8 gate result (pure-helper call slice; W1 post-M8 timing follow-up pending)
+
+M8 (bounded #2 helper Lua call in an effect-free outer loop with a pure
+numeric helper; frozen candidate `b9129a0827ade4ea739e86346712b29415dda8bf`,
+W3 independent PASS `5414d086`, merged `17008d55`) moves the isolated
+`call_helper_loop` workload from M2 whole-call fallback + M7 compile rejection
+to accepted XI execution:
+
+- Gate checksums remain unchanged: `0/94/182/46686/23316951` (smoke n=1000
+  `46686`, timing n=500000 `23316951`).
+- M2 default and `-joff`: `compiled=1 rejected=0 fallbacks=0 midfallbacks=0
+  deopts=0 executed=1`, `xi_insns=26015` at n=1000 (scales above 18).
+- XI JIT default: `compile_attempts=1 rejections=0 trace_built=1
+  trace_aborts=0 blacklisted=0 penalties=0 links_loop=1 trace_count=1`, one
+  loop-linked root trace (`ir=41`, `mcode=368`, one backedge patch, no side
+  trace); `-joff` accepted compile with no trace.
+- Runtime frame `SLOAD` + guarded `UREFC`/`ULOAD`/`EQ` dynamic helper closure
+  checks at exact `GETUPVAL` source-PC snapshots; official arithmetic IR/folding;
+  no calls/allocs/stores/tables/strings/barriers/side traces; unchanged
+  `LXIR_VERSION=4`/XIB1 format 2/flags/serializer.
+- Noneligible effectful/call wrappers fall back at entry before any XI
+  instruction/effect (`fallbacks=1`, `midfallbacks/deopts/executed/xi_insns=0`)
+  and do not replay completed table stores; this fixes the revision-1
+  `05562798` W3 FAIL (reproducer `2,1,1,1,1` vs oracle `1,1,1,1,1`) while
+  preserving its FAIL history.
+- `table_alloc_loop` (#4), `string_ops_loop` / `mixed_workload` (#5), and
+  call+store/alloc/string shapes remain honest rejects; general call-frame/
+  whole-call fallback-deopt is not claimed.
+- W3 exact-SHA PASS: M8 diff `425/0` dual-mode identical stdout SHA
+  `76eba05b7c5f53ec177ff201ff4d874b736204304093a9e03b30980c88f1ce0e`,
+  trace audit `153/0`, IR metadata `138/0`, source/docs `139/0`, pre-S2 probe
+  `46/0`, full `run.sh` 66x2=132, stress `930/0`, ASan/UBSan 67x2=134 (0
+  ASan/LSan, recover-mode UBSan tolerated), checkhook `32/0`; lead clean build
+  binary `LuaJIT 2.1.1798373001` SHA-256
+  `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283` (0
+  warnings/errors) with core/probe/aux/gate PASS. Cleanup correction for a
+  W3-launched random-named orphan container is recorded in
+  `XI_SSA_M8_PROOF.md` and `coord/x64/lead_logs/m8_cleanup.log`.
+
+Remaining ranked blockers after M8: #2 general helper-call / whole-call
+fallback-deopt (only the isolated effect-free pure-helper shape is resolved),
+#4 per-iteration local table allocation/GC escape, and #5 string `CAT`/`LEN`.
+W1's post-M8 benchmark/timing follow-up (G2d, per
+`coord/x64/m8_bench_gate.md`) remains pending; it must use the unchanged
+workload/driver/schema, new `x64_m8_*` artifacts and `m8_*` logs, record host
+load, and make no speedup/C4/default-promotion claim. No default promotion,
+full-3.0, or C4 claim is made.
