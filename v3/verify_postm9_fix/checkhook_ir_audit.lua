@@ -65,6 +65,10 @@ jitmod.off(reset_hotcounts)
 local function audit_trace(trace, label, require_entry_snap)
   local ti = ju.traceinfo(trace)
   ck(type(ti) == "table", label .. " traceinfo available")
+  if type(ti) == "table" then
+    print(string.format("POSTM9_CHECKHOOK_TRACE %s nins=%d nk=%d nexit=%d",
+                        label, ti.nins, ti.nk, ti.nexit))
+  end
   if type(ti) ~= "table" then return end
   local rows = {}
   local nbad, nxload, nband, neq = 0, 0, 0, 0
@@ -129,6 +133,8 @@ local function audit_trace(trace, label, require_entry_snap)
     local found_snap = false
     for sn = 0, ti.nexit - 1 do
       local s, pos = ju.tracesnap(trace, sn, true)
+      print(string.format("POSTM9_CHECKHOOK_SNAP %s sn=%d pos=%s ref=%s nslots=%s",
+        label, sn, tostring(pos), tostring(s and s[0]), tostring(s and s[1])))
       if type(s) == "table" and pos == EXPECT_LOOP_ENTRY and
          type(s[1]) == "number" and s[1] > 0 then found_snap = true end
     end
