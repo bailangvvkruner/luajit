@@ -17,6 +17,10 @@
 
 ## 0. 最新状态（x64-first 阶段，M5/M6/M7 独立验证与 lead 集成验证 PASS）
 
+- **M8 W2 implementation candidate（`v3/x64-m8`，基于已验证 M7 合并树 `c4134e23`，W3 independent proof pending）**：
+  - 范围仅 bounded #2 `call_helper_loop` helper-call slice：批准计划 Option A 的 P0 pure-helper predicate/helper sidecar compile-preload lifecycle/M2 strict execution + S1/S2 guarded JIT helper inline。外层必须 effect-free；helper 为无 upvalue、固定参数、straight-line numeric body Lua closure；运行时在 exact `GETUPVAL` source PC snapshot 后以 frame `SLOAD` + guarded `UREFC`/`ULOAD`/`EQ` 校验动态 helper 闭包，再以官方 IR arithmetic/folding（含 MOD floor-div、UNM NEG/ksimd）内联；不修改 `LXIR_VERSION=4`/XIB1 format 2/flags/serializer/default JIT/recorder-asm/核心文件。
+  - M2 对合格 shape 不再 whole-call fallback（`call_helper_loop` `compiled=1 rejected=0 fallbacks=0 midfallbacks=0 deopts=0 executed=1`），XI JIT 单 loop-linked root trace/单 backedge patch、`-joff` 接受无 trace；无 replay/duplicate effects，call+store/alloc/string 与 `mixed_workload`/`table_alloc_loop`/`string_ops_loop` 诚实拒绝；无通用 call-frame/whole-call deopt、#4/#5/默认推广/性能声明。
+  - W2 新增 `test/v3/xi_ssa_m8.lua`（default/`-joff` PASS）并同步 M3–M7 实现测试 active M8 messages；gate `call_helper_loop` 校验和 `0/94/182/46686/23316951`；W2 logs/report 见 `coord/x64/m8_impl_logs/`、`coord/x64/m8_impl.md`；`XI_SSA_M8.md` 为 W2 实现说明，W3 independent exact-SHA diff/proof 与 lead 集成复核待完成；W3 independent proof 与 lead 集成复核待完成，当前候选流基于 `v3-integ` `c4134e23`。
 - **M6 effect-safe raw table-store loop JIT（冻结候选 `8d9f006a4365eedaa07d0b7314f9560e1e7aafd1`，独立 verifier PASS `8c7693c02f2cb90fb7185f8a9f3604b462ceea38`，合并 `17a87fff`）**：
   - 验收 gate：`table_store_loop` n=0/1/2/100/1000/200000 校验和 `0/7/21/5050/49906/9999864`；default `cur.xi_jit.jit` accepted（`compile_attempts=1`/`compile_rejections=0`/`trace_built=1`/`trace_aborts=0`、loop-linked root trace、`BC_LOOP(85)→BC_JLOOP(87)` patch、dump 稳定）；`-joff` accepted 且无 trace/no patch；`mixed_workload` 仍在 lowerer 被 `CAT`/`LEN` 拒绝；`header_short_circuit_store` clean M6 reject，无静默错误编译。
   - 实现范围：M5 single natural acyclic-interior loop + body-only `TSETV`/`TSETS`/`TSETB` stores 到 outside-loop TNEW/TDUP/PARAM raw table bases；官方 `lj_record_idx` 产生 `IR_ASTORE`/`IR_HSTORE`/`IR_NEWREF`/`IR_TBAR`；guard-before-effect、精确 source-PC snapshot（store 前 guard 退出恢复 store PC；store 后退出恢复下一 PC 且已完成的写保留一次；禁止 whole-call restart/replay）；growth/GC barrier/OOM/metamethod/nil/error 语义沿用官方路径；`XI_F_M6_PARAM_STORE` transient flag 仅使 M2 runtime 对 param-store shape 在任何 effect 前安全回退原始字节码，未序列化；`LXIR_VERSION=4`/XIB1 format 2/`XILoop.flags`/serializer/`lj_xi.c`/`lj_record.c`/`lj_trace.c` 未改；`LUAJIT_ENABLE_TABLE_BUMP` 显式不支持 M6 stores。
@@ -992,7 +996,7 @@
 > `v3/seed/verify_m0b/verify_m0b.sh`（M0b 366 checks）、`v3/seed/verify_m0c/verify_m0c.sh`
 > （M0c 244 checks）及 `v3/seed/test_m0c_loader.sh`（M0c 外部程序文件 loader）；
 > M0a 历史验证器 `v3/seed/verify/verify_seed.sh`（144 checks）仅针对 base
-> `e6e9477` 的归档快照；当前已验证 M7 合并树 `test/v3` 计数为 **64 脚本**（xi 18；M7 实现 `xi_ssa_m7.lua` + 独立 verifier `xi_ssa_m7_diff.lua` 均已合并验证；历史已验 M6 candidate + verifier 合并树为 62 脚本/xi 16；历史 M5 候选 + verifier 合并树为 60 脚本/xi 14；M4 集成树历史计数为 58 脚本/xi 12；此前 verifier 分支单独为 59 脚本/xi 13）。
+> `e6e9477` 的归档快照；当前 W2 M8 实现候选树 `test/v3` 计数为 **65 脚本**（xi 19：新增 W2 `xi_ssa_m8.lua`，W3 M8 diff/proof 尚未合入；历史已验证 M7 合并树为 64 脚本/xi 18，M7 实现 `xi_ssa_m7.lua` + 独立 verifier `xi_ssa_m7_diff.lua` 均已合并验证；历史已验 M6 candidate + verifier 合并树为 62 脚本/xi 16；历史 M5 候选 + verifier 合并树为 60 脚本/xi 14；M4 集成树历史计数为 58 脚本/xi 12；此前 verifier 分支单独为 59 脚本/xi 13）。
 
 ### 构建/运行环境
 - 各合并分支报告使用 Linux Docker builder（`make clean && make -j1 && make -j2`、
@@ -1003,22 +1007,22 @@
   输出 **ALL GATE CHECKS PASSED**（`/workspace/luajit3/logs/legacy_root/gate_final2.log`）。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：64 个脚本**（当前已验证 M7 合并树计数；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 18：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+- **`test/v3/*.lua`：65 个脚本**（当前 W2 M8 实现候选树计数；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 19：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
   `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
   `xi_ssa_preload_diff`、`xi_ssa_m3`、`xi_ssa_m3_diff`、`xi_ssa_m4`、
   `xi_ssa_m4_diff`、`xi_ssa_m5`、`xi_ssa_m5_diff`、`xi_ssa_m6`、`xi_ssa_m6_diff`、
-  `xi_ssa_m7`、`xi_ssa_m7_diff`（M7 实现自有测试与独立 verifier harness 均已验证合并；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
+  `xi_ssa_m7`、`xi_ssa_m7_diff`、`xi_ssa_m8`（M7 实现自有测试与独立 verifier harness 均已验证合并；W2 M8 实现自有测试新增，W3 M8 diff/proof 尚未合入；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 64×default/`-joff` = **128 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 62×2 = **124 次调用**。
+  `run_gc_tests.lua` 是包装器。默认 gate 运行 65×default/`-joff` = **130 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 63×2 = **126 次调用**。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
   基准。历史 Preload 合并树（`a21c347`）远程全量实测 **53×2=106 次调用 RC=0、
   0 FAIL**（当时七个 xi 测试）；M3 候选分支核心测试与全量验证记录见
   `coord/xi_m3_impl.md`；M3 集成树历史为 56×2=112（xi 10）；当前最终集成树
   含独立 verifier 接管的 `xi_ssa_m4_diff.lua`（2046 checks）与更新 M3 diff
   （918 checks），M4 集成树历史真实计数 58×2=116（xi 12；quick 56×2=112；ASan 59 文件
-  ×2=118）；当前已验证 M7 candidate + verifier 合并树计数 64×2=128（xi 18；quick 62×2=124；ASan 65 文件×2=130；M7 独立 proof PASS 见 `XI_SSA_M7_PROOF.md`；历史已验 M6 candidate + verifier 合并树真实计数 62×2=124（xi 16；quick 60×2=120；ASan 63 文件×2=126；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`））；历史 M5 集成树计数 60×2=120（xi 14；quick 58×2=116；ASan 61 文件×2=122），M5 独立验证记录见 `XI_SSA_M5_PROOF.md`。matrix 历史树 60 PASS。
+  ×2=118）；当前 W2 M8 implementation candidate 树计数 65×2=130（xi 19；quick 63×2=126；ASan 66 文件×2=132；`XI_SSA_M8.md` 为 W2 实现说明，W3 独立 diff/proof 待验证；历史已验证 M7 candidate + verifier 合并树计数 64×2=128（xi 18；quick 62×2=124；ASan 65 文件×2=130；M7 独立 proof PASS 见 `XI_SSA_M7_PROOF.md`）；历史已验 M6 candidate + verifier 合并树真实计数 62×2=124（xi 16；quick 60×2=120；ASan 63 文件×2=126；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`））；历史 M5 集成树计数 60×2=120（xi 14；quick 58×2=116；ASan 61 文件×2=122），M5 独立验证记录见 `XI_SSA_M5_PROOF.md`。matrix 历史树 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、

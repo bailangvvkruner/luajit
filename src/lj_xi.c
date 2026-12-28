@@ -226,7 +226,7 @@ int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
 {
   const XIInsn *insns;
   uint32_t i, uget_imm = 0, uget_def = XI_NODEF;
-  uint32_t nu = 0, nc = 0, call_nargs = 0;
+  uint32_t nu = 0, nc = 0, call_nargs = 0, call_def = XI_NODEF, call_callee = 0;
   int have_call = 0, have_uget = 0;
   GCupval *uvp;
   cTValue *tv;
@@ -247,13 +247,17 @@ int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
     } else if (in->op == XI_OP_CALL) {
       have_call = 1; nc++;
       call_nargs = in->imm;
-      if (in->def == XI_NODEF || in->a != uget_def ||
-	  in->imm < 1 || in->imm > 8)
-	return 0;
+      call_def = in->def;
+      call_callee = in->a;
     }
   }
-  if (!have_call && !have_uget) return -1;
-  if (nu != 1 || nc != 1 || uget_def == XI_NODEF ||
+  /* Legacy M1/M2/preload shapes with only an upvalue read or only a call
+  ** (for example read-only upvalues or strict nested calls) remain accepted
+  ** by preload/compile; M8 only classifies shapes containing both a GETUPVAL
+  ** and a CALL as helper-call candidates. */
+  if (!have_call || !have_uget) return -1;
+  if (nu != 1 || nc != 1 || uget_def == XI_NODEF || call_def == XI_NODEF ||
+      call_callee != uget_def || call_nargs < 1 || call_nargs > 8 ||
       !(xi->flags & XI_F_JIT_ELIGIBLE) || !orig || !isluafunc(orig))
     return 0;
   if (uget_imm >= (uint32_t)funcproto(orig)->sizeuv ||

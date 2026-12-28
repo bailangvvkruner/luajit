@@ -2144,7 +2144,7 @@ do
 end
 
 if #fails == 0 then
-  print("PASS xi_ssa_m8 checks=" .. checks)
+  print("PASS xi_ssa_m8")
   os.exit(0)
 else
   for i = 1, math.min(#fails, 80) do

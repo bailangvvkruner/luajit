@@ -63,6 +63,7 @@ v3/docs/XI_SSA_M4.md
 v3/docs/XI_SSA_M5.md
 v3/docs/XI_SSA_M6.md
 v3/docs/XI_SSA_M7_PROOF.md
+v3/docs/XI_SSA_M8.md
 v3/docs/ARM64_QEMU_VALIDATION.md
 v3/docs/ROUTE_REVIEW.md
 v3/docs/SELFHOST_SEED_M0.md
