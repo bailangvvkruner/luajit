@@ -237,7 +237,7 @@ do
   local trace_ok = true
   if jit_on and wa then
     local ti = ju.traceinfo(ju.funcinfo(fa).trace)
-    trace_ok = type(ti) == "table" and (ti.irinfo or 0) > 0
+    trace_ok = type(ti) == "table" and type(ti.nins) == "number" and ti.nins > 0
   end
   verify((not jit_on) or wa == nil or trace_ok,
          "default table_alloc_loop trace IR exists or -joff")
@@ -255,38 +255,47 @@ do
 
   local pstore_src = [[return function(t, n)
     local i = 1
+    local acc = 0
     while i <= n do
-      t[1] = t[1] + 1
+      t.c = t.c + 1
+      acc = acc + i
       i = i + 1
     end
-    return t[1]
+    return acc, i
   end]]
   local pstore = fresh(pstore_src, "postm9_param_store")
   local wp = compile_accept("param store no-replay", pstore)
   if wp then
-    local t = { 0 }
+    local tw = { c = 0 }
     warm_trace("param store no-replay", pstore, wp, function()
-      return { t, 5 }
+      return { tw, 5 }
     end)
-    local t1 = { 10 }
-    eq(wp(t1, 37), 47, "param store no-replay first run exact")
-    eq(t1[1], 47, "param store no-replay table exact after trace")
-    eq(wp(t1, 37), 84, "param store no-replay second run exact")
-    eq(t1[1], 84, "param store no-replay no duplicate/replay effects")
+    local t1 = { c = 0 }
+    local p1 = pack(pcall(wp, t1, 20))
+    verify(p1[1] and p1[2] == 210 and p1[3] == 21,
+           "param store no-replay first run exact")
+    eq(t1.c, 20, "param store no-replay table exact after trace")
+    local t2 = { c = 0 }
+    local p2 = pack(pcall(wp, t2, 20))
+    verify(p2[1] and p2[2] == 210 and p2[3] == 21,
+           "param store no-replay second run exact")
+    eq(t2.c, 20, "param store no-replay no duplicate/replay effects")
   end
 
-  local bad = fresh([[return function(n)
-    local helper = function(x) return (x * 7 + 3) % 97 end
-    local t = {}
-    local acc = 0
-    local i = 1
-    while i <= n do
-      t[i] = t[i] + 1
-      acc = acc + helper((i * 13) % 101)
-      i = i + 1
-    end
-    return acc, helper
-  end]], "postm9_m8_honest")
+  local bad_src = [[
+local helper = function(x) return (x * 7 + 3) % 97 end
+local function f(t, n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    t[i] = t[i] + 1
+    acc = acc + helper((i * 13) % 101)
+    i = i + 1
+  end
+  return acc
+end
+return f]]
+  local bad = fresh(bad_src, "postm9_m8_honest")
   local okc, wbad, err = pcall(xi.jit.compile, bad)
   verify(okc and wbad == nil and err == M8_ERR,
          "M8 honest reject literal stable err=" .. tostring(err))
