@@ -84,14 +84,18 @@ echo "=== checkhook M0-M7 tests (default + -joff) ==="
 for name in xi_ssa_m0.lua xi_ssa_m1.lua xi_ssa_m2.lua xi_ssa_preload.lua \
             xi_ssa_m3.lua xi_ssa_m4.lua xi_ssa_m5.lua xi_ssa_m6.lua \
             xi_ssa_m7.lua; do
-  [ -f "$BUILD_DIR/test/v3/$name" ] || continue
+  if [ ! -f "$BUILD_DIR/test/v3/$name" ]; then
+    echo "FAIL missing required checkhook test $name"; fail=1; continue
+  fi
   run_test "$name" "" "test/v3/$name"
   run_test "$name" "-joff" "test/v3/$name"
 done
 echo "=== checkhook differentials (default + -joff) ==="
 for name in xi_ssa_m3_diff.lua xi_ssa_m4_diff.lua xi_ssa_m5_diff.lua \
             xi_ssa_m6_diff.lua xi_ssa_m7_diff.lua; do
-  [ -f "$BUILD_DIR/test/v3/$name" ] || continue
+  if [ ! -f "$BUILD_DIR/test/v3/$name" ]; then
+    echo "FAIL missing required checkhook diff $name"; fail=1; continue
+  fi
   local_log="$BUILD_DIR/ch-$name.log"
   for mode in "" "-joff"; do
     run_total=$((run_total + 1))

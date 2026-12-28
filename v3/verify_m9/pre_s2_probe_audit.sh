@@ -17,8 +17,10 @@
 #   build_warnings=0
 #   build_errors=0
 #   build_rolling=0
-#   binary_version=LuaJIT 2.1.<numeric-epoch>
-#   binary_sha256=<64 lowercase hex>
+#   binary_version=LuaJIT 2.1.1798374001
+#   binary_sha256=c767cb3a7fc7bea51fc3447b175791fbb694f8b9230dd506e0332e886c12bc79
+# Exact frozen M9 candidate binary version/SHA are required; any other value
+# fails closed. (The script preserves checks=67 on the checked-in evidence.)
 #   workload=table_alloc_loop
 #   body_local_tnew=1
 #   fixed_in_capacity_array_keys=1
@@ -48,6 +50,8 @@
 # Any missing/duplicate/conflicting/placeholder/malformed field fails closed.
 # Set M9_PRE_S2_PROBE_SOURCE to the exact W2 probe script/log artifact path to
 # additionally check presence and forbidden custom emitter/allocator patterns.
+# Set M9_PRE_S2_EXPECTED_EVIDENCE_SHA256=<64 hex> to additionally bind the exact
+# normalized-evidence file hash (optional provenance binding; default unset).
 # This audit never proves shadow-table safety from fields alone: W3 also
 # audits the frozen source paths and reruns probe_trace/trace_audit/forced-GC
 # probes at the exact frozen candidate binary.
@@ -129,15 +133,23 @@ exact_field no_snapshot_at_loop_pc 1
 exact_field trace_built 1
 exact_field trace_aborts 0
 
+EXPECTED_BINARY_VERSION="LuaJIT 2.1.1798374001"
+EXPECTED_BINARY_SHA256="c767cb3a7fc7bea51fc3447b175791fbb694f8b9230dd506e0332e886c12bc79"
 version=$(grep -E '^binary_version=' "$EVIDENCE" | tail -n 1 | cut -d= -f2-)
+version_count=$(grep -cE '^binary_version=' "$EVIDENCE" || true)
 CHECKS=$((CHECKS + 1))
-if ! printf '%s' "$version" | grep -Eq '^LuaJIT 2\.1\.[0-9]+'; then
-  FAIL=$((FAIL + 1)); echo "FAIL: pre-S2 binary_version numeric/not rolling: $version"
+if [ "$version_count" != "1" ] || [ "$version" != "$EXPECTED_BINARY_VERSION" ]; then
+  FAIL=$((FAIL + 1)); echo "FAIL: pre-S2 binary_version got=$version count=$version_count want=$EXPECTED_BINARY_VERSION"
 fi
 sha=$(grep -E '^binary_sha256=' "$EVIDENCE" | tail -n 1 | cut -d= -f2-)
+sha_count=$(grep -cE '^binary_sha256=' "$EVIDENCE" || true)
 CHECKS=$((CHECKS + 1))
-if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$'; then
-  FAIL=$((FAIL + 1)); echo "FAIL: pre-S2 binary_sha256 malformed: $sha"
+if [ "$sha_count" != "1" ] || [ "$sha" != "$EXPECTED_BINARY_SHA256" ]; then
+  FAIL=$((FAIL + 1)); echo "FAIL: pre-S2 binary_sha256 got=$sha count=$sha_count want=$EXPECTED_BINARY_SHA256"
+fi
+if [ -n "${M9_PRE_S2_EXPECTED_EVIDENCE_SHA256:-}" ]; then
+  actual_evidence_sha=$(sha256sum "$EVIDENCE" | awk '{print $1}')
+  ckeq "pre-S2 evidence sha256" "$actual_evidence_sha" "$M9_PRE_S2_EXPECTED_EVIDENCE_SHA256"
 fi
 
 # If a frozen gate-values file is present and frozen, its workload must match.
