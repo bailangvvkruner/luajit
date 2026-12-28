@@ -312,6 +312,146 @@ static int xi_entry_ok(GCproto *pt, const LXIR *xi, TValue *args, int nargs)
   return 1;
 }
 
+/* M2 entry safety classification. A non-JIT-eligible sidecar may execute
+** legacy M0-M2 scalar/local-table shapes, but it must never mutate a table
+** visible outside the XI call before a possible whole-call fallback. Parameter
+** table stores and call-bearing effectful shapes are therefore rejected
+** before any XI instruction (entry fallback to original bytecode once).
+** JIT-eligible M6/M7/M8 shapes have their own eligibility/transient-flag
+** guards; parameter-store shapes are already rejected by the flag check in
+** xi_exec. This static scan is allocation-free and only runs for flags==0.
+*/
+static int xi_m2_def_maybe_param_table(const LXIR *xi, uint32_t def,
+				       uint32_t *path, uint32_t npath)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const XIPhi *phis = xi_phis(xi);
+  const uint32_t *phiargs = xi_phiargs(xi);
+  const uint8_t *preq = xi_paramreq(xi);
+  uint32_t i, j;
+  if (npath >= 64) return 1;
+  for (i = 0; i < npath; i++)
+    if (path[i] == def) return 0;
+  path[npath] = def;
+  npath++;
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t k, first, end;
+    if ((uint64_t)bl->first_insn + bl->ninsns > xi->ninsns) return 1;
+    first = bl->first_insn;
+    end = first + bl->ninsns;
+    for (k = first; k < end; k++) {
+      const XIInsn *in = &insns[k];
+      if (in->def != def) continue;
+      if (in->op == XI_OP_PARAM) {
+	if (in->imm >= xi->numparams) return 1;
+	return (preq[in->imm] & XI_PREQ_TAB) != 0;
+      }
+      if (in->op == XI_OP_MOV)
+	return xi_m2_def_maybe_param_table(xi, in->a, path, npath);
+      if (in->op == XI_OP_TNEW || in->op == XI_OP_TDUP)
+	return 0;
+      return 1;
+    }
+  }
+  if ((uint64_t)xi->nphis > 0 &&
+      (xi->nphis > LXIR_MAX_PHIS || xi->nphiargs > LXIR_MAX_PHIARGS))
+    return 1;
+  for (i = 0; i < xi->nphis; i++) {
+    const XIPhi *p = &phis[i];
+    if (p->def != def) continue;
+    if (p->arg_first > xi->nphiargs ||
+	(uint64_t)p->arg_first + p->nargs > xi->nphiargs)
+      return 1;
+    for (j = 0; j < p->nargs; j++) {
+      uint32_t a = phiargs[p->arg_first + j];
+      if (xi_m2_def_maybe_param_table(xi, a, path, npath)) return 1;
+    }
+    return 0;
+  }
+  return 1;  /* Unknown def: stay conservative. */
+}
+
+static int xi_m2_has_param_table_store(const LXIR *xi)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  uint32_t path[64];
+  uint32_t i;
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t j, first, end;
+    if ((uint64_t)bl->first_insn + bl->ninsns > xi->ninsns) return 1;
+    first = bl->first_insn;
+    end = first + bl->ninsns;
+    for (j = first; j < end; j++) {
+      const XIInsn *in = &insns[j];
+      if (in->op != XI_OP_TSETV && in->op != XI_OP_TSETS &&
+	  in->op != XI_OP_TSETB)
+	continue;
+      if (xi_m2_def_maybe_param_table(xi, in->a, path, 0))
+	return 1;
+    }
+  }
+  return 0;
+}
+
+static int xi_m2_call_effect_unsafe(const LXIR *xi)
+{
+  const XIBlock *blocks = xi_blocks(xi);
+  const XIInsn *insns = xi_insns(xi);
+  const XIConst *consts = xi_consts(xi);
+  uint32_t i;
+  int have_call = 0, have_uget = 0, have_effect = 0;
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t j, first, end;
+    if ((uint64_t)bl->first_insn + bl->ninsns > xi->ninsns) return 1;
+    first = bl->first_insn;
+    end = first + bl->ninsns;
+    for (j = first; j < end; j++) {
+      const XIInsn *in = &insns[j];
+      switch (in->op) {
+      case XI_OP_CALL:
+	have_call = 1;
+	break;
+      case XI_OP_GETUPVAL:
+	have_uget = 1;
+	break;
+      case XI_OP_TNEW: case XI_OP_TDUP:
+      case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB:
+      case XI_OP_TSETV: case XI_OP_TSETS: case XI_OP_TSETB:
+	have_effect = 1;
+	break;
+      case XI_OP_CONST:
+	if (in->imm >= xi->nconsts ||
+	    consts[in->imm].tag == XI_C_STR)
+	  have_effect = 1;
+	break;
+      default:
+	break;
+      }
+    }
+  }
+  if (!have_call || !have_effect) return 0;
+  /* Helper-call bearing shapes with allocation/table/string operations are
+  ** never accepted M8 shapes; legacy straight-line generic CALL+local-table
+  ** shapes (no GETUPVAL callee) keep their existing safe internal replay.
+  ** Loop CALL+effect shapes are rejected before any iteration effect. */
+  if (have_uget) return 1;
+  if (xi->nloops >= 1) return 1;
+  return 0;
+}
+
+static int xi_m2_entry_safe(const LXIR *xi)
+{
+  if (xi->flags & XI_F_JIT_ELIGIBLE) return 1;
+  if (xi_m2_call_effect_unsafe(xi)) return 0;
+  if (xi_m2_has_param_table_store(xi)) return 0;
+  return 1;
+}
+
 /* Execute one XI frame. Args are the nargs TValue slots immediately below
 ** L->top. On success leaves res >= 0 results at the args base and sets
 ** L->top = args_base + res. On failure returns XI_EXEC_ENTRY_FALLBACK (outer
@@ -338,6 +478,8 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
   if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
       (xi->flags & ~XI_F_JIT_ELIGIBLE) != 0 || xi->size < sizeof(LXIR) ||
       xi->ndefs > LXIR_MAX_DEFS)
+    return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
+  if (!xi_m2_entry_safe(xi))
     return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
   if (!xi_entry_ok(pt, xi, L->top - nargs, nargs))
     return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;

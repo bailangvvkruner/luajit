@@ -1552,15 +1552,17 @@ do
 end
 
 do
-  -- Call + parameter table store: M8 denies eligibility; M2 safe fallback
-  -- executes the original code once; each iteration's store happens once.
+  -- Exact W3 independent reproducer: non-idempotent parameter-table store
+  -- before a pure helper call. M8 JIT/preload reject honestly; the M2 wrapper
+  -- must entry-fall back before any XI effect so the original bytecode runs
+  -- once and each table slot reaches 1 (never 2).
   local src = [[
     local helper = function(x) return (x * 7 + 3) % 97 end
     local function f(t, n)
       local i = 1
       local acc = 0
       while i <= n do
-        t[i] = i + 1
+        t[i] = t[i] + 1
         acc = acc + helper((i * 13) % 101)
         i = i + 1
       end
@@ -1569,41 +1571,61 @@ do
     return f, helper
   ]]
   local f = assert(loadstring(src, "=m8_call_store_param"))()
+  local o = assert(loadstring(src, "=m8_call_store_param_oracle"))()
+  nojit(o)
+  local bc0, dump0 = bc_snapshot(f), string.dump(f)
+  local blob0 = xi.dump(f)
   local _, err = xi.jit.compile(f)
   eq(err, M8_ERR, "call+param store JIT rejection")
+  local g = assert(loadstring(src, "=m8_call_store_pre"))()
+  local pok, perr = xi.preload(g, blob0)
+  check(pok == nil and perr == M8_ERR,
+        "call+param store preload rejection: " .. tostring(perr))
+  check(xi.dump(g) == blob0, "call+param store preload leaves proto clean")
   local w, cerr = xi.compile(f)
   check(w ~= nil and cerr == nil, "call+param store M2 compile")
   if w then
-    m2reset()
-    local t = {}
-    local r = sig_pair(w, { t, 5 })
-    check(r.ok, "call+param store M2 ok")
-    local ms = m2stats()
-    check(ms.fallbacks >= 1, "call+param store M2 fallback counted")
-    check(ms.midfallbacks >= 1, "call+param store M2 midfallback counted")
-    eq(ms.executed, 0, "call+param store M2 executed zero")
-    check(ms.xi_insns > 0 and ms.xi_insns <= 64,
-          "call+param store M2 xi_insns bounded")
-    for i = 1, 5 do eq(t[i], i + 1, "call+param store table value " .. i) end
-    local before_fb = xi.stats().fallbacks or 0
-    local t2 = {}
-    local r2 = sig_pair(w, { t2, 5 })
-    check(r2.ok, "call+param store second call ok")
-    for i = 1, 5 do eq(t2[i], i + 1, "second store value " .. i) end
-    eq((xi.stats().fallbacks or 0) - before_fb, 1,
-       "second call fallback delta 1")
-    local o = assert(loadstring(src, "=m8_call_store_param_oracle"))()
-    nojit(o)
-    local ot = {}
-    local ro = sig_pair(o, { ot, 5 })
-    check(r.ok and ro.ok and r.sig == ro.sig, "call+param store oracle parity")
-    for i = 1, 5 do eq(t[i], ot[i], "call+param store oracle entry " .. i) end
+    check(bc_equal(bc_snapshot(f), bc0), "call+param store bytecode stable")
+    check(string.dump(f) == dump0, "call+param store dump stable")
+    check(xi.dump(f) == blob0, "call+param store blob stable")
+    for pass = 1, 2 do
+      m2reset()
+      local s0 = m2stats()
+      local t = { 0, 0, 0, 0, 0 }
+      local r = sig_pair(w, { t, 5 })
+      local s1 = m2stats()
+      check(r.ok, "call+param store M2 ok pass " .. pass)
+      eq(r.first, 410, "call+param store M2 result pass " .. pass)
+      for i = 1, 5 do
+        eq(t[i], 1, "call+param store table value " .. i .. " pass " .. pass)
+      end
+      eq(t[6], nil, "call+param store no extra slot pass " .. pass)
+      eq(s1.fallbacks - s0.fallbacks, 1,
+         "call+param store entry fallback count pass " .. pass)
+      eq(s1.midfallbacks - s0.midfallbacks, 0,
+         "call+param store no midfallback pass " .. pass)
+      eq(s1.deopts - s0.deopts, 0,
+         "call+param store no deopt pass " .. pass)
+      eq(s1.executed - s0.executed, 0,
+         "call+param store executed zero pass " .. pass)
+      eq(s1.xi_insns - s0.xi_insns, 0,
+         "call+param store zero XI insns pass " .. pass)
+      local ot = { 0, 0, 0, 0, 0 }
+      local ro = sig_pair(o, { ot, 5 })
+      check(r.ok == ro.ok and r.sig == ro.sig,
+            "call+param store oracle parity pass " .. pass)
+      eq(ro.first, 410, "call+param store oracle result pass " .. pass)
+      for i = 1, 5 do
+        eq(ot[i], 1, "call+param store oracle value " .. i)
+        eq(t[i], ot[i], "call+param store oracle entry " .. i)
+      end
+    end
   end
 end
 
 do
-  -- Call + store through non-null metatable: M2 falls back before effect and
-  -- the original __newindex executes exactly once per iteration.
+  -- Call + store through non-null metatable: M2 entry-falls back before any
+  -- effect and the original __newindex executes exactly once per iteration.
   local function run_meta(label, store_first)
     local src
     if store_first then
@@ -1643,12 +1665,20 @@ do
     local w, cerr = xi.compile(f)
     check(w ~= nil and cerr == nil, label .. " M2 compile")
     if not w then return end
+    m2reset()
+    local s0 = m2stats()
     local mc = 0
     local proxy = setmetatable({}, { __newindex = function(t, k, v)
       mc = mc + 1
       rawset(t, k, v)
     end })
     local r1 = sig_pair(w, { proxy, 7 })
+    local s1 = m2stats()
+    eq(s1.fallbacks - s0.fallbacks, 1, label .. " entry fallback once")
+    eq(s1.midfallbacks - s0.midfallbacks, 0, label .. " no midfallback")
+    eq(s1.deopts - s0.deopts, 0, label .. " no deopt")
+    eq(s1.executed - s0.executed, 0, label .. " no XI execution")
+    eq(s1.xi_insns - s0.xi_insns, 0, label .. " zero XI insns")
     check(r1.ok, label .. " M2 pcall ok")
     eq(mc, 7, label .. "__newindex once per iteration")
     for i = 1, 7 do eq(proxy[i], i + 1, label .. " proxy entry " .. i) end
@@ -1668,47 +1698,596 @@ do
   run_meta("store_after", false)
 end
 
+-- Entry-fallback probe for non-idempotent effectful call shapes: proves
+-- M8 JIT/preload reject honestly, M2 wrapper compiles but executes zero XI
+-- instructions / fallbacks once / no midfallback/deopt/execution, original
+-- bytecode runs once with exact observable effects, and metadata is stable.
+local function entry_fallback_probe(label, src, make_args, verify)
+  local f = assert(loadstring(src, "=m8_ef_" .. label))()
+  local o = fresh_fn(src)
+  check(type(f) == "function", label .. " fixture function")
+  local bc0, dump0 = bc_snapshot(f), string.dump(f)
+  local blob0 = xi.dump(f)
+  check(blob0 ~= nil and blob0:sub(1, 4) == "XIB1", label .. " blob XIB1")
+  local js0 = stats_now()
+  local wj, jerr = xi.jit.compile(f)
+  check(wj == nil, label .. " JIT reject nil wrapper")
+  eq(jerr, M8_ERR, label .. " JIT reject message")
+  local js1 = stats_now()
+  eq(js1.compile_attempts, js0.compile_attempts + 1,
+     label .. " JIT attempt counted")
+  eq(js1.compile_rejections, js0.compile_rejections + 1,
+     label .. " JIT rejection counted")
+  eq(js1.trace_built, js0.trace_built, label .. " JIT no trace")
+  eq(js1.trace_aborts, js0.trace_aborts, label .. " JIT no abort")
+  check(bc_equal(bc_snapshot(f), bc0), label .. " bc stable after JIT reject")
+  check(string.dump(f) == dump0, label .. " dump stable after JIT reject")
+  local g = assert(loadstring(src, "=m8_efp_" .. label))()
+  local pok, perr = xi.preload(g, blob0)
+  check(pok == nil, label .. " preload rejects nil result")
+  eq(perr, M8_ERR, label .. " preload reject message")
+  check(xi.dump(g) == blob0, label .. " preload reject leaves proto clean")
+  local w, cerr = xi.compile(f)
+  check(w ~= nil and cerr == nil, label .. " M2 compile: " .. tostring(cerr))
+  if not w then return end
+  for pass = 1, 2 do
+    local args, data = make_args()
+    m2reset()
+    local s0 = m2stats()
+    local r = sig_pair(w, args)
+    local s1 = m2stats()
+    verify(label, pass, r, data, "wrapper")
+    eq(s1.fallbacks - s0.fallbacks, 1,
+       label .. " pass " .. pass .. " entry fallback once")
+    eq(s1.midfallbacks - s0.midfallbacks, 0,
+       label .. " pass " .. pass .. " no midfallback")
+    eq(s1.deopts - s0.deopts, 0, label .. " pass " .. pass .. " no deopt")
+    eq(s1.executed - s0.executed, 0,
+       label .. " pass " .. pass .. " no XI execution")
+    eq(s1.xi_insns - s0.xi_insns, 0,
+       label .. " pass " .. pass .. " zero XI insns")
+    local oargs, odata = make_args()
+    local ro = sig_pair(o, oargs)
+    verify(label, pass, ro, odata, "oracle")
+    check(r.ok == ro.ok and r.sig == ro.sig,
+          label .. " pass " .. pass .. " oracle signature parity")
+  end
+  check(bc_equal(bc_snapshot(f), bc0), label .. " bc stable after calls")
+  check(string.dump(f) == dump0, label .. " dump stable after calls")
+  check(xi.dump(f) == blob0, label .. " blob stable after calls")
+end
+nojit(entry_fallback_probe)
+
 do
-  -- Call + local table allocation/return: M8 rejects; M2 fallback original
-  -- returns fresh tables with exact entries and no duplicate effects.
+  -- Call before non-idempotent store, with an active helper side-effect counter
+  -- saved in a parameter table. Original helper runs exactly n times, never
+  -- inlined/duplicated by a sidecar/M2 replay.
+  local src = [[
+    local helper = function(log, x)
+      log[1] = log[1] + 1
+      return (x * 7 + 3) % 97
+    end
+    local function f(log, t, n)
+      local i = 1
+      local acc = 0
+      while i <= n do
+        acc = acc + helper(log, (i * 13) % 101)
+        t[i] = t[i] + 1
+        i = i + 1
+      end
+      return acc % 1000000007
+    end
+    return f
+  ]]
+  local function make_args()
+    local log = { 0 }
+    local t = { 0, 0, 0, 0, 0 }
+    return { log, t, 5 }, { log = log, table = t }
+  end
+  local function verify(label, pass, r, data, which)
+    check(r.ok, label .. " " .. which .. " pass " .. pass .. " ok")
+    eq(r.first, 410, label .. " " .. which .. " pass " .. pass .. " result")
+    for i = 1, 5 do
+      eq(data.table[i], 1, label .. " " .. which .. " pass " .. pass ..
+         " table " .. i)
+    end
+    eq(data.table[6], nil,
+       label .. " " .. which .. " pass " .. pass .. " no extra entry")
+    eq(data.log[1], 5,
+       label .. " " .. which .. " pass " .. pass .. " helper called once/iter")
+  end
+  entry_fallback_probe("call_before_store_active_helper", src, make_args, verify)
+end
+
+do
+  -- Store -> M7-style numeric-string/table coercion -> pure helper call:
+  -- entry fallback preserves store, coercion, and call exactly once.
+  local src = [[
+    local helper = function(x) return (x * 7 + 3) % 97 end
+    local function f(t, vals, n)
+      local i = 1
+      local acc = 0
+      while i <= n do
+        t[i] = t[i] + 1
+        local x = vals[i] + helper(i)
+        acc = acc + x
+        i = i + 1
+      end
+      return acc % 1000000007
+    end
+    return f
+  ]]
+  local function make_args()
+    local t = { 0, 0, 0, 0 }
+    local vals = { "1", "2", "3", "4" }
+    return { t, vals, 4 }, { table = t, vals = vals }
+  end
+  local function verify(label, pass, r, data, which)
+    check(r.ok, label .. " " .. which .. " pass " .. pass .. " ok")
+    eq(r.first, 92, label .. " " .. which .. " pass " .. pass .. " result")
+    for i = 1, 4 do
+      eq(data.table[i], 1, label .. " " .. which .. " pass " .. pass ..
+         " table " .. i)
+      eq(data.vals[i], tostring(i),
+         label .. " " .. which .. " pass " .. pass .. " vals " .. i)
+    end
+  end
+  entry_fallback_probe("store_coercion_call", src, make_args, verify)
+end
+
+do
+  -- Call -> store -> error via __index/__newindex metamethod: helper runs once
+  -- per completed iteration, prefix writes happen once, error exact.
+  local src = [[
+    local helper = function(log, x)
+      log[1] = log[1] + 1
+      return (x * 7 + 3) % 97
+    end
+    local function f(log, t, n)
+      local i = 1
+      local acc = 0
+      while i <= n do
+        acc = acc + helper(log, (i * 13) % 101)
+        t[i] = t[i] + 1
+        i = i + 1
+      end
+      return acc % 1000000007
+    end
+    return f
+  ]]
+  local function make_args()
+    local log = { 0 }
+    local backing = { [1] = 0, [2] = 0, [3] = 0, [4] = 0 }
+    local proxy = setmetatable({}, {
+      __index = function(_, k) return backing[k] end,
+      __newindex = function(_, k, v)
+        if k == 3 then error("m8_meta_err") end
+        backing[k] = v
+      end,
+    })
+    return { log, proxy, 4 }, { log = log, backing = backing }
+  end
+  local function verify(label, pass, r, data, which)
+    check(not r.ok, label .. " " .. which .. " pass " .. pass .. " expected error")
+    eq(r.sig, "m8_meta_err",
+       label .. " " .. which .. " pass " .. pass .. " exact error")
+    eq(data.log[1], 3,
+       label .. " " .. which .. " pass " .. pass .. " helper count prefix")
+    eq(data.backing[1], 1,
+       label .. " " .. which .. " pass " .. pass .. " backing[1] once")
+    eq(data.backing[2], 1,
+       label .. " " .. which .. " pass " .. pass .. " backing[2] once")
+    eq(data.backing[3], 0,
+       label .. " " .. which .. " pass " .. pass .. " backing[3] unchanged")
+  end
+  entry_fallback_probe("call_store_error_meta", src, make_args, verify)
+end
+
+do
+  -- Multiple non-idempotent stores before a pure helper call: each entry is
+  -- incremented exactly twice (never 4x by sidecar + replay).
+  local src = [[
+    local helper = function(x) return (x * 7 + 3) % 97 end
+    local function f(t, n)
+      local i = 1
+      local acc = 0
+      while i <= n do
+        t[i] = t[i] + 1
+        t[i] = t[i] + 1
+        acc = acc + helper((i * 13) % 101)
+        i = i + 1
+      end
+      return acc % 1000000007
+    end
+    return f
+  ]]
+  local function make_args()
+    local t = { 0, 0, 0, 0, 0 }
+    return { t, 5 }, { table = t }
+  end
+  local function verify(label, pass, r, data, which)
+    check(r.ok, label .. " " .. which .. " pass " .. pass .. " ok")
+    eq(r.first, 410, label .. " " .. which .. " pass " .. pass .. " result")
+    for i = 1, 5 do
+      eq(data.table[i], 2, label .. " " .. which .. " pass " .. pass ..
+         " table " .. i)
+    end
+  end
+  entry_fallback_probe("multiple_stores", src, make_args, verify)
+end
+
+do
+  -- Alloc + helper call inside loop, returning the local escaping table:
+  -- no sidecar allocation/store executes; exact fresh table returned once.
   local src = [[
     local helper = function(x) return (x * 7 + 3) % 97 end
     local function f(n)
       local i = 1
       local acc = 0
-      local t = {}
+      local t = { 0, 0, 0, 0, 0 }
       while i <= n do
-        t[i] = i + 1
-        acc = acc + helper((i * 13) % 101)
+        local u = { x = i }
+        t[i] = t[i] + 1
+        acc = acc + helper((i * 13) % 101) + u.x - u.x
         i = i + 1
       end
       return t, acc % 1000000007
     end
-    return f, helper
+    return f
   ]]
-  local f = assert(loadstring(src, "=m8_call_local"))()
+  local function make_args()
+    return { 5 }, {}
+  end
+  local function verify(label, pass, r, data, which)
+    check(r.ok, label .. " " .. which .. " pass " .. pass .. " ok")
+    eq(r.first and r.first[1], 1, label .. " " .. which .. " pass " .. pass .. " t1")
+    for i = 1, 5 do
+      eq(r.first and r.first[i], 1, label .. " " .. which .. " pass " .. pass ..
+         " table " .. i)
+    end
+    eq(data.last_table, nil, label .. " " .. which .. " pass " .. pass .. " unused")
+  end
+  entry_fallback_probe("alloc_call_local_escape", src, make_args, verify)
+end
+
+do
+  -- Local escaping table stored into a parameter table (both parameter-store
+  -- and local-store effects): wrapper returns fresh table exact once.
+  local src = [[
+    local helper = function(x) return (x * 7 + 3) % 97 end
+    local function f(out, n)
+      local i = 1
+      local acc = 0
+      local t = { 0, 0, 0, 0, 0 }
+      while i <= n do
+        t[i] = t[i] + 1
+        acc = acc + helper((i * 13) % 101)
+        i = i + 1
+      end
+      out[1] = t
+      return acc % 1000000007
+    end
+    return f
+  ]]
+  local function make_args()
+    local out = {}
+    return { out, 5 }, { out = out }
+  end
+  local function verify(label, pass, r, data, which)
+    check(r.ok, label .. " " .. which .. " pass " .. pass .. " ok")
+    eq(r.first, 410, label .. " " .. which .. " pass " .. pass .. " result")
+    local t = data.out[1]
+    check(type(t) == "table", label .. " " .. which .. " pass " .. pass .. " out[1] table")
+    if type(t) == "table" then
+      for i = 1, 5 do
+        eq(t[i], 1, label .. " " .. which .. " pass " .. pass ..
+           " escaped table " .. i)
+      end
+    end
+    eq(data.out[2], nil, label .. " " .. which .. " pass " .. pass .. " no extra out")
+  end
+  entry_fallback_probe("local_escape_stored", src, make_args, verify)
+end
+
+do
+  -- Table/string coercion + pure helper call without stores: M8 rejects;
+  -- M2 entry-falls back before any XI/table read and original runs once.
+  local src = [[
+    local helper = function(x) return (x * 7 + 3) % 97 end
+    local function f(vals, n)
+      local i = 1
+      local acc = 0
+      while i <= n do
+        local x = vals[i] + helper(i)
+        acc = acc + x
+        i = i + 1
+      end
+      return acc % 1000000007
+    end
+    return f
+  ]]
+  local function make_args()
+    local vals = { "1", "2", "3", "4" }
+    return { vals, 4 }, { vals = vals }
+  end
+  local function verify(label, pass, r, data, which)
+    check(r.ok, label .. " " .. which .. " pass " .. pass .. " ok")
+    eq(r.first, 92, label .. " " .. which .. " pass " .. pass .. " result")
+    for i = 1, 4 do
+      eq(data.vals[i], tostring(i), label .. " " .. which .. " pass " .. pass ..
+         " vals " .. i)
+    end
+  end
+  entry_fallback_probe("string_table_call", src, make_args, verify)
+end
+
+do
+  -- Metatable __index/__newindex non-idempotent store-before-call: entry
+  -- fallback runs metamethods and helper once per iteration, table exact.
+  local src = [[
+    local helper = function(x) return (x * 7 + 3) % 97 end
+    local function f(t, n)
+      local i = 1
+      local acc = 0
+      while i <= n do
+        t[i] = t[i] + 1
+        acc = acc + helper((i * 13) % 101)
+        i = i + 1
+      end
+      return acc % 1000000007
+    end
+    return f
+  ]]
+  local function make_args()
+    local backing = { [1] = 0, [2] = 0, [3] = 0, [4] = 0 }
+    local reads, writes = 0, 0
+    local proxy = setmetatable({}, {
+      __index = function(_, k) reads = reads + 1; return backing[k] end,
+      __newindex = function(_, k, v) writes = writes + 1; backing[k] = v end,
+    })
+    return { proxy, 4 }, { backing = backing, counts = function() return reads, writes end }
+  end
+  local function verify(label, pass, r, data, which)
+    check(r.ok, label .. " " .. which .. " pass " .. pass .. " ok")
+    eq(r.first, 340, label .. " " .. which .. " pass " .. pass .. " result")
+    for i = 1, 4 do
+      eq(data.backing[i], 1, label .. " " .. which .. " pass " .. pass ..
+         " backing " .. i)
+    end
+    local reads, writes = data.counts()
+    eq(writes, 4, label .. " " .. which .. " pass " .. pass .. " __newindex once")
+    eq(reads, 4, label .. " " .. which .. " pass " .. pass .. " __index once")
+  end
+  entry_fallback_probe("metatable_newindex_nonidempotent", src, make_args, verify)
+end
+
+do
+  -- Pre-existing noneligible parameter-store shape (allocation inside loop
+  -- disables M6/M7 eligibility, no helper call/upvalue; parameter table
+  -- aliased through a local MOV def). M2 must entry-fall back before the
+  -- external parameter-table store instead of replaying it.
+  local src = [[
+    local function f(t, n)
+      local x = t
+      local i = 1
+      while i <= n do
+        x[i] = x[i] + 1
+        local u = {}
+        u.x = i
+        i = i + 1
+      end
+      return n
+    end
+    return f
+  ]]
+  local f = assert(loadstring(src, "=m8_param_store_alloc"))()
+  local o = assert(loadstring(src, "=m8_param_store_alloc_oracle"))()
+  nojit(o)
+  local blob = xi.dump(f)
   local _, jerr = xi.jit.compile(f)
-  eq(jerr, M8_ERR, "call+local table JIT rejection")
+  eq(jerr, M8_ERR, "param-store+alloc JIT rejection")
+  local g = assert(loadstring(src, "=m8_param_store_alloc_pre"))()
+  local pok, perr = xi.preload(g, blob)
+  check(pok == true and perr == nil,
+        "param-store+alloc preload accepted: " .. tostring(perr))
   local w, cerr = xi.compile(f)
-  check(w ~= nil and cerr == nil, "call+local table M2 compile")
+  check(w ~= nil and cerr == nil, "param-store+alloc M2 compile")
+  if w then
+    for pass = 1, 2 do
+      m2reset()
+      local s0 = m2stats()
+      local t = { 0, 0, 0, 0, 0 }
+      local r = sig_pair(w, { t, 5 })
+      local s1 = m2stats()
+      check(r.ok and r.first == 5, "param-store+alloc result pass " .. pass)
+      for i = 1, 5 do eq(t[i], 1, "param-store+alloc table " .. i) end
+      eq(s1.fallbacks - s0.fallbacks, 1,
+         "param-store+alloc entry fallback once pass " .. pass)
+      eq(s1.midfallbacks - s0.midfallbacks, 0,
+         "param-store+alloc no midfallback pass " .. pass)
+      eq(s1.deopts - s0.deopts, 0,
+         "param-store+alloc no deopt pass " .. pass)
+      eq(s1.executed - s0.executed, 0,
+         "param-store+alloc executed zero pass " .. pass)
+      eq(s1.xi_insns - s0.xi_insns, 0,
+         "param-store+alloc zero insns pass " .. pass)
+      local ot = { 0, 0, 0, 0, 0 }
+      local ro = sig_pair(o, { ot, 5 })
+      check(r.ok == ro.ok and r.sig == ro.sig,
+            "param-store+alloc oracle parity pass " .. pass)
+      for i = 1, 5 do eq(ot[i], 1, "param-store+alloc oracle table " .. i) end
+    end
+    local gw, gerr = xi.compile(g)
+    check(gw ~= nil and gerr == nil, "param-store+alloc preloaded compile")
+    if gw then
+      m2reset()
+      local ps0 = m2stats()
+      local pt = { 0, 0, 0, 0, 0 }
+      local pr = sig_pair(gw, { pt, 5 })
+      local ps1 = m2stats()
+      check(pr.ok and pr.first == 5, "param-store+alloc preloaded result")
+      for i = 1, 5 do eq(pt[i], 1, "param-store+alloc preloaded table " .. i) end
+      eq(ps1.fallbacks - ps0.fallbacks, 1,
+         "param-store+alloc preloaded entry fallback")
+      eq(ps1.midfallbacks - ps0.midfallbacks, 0,
+         "param-store+alloc preloaded no midfallback")
+      eq(ps1.executed - ps0.executed, 0,
+         "param-store+alloc preloaded no execution")
+      eq(ps1.xi_insns - ps0.xi_insns, 0,
+         "param-store+alloc preloaded zero insns")
+    end
+  end
+end
+
+do
+  -- Generic loop CALL with helper passed as a parameter (no GETUPVAL) plus
+  -- non-idempotent parameter-store effects and active helper counter: M8 JIT
+  -- rejects; preload accepts the legacy shape, and the M2 wrapper must
+  -- entry-fall back before any XI instruction/effect, original once.
+  local src = [[
+    local function f(helper, log, t, n)
+      local i = 1
+      local acc = 0
+      while i <= n do
+        t[i] = t[i] + 1
+        acc = acc + helper(log, (i * 13) % 101)
+        i = i + 1
+      end
+      return acc % 1000000007
+    end
+    return f
+  ]]
+  local function new_helper(log)
+    return function(lg, x)
+      lg[1] = lg[1] + 1
+      return (x * 7 + 3) % 97
+    end
+  end
+  local f = assert(loadstring(src, "=m8_param_helper_loop"))()
+  local o = assert(loadstring(src, "=m8_param_helper_loop_oracle"))()
+  nojit(o)
+  local blob = xi.dump(f)
+  local _, jerr = xi.jit.compile(f)
+  eq(jerr, M8_ERR, "helper-parameter loop JIT rejection")
+  local g = assert(loadstring(src, "=m8_param_helper_loop_pre"))()
+  eq(xi.preload(g, blob), true, "helper-parameter loop preload accepted")
+  local function run(fn, label, wrap)
+    local log = { 0 }
+    local t = { 0, 0, 0, 0, 0 }
+    local helper = new_helper(log)
+    nojit(helper)
+    m2reset()
+    local s0 = m2stats()
+    local r = sig_pair(fn, { helper, log, t, 5 })
+    local s1 = m2stats()
+    check(r.ok, label .. " pass " .. wrap .. " ok")
+    eq(r.first, 410, label .. " pass " .. wrap .. " result")
+    for i = 1, 5 do
+      eq(t[i], 1, label .. " pass " .. wrap .. " table " .. i)
+    end
+    eq(log[1], 5, label .. " pass " .. wrap .. " helper once/iteration")
+    return r, s0, s1
+  end
+  local w, cerr = xi.compile(f)
+  check(w ~= nil and cerr == nil, "helper-parameter loop M2 compile")
+  if w then
+    for pass = 1, 2 do
+      local r, s0, s1 = run(w, "helper-parameter loop wrapper", pass)
+      eq(s1.fallbacks - s0.fallbacks, 1,
+         "helper-parameter loop entry fallback once pass " .. pass)
+      eq(s1.midfallbacks - s0.midfallbacks, 0,
+         "helper-parameter loop no midfallback pass " .. pass)
+      eq(s1.deopts - s0.deopts, 0,
+         "helper-parameter loop no deopt pass " .. pass)
+      eq(s1.executed - s0.executed, 0,
+         "helper-parameter loop no XI execution pass " .. pass)
+      eq(s1.xi_insns - s0.xi_insns, 0,
+         "helper-parameter loop zero XI insns pass " .. pass)
+      local ro = run(o, "helper-parameter loop oracle", pass)
+      check(r.ok == ro.ok and r.sig == ro.sig,
+            "helper-parameter loop oracle parity pass " .. pass)
+    end
+    local gw, gerr = xi.compile(g)
+    check(gw ~= nil and gerr == nil, "helper-parameter loop preloaded compile")
+    if gw then
+      local r, s0, s1 = run(gw, "helper-parameter loop preloaded", 0)
+      eq(s1.fallbacks - s0.fallbacks, 1,
+         "helper-parameter loop preloaded entry fallback once")
+      eq(s1.midfallbacks - s0.midfallbacks, 0,
+         "helper-parameter loop preloaded no midfallback")
+      eq(s1.executed - s0.executed, 0,
+         "helper-parameter loop preloaded no XI execution")
+      eq(s1.xi_insns - s0.xi_insns, 0,
+         "helper-parameter loop preloaded zero insns")
+      local ro = run(o, "helper-parameter loop preloaded oracle", 1)
+      check(r.ok == ro.ok and r.sig == ro.sig,
+            "helper-parameter loop preloaded oracle parity")
+    end
+  end
+end
+
+do
+  -- Pre-existing noneligible parameter-store shape whose original path hits a
+  -- later runtime fallback/error (empty upvalue table load -> nil arithmetic).
+  -- Without entry protection the sidecar store would replay before error.
+  local src = [[
+    local vals = {}
+    local function f(t, n)
+      local i = 1
+      local acc = 0
+      while i <= n do
+        t[i] = t[i] + 1
+        acc = acc + vals[i]
+        i = i + 1
+      end
+      return acc
+    end
+    return f
+  ]]
+  local f = assert(loadstring(src, "=m8_param_store_mid"))()
+  local o = assert(loadstring(src, "=m8_param_store_mid_oracle"))()
+  nojit(o)
+  local blob = xi.dump(f)
+  local _, jerr = xi.jit.compile(f)
+  eq(jerr, M8_ERR, "param-store+upvalue-read JIT rejection")
+  local g = assert(loadstring(src, "=m8_param_store_mid_pre"))()
+  eq(xi.preload(g, blob), true, "param-store+upvalue-read preload accepted")
+  local w, cerr = xi.compile(f)
+  check(w ~= nil and cerr == nil, "param-store+upvalue-read M2 compile")
   if w then
     m2reset()
-    local r1 = pack(pcall(w, 5))
-    check(r1[1], "call+local table M2 pcall")
-    local ms = m2stats()
-    check(ms.fallbacks >= 1 and ms.midfallbacks >= 1,
-          "call+local table M2 fallback")
-    eq(ms.executed, 0, "call+local table M2 executed zero")
-    local t1, a1 = r1[2], r1[3]
-    for i = 1, 5 do eq(t1[i], i + 1, "local table entry " .. i) end
-    local r2 = pack(pcall(w, 5))
-    check(r2[1] and r2[2] ~= t1, "local table second call fresh table")
-    local o = assert(loadstring(src, "=m8_call_local_oracle"))()
-    nojit(o)
-    local ro = pack(pcall(o, 5))
-    check(ro[1] and r1[1], "local oracle ok")
-    eq(a1, ro[3], "local table acc oracle parity")
-    for i = 1, 5 do eq(t1[i], ro[2][i], "local table oracle entry " .. i) end
+    local s0 = m2stats()
+    local t = { 0, 0, 0, 0 }
+    local r = sig_pair(w, { t, 3 })
+    local s1 = m2stats()
+    check(not r.ok, "param-store+midfallback expected error")
+    eq(r.sig, "attempt to perform arithmetic on a nil value",
+       "param-store+midfallback exact error")
+    eq(t[1], 1, "param-store+midfallback store[1] once")
+    eq(t[2], 0, "param-store+midfallback store[2] untouched")
+    eq(s1.fallbacks - s0.fallbacks, 1,
+       "param-store+midfallback entry fallback once")
+    eq(s1.midfallbacks - s0.midfallbacks, 0,
+       "param-store+midfallback no midfallback")
+    eq(s1.deopts - s0.deopts, 0, "param-store+midfallback no deopt")
+    eq(s1.executed - s0.executed, 0, "param-store+midfallback no execution")
+    eq(s1.xi_insns - s0.xi_insns, 0, "param-store+midfallback zero insns")
+    local ot = { 0, 0, 0, 0 }
+    local ro = sig_pair(o, { ot, 3 })
+    check(r.ok == ro.ok and r.sig == ro.sig,
+          "param-store+midfallback oracle parity")
+    eq(ot[1], 1, "param-store+midfallback oracle store[1] once")
+    eq(ot[2], 0, "param-store+midfallback oracle store[2] untouched")
+    local gw, gerr = xi.compile(g)
+    check(gw ~= nil and gerr == nil, "preloaded M2 wrapper compile")
+    if gw then
+      local gt = { 0, 0, 0, 0 }
+      local gr = sig_pair(gw, { gt, 3 })
+      check(gr.ok == ro.ok and gr.sig == ro.sig,
+            "preloaded M2 wrapper oracle parity")
+      eq(gt[1], 1, "preloaded M2 wrapper store[1] once")
+      eq(gt[2], 0, "preloaded M2 wrapper store[2] untouched")
+    end
   end
 end
 
