@@ -33,6 +33,11 @@ Files:
   plus selfhost.
 - `doc_check.sh` — checks required V3 docs (including XI M0/M1/M2/preload and seed M0/M0B/M0C/proofs) and known stale documentation
   claims; wired into `gate.sh` via `V3_CHECK_DOCS=1` and passing (0 failures).
+- `xi_metadata_check.sh` / `test_xi_metadata_check.sh` — bash/awk fail-closed
+  static checks for the CP3 B1 metadata contract TSV
+  (`../metadata/x64_contract.tsv`: schema, enum 1:1, rule references,
+  dispositions, exceptions, verifier literals) and its negative self-test;
+  invoked by `doc_check.sh` and documented in `../docs/X64_METADATA_CONTRACT.md`.
 - `x64_perf.sh` — reproducible x64 benchmark/fallback/deopt harness for the
   current tree default JIT/`-joff`/XI paths (`xi.compile`, `xi.jit.compile`)
   and optional `LUAJIT_REF` official 2.1 baseline; `QUICK=1` smoke versus a
@@ -512,7 +517,12 @@ cross-checks current `test/v3` and ASan-selector counts against the tree.
 It is wired into the `gate` with `V3_CHECK_DOCS=1`; failures list exact
 `file:line:content`. It requires XI M0/M1/M2/preload (including proofs) and
 seed M0/M0B/M0C/proof docs and passes with 0 failures on the current tree
-(checks are not weakened).
+(checks are not weakened). The same gate runs `xi_metadata_check.sh` (static
+schema/enum/rule/disposition/verifier-literal validation of
+`../metadata/x64_contract.tsv` against `src/lj_xi.h` and
+`src/lj_xi_lower.c`) and `test_xi_metadata_check.sh` (negative self-test);
+both use bash/awk only and require no Lua or build step. See
+[`../docs/X64_METADATA_CONTRACT.md`](../docs/X64_METADATA_CONTRACT.md).
 
 ### `x64_perf.sh`
 
