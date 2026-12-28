@@ -122,6 +122,41 @@ else
   echo "doc_check: M8 frozen manifest entries=${#M8_SEEN[@]}/${#M8_EXPECTED_PATHS[@]} (fail-closed pending/missing/extra/malformed/mismatch)"
 fi
 
+# W3 M9 preparation: while the M9 frozen candidate manifest still has explicit
+# <PENDING_FREEZE> placeholder entries on non-comment lines (W2 candidate not
+# yet merged/frozen), the shared count docs are pre-set for the planned full M9
+# tree and candidate-owned M9 implementation test/doc may be absent. Comment
+# lines never keep pending true. Once the manifest entry lines are filled, the
+# pending exemption disappears and the full tree is required fail-closed.
+# Verifier-owned xi_ssa_m9_diff.lua is always required and is never compensated
+# for by the pending count adjustment. The standalone manifest_check.sh parser
+# handles frozen and pending modes fail-closed (missing/extra/malformed/mixed/
+# forbidden/pending/hash mismatch).
+M9_MANIFEST="$ROOT/v3/verify_m9/frozen_candidate.sha256"
+M9_PREP_PENDING=0
+if [ -f "$M9_MANIFEST" ] &&
+   grep -v '^[[:space:]]*#' "$M9_MANIFEST" | grep -q '<PENDING_FREEZE>'; then
+  M9_PREP_PENDING=1
+fi
+M9_MISSING_IMPL=0
+if [ "$M9_PREP_PENDING" -eq 1 ] && [ ! -f "$ROOT/test/v3/xi_ssa_m9.lua" ]; then
+  M9_MISSING_IMPL=$((M9_MISSING_IMPL + 1))
+fi
+if [ -f "$ROOT/v3/verify_m9/manifest_check.sh" ]; then
+  if [ "$M9_PREP_PENDING" -eq 1 ]; then
+    bash "$ROOT/v3/verify_m9/manifest_check.sh" --pending >/dev/null 2>&1 || \
+      fail_line "M9 pending manifest check failed (v3/verify_m9/manifest_check.sh --pending)"
+  else
+    bash "$ROOT/v3/verify_m9/manifest_check.sh" >/dev/null 2>&1 || \
+      fail_line "M9 frozen manifest check failed (v3/verify_m9/manifest_check.sh)"
+  fi
+else
+  fail_line "missing M9 manifest parser: v3/verify_m9/manifest_check.sh"
+fi
+if [ -f "$M9_MANIFEST" ]; then
+  echo "doc_check: M9 manifest_pending=$M9_PREP_PENDING missing_impl=$M9_MISSING_IMPL (fail-closed pending/frozen parser)"
+fi
+
 echo "doc_check: root=$ROOT"
 
 section "required V3 documentation"
@@ -149,6 +184,7 @@ v3/docs/XI_SSA_M6.md
 v3/docs/XI_SSA_M7_PROOF.md
 v3/docs/XI_SSA_M8.md
 v3/docs/XI_SSA_M8_PROOF.md
+v3/docs/XI_SSA_M9_PROOF.md
 v3/docs/ARM64_QEMU_VALIDATION.md
 v3/docs/ROUTE_REVIEW.md
 v3/docs/SELFHOST_SEED_M0.md
@@ -213,6 +249,31 @@ if [ -f "$ROOT/test/v3/xi_ssa_m8_diff.lua" ]; then
   echo "PASS test exists: test/v3/xi_ssa_m8_diff.lua"
 else
   fail_line "missing required verifier-owned test: test/v3/xi_ssa_m8_diff.lua"
+fi
+# Candidate-owned M9 implementation doc: required once frozen manifest is filled;
+# narrowly exempt only while the M9 manifest has non-comment pending entries.
+if [ -f "$ROOT/v3/docs/XI_SSA_M9.md" ]; then
+  echo "PASS doc exists: v3/docs/XI_SSA_M9.md"
+elif [ "$M9_PREP_PENDING" -eq 1 ]; then
+  echo "PENDING prep-only exemption: candidate-owned v3/docs/XI_SSA_M9.md (M9 manifest has non-comment pending entry)"
+else
+  fail_line "missing required V3 doc: v3/docs/XI_SSA_M9.md"
+fi
+# Candidate-owned M9 implementation test: required once frozen; narrowly exempt
+# only while the M9 manifest genuinely has non-comment pending entries.
+if [ -f "$ROOT/test/v3/xi_ssa_m9.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m9.lua"
+elif [ "$M9_PREP_PENDING" -eq 1 ]; then
+  echo "PENDING prep-only exemption: candidate-owned test/v3/xi_ssa_m9.lua (M9 manifest has non-comment pending entry)"
+else
+  fail_line "missing required V3 test: test/v3/xi_ssa_m9.lua"
+fi
+# Verifier-owned M9 differential test: always required; never exempted or
+# compensated by any pending count adjustment.
+if [ -f "$ROOT/test/v3/xi_ssa_m9_diff.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m9_diff.lua"
+else
+  fail_line "missing required verifier-owned test: test/v3/xi_ssa_m9_diff.lua"
 fi
 
 section "stale claims in V3 markdown docs"
@@ -334,8 +395,8 @@ section "dynamic tree count consistency"
 
 ACTUAL_TEST_V3_COUNT="$(find "$ROOT/test/v3" -maxdepth 1 -type f -name '*.lua' | wc -l | tr -d ' ')"
 ACTUAL_XI_TEST_COUNT="$(find "$ROOT/test/v3" -maxdepth 1 -type f -name 'xi_ssa_*.lua' | wc -l | tr -d ' ')"
-TEST_V3_COUNT=$((ACTUAL_TEST_V3_COUNT + M7_MISSING_IMPL))
-XI_TEST_COUNT=$((ACTUAL_XI_TEST_COUNT + M7_MISSING_IMPL))
+TEST_V3_COUNT=$((ACTUAL_TEST_V3_COUNT + M7_MISSING_IMPL + M9_MISSING_IMPL))
+XI_TEST_COUNT=$((ACTUAL_XI_TEST_COUNT + M7_MISSING_IMPL + M9_MISSING_IMPL))
 BENCH_COUNT=0
 for bench in pattern_bench.lua global_plus_microbench.lua; do
   if [ -f "$ROOT/test/v3/$bench" ]; then
@@ -346,7 +407,7 @@ QUICK_COUNT=$((TEST_V3_COUNT - BENCH_COUNT))
 QUICK_INVOCATIONS=$((QUICK_COUNT * 2))
 TOTAL_INVOCATIONS=$((TEST_V3_COUNT * 2))
 
-echo "doc_check: tree test/v3 scripts=$TEST_V3_COUNT xi=$XI_TEST_COUNT quick=$QUICK_COUNT (actual=$ACTUAL_TEST_V3_COUNT/$ACTUAL_XI_TEST_COUNT; m7_missing_impl=$M7_MISSING_IMPL; manifest_pending=$M7_PREP_PENDING)"
+echo "doc_check: tree test/v3 scripts=$TEST_V3_COUNT xi=$XI_TEST_COUNT quick=$QUICK_COUNT (actual=$ACTUAL_TEST_V3_COUNT/$ACTUAL_XI_TEST_COUNT; m7_missing_impl=$M7_MISSING_IMPL; manifest_pending=$M7_PREP_PENDING; m9_missing_impl=$M9_MISSING_IMPL; m9_manifest_pending=$M9_PREP_PENDING)"
 
 check_regex_in_doc() { # label relative-path extended-regex
   local label="$1" rel="$2" pattern="$3"
@@ -421,9 +482,9 @@ asan_selector_count() {
 }
 
 ASAN_SELECTED_ACTUAL="$(asan_selector_count)"
-ASAN_SELECTED=$((ASAN_SELECTED_ACTUAL + M7_MISSING_IMPL))
+ASAN_SELECTED=$((ASAN_SELECTED_ACTUAL + M7_MISSING_IMPL + M9_MISSING_IMPL))
 ASAN_INVOCATIONS=$((ASAN_SELECTED * 2))
-echo "doc_check: tree ASan selector files=$ASAN_SELECTED invocations=$ASAN_INVOCATIONS (actual=$ASAN_SELECTED_ACTUAL; m7_missing_impl=$M7_MISSING_IMPL; manifest_pending=$M7_PREP_PENDING)"
+echo "doc_check: tree ASan selector files=$ASAN_SELECTED invocations=$ASAN_INVOCATIONS (actual=$ASAN_SELECTED_ACTUAL; m7_missing_impl=$M7_MISSING_IMPL; manifest_pending=$M7_PREP_PENDING; m9_missing_impl=$M9_MISSING_IMPL; m9_manifest_pending=$M9_PREP_PENDING)"
 check_regex_in_doc "CI_GATE ASan selector count" "v3/docs/CI_GATE.md" "resolves to ${ASAN_SELECTED} files x 2 modes"
 check_regex_in_doc "CI_GATE ASan invocations" "v3/docs/CI_GATE.md" "${ASAN_INVOCATIONS} invocations"
 check_regex_in_doc "scripts README ASan selector count" "v3/scripts/README.md" "resolves to ${ASAN_SELECTED} files x 2 modes"

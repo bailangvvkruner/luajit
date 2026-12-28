@@ -1,0 +1,27 @@
+# LuaJIT v3 XI-SSA M9 frozen trace/gate expectation file (PREP PLACEHOLDER).
+# W3 preparation only: exact M9 table_alloc_loop trace values are
+# TBD/needs lead approval in coord/x64/m9_plan.md section 6 and MUST be
+# frozen by W2's pre-S2 probe addendum before the candidate freeze. W3
+# replaces every <PENDING_FREEZE> value with the exact W2-probe-frozen value
+# in the verifier-owned freeze handshake; no values are invented here.
+# The trace/IR audits fail closed while any required key is pending, missing,
+# duplicated, malformed, or inconsistent. Non-comment lines only are parsed.
+schema=m9-gate-values-v1
+status=PENDING_FREEZE
+workload=table_alloc_loop
+loop_patch_pc=PENDING_FREEZE
+tnew_pc=PENDING_FREEZE
+store_pcs=PENDING_FREEZE
+read_pcs=PENDING_FREEZE
+loop_entry_pc=PENDING_FREEZE
+ir_instructions=PENDING_FREEZE
+ir_nk=PENDING_FREEZE
+mcode_bytes=PENDING_FREEZE
+exit_count=PENDING_FREEZE
+snapshot_count=PENDING_FREEZE
+ir_loop=PENDING_FREEZE
+ir_phi=PENDING_FREEZE
+ir_tnew=PENDING_FREEZE
+ir_aref=PENDING_FREEZE
+ir_aload=PENDING_FREEZE
+ir_astore=PENDING_FREEZE

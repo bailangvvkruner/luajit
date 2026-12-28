@@ -8,11 +8,17 @@ this is a runnable vertical slice of syntax, GC, pattern, JIT, FFI, debug,
 self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
-Current branch for this README: `v3-integ` at **`74d3e9a4`** after the verified
-XI-SSA M8 merge (frozen candidate `b9129a08`, W3 PASS `5414d086`, merge
-`17008d55`, cleanup correction merge `2b186c5e`, lead docs `1693ccd5`), the
-post-M8 G2d benchmark/timing follow-up merge (`9c0b8763`) and G4 docs cleanup
-merge (`74d3e9a4`); not #1092 consensus. It includes the enhancement,
+Current W3 verifier preparation branch is `v3/x64-m9-verify` based on
+`fc35335e`, status `PREP_READY_WAITING_CANDIDATE_FREEZE` (no frozen M9
+candidate, no M9 verification claim and no remote action yet); planned combined
+M9 target counts are 68 scripts / xi 22 / quick 66 / default 136 / ASan
+69×2=138 (W2 `xi_ssa_m9.lua` + W3 `xi_ssa_m9_diff.lua`; candidate-alone target
+67/21/65/134/68×2=136). Historical integration branch state for this README:
+`v3-integ` at **`74d3e9a4`** after the verified XI-SSA M8 merge (frozen
+candidate `b9129a08`, W3 PASS `5414d086`, merge `17008d55`, cleanup correction
+merge `2b186c5e`, lead docs `1693ccd5`), the post-M8 G2d benchmark/timing
+follow-up merge (`9c0b8763`) and G4 docs cleanup merge (`74d3e9a4`, counts
+preserved 66/20/64/132/67×2=134); not #1092 consensus. It includes the enhancement,
 docs-sync, selfhost TCO/host-reentry merges, XI-SSA M0–M8/preload, standalone
 seed M0a/M0b/M0c, and platform policy Stage A/C history plus Stage B removal
 (obsolete x86/arm/ppc/mips/mips64 VM/DynASM/emitter/disassembler backends
@@ -121,7 +127,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 64 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 66 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -153,27 +159,31 @@ for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
 sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 ```
 
-Test counts at the W3 M8 combined merged tree (verified candidate `b9129a08`
-`xi_ssa_m8.lua` / `XI_SSA_M8.md` merged with verifier-owned
-`test/v3/xi_ssa_m8_diff.lua`; W3 independent proof PASS `XI_SSA_M8_PROOF.md`,
-merge `17008d55`; combined tree counts are 66 scripts / xi 20 / quick 64 /
-default 132 invocations / ASan 67 files x2 = 134; historical candidate-only count
-was 65/19/63/130/66x2=132; historical verified M7 tree counts were
-64/18/62/128/65x2=130, and verified M6 tree counts were
-62 scripts / xi 16 / quick 60 / default 124 / ASan 63x2=126; runtime pass
-results are recorded in `XI_SSA_M8_PROOF.md`, `XI_SSA_M7_PROOF.md` and
-`XI_SSA_M6_PROOF.md`):
+Test counts at the W3 M9 verifier preparation target combined tree (base
+`fc35335e` + pending W2 candidate `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier-owned
+`test/v3/xi_ssa_m9_diff.lua`; `PREP_READY_WAITING_CANDIDATE_FREEZE`, not a
+verified M9 result): planned combined target counts are 68 scripts / xi 22 /
+quick 66 / default 136 invocations / ASan 69 files x2 = 138; prep pending tree
+actual is 67 scripts / xi 21 plus the missing candidate M9 test/doc, so doc_check
+uses the pending missing-impl count to require the combined target; M9
+candidate-alone target without verifier diff is 67/21/65/134/68x2=136.
+Historical verified M8 combined merged-tree counts were 66 scripts / xi 20 /
+quick 64 / default 132 invocations / ASan 67 files x2 = 134 (candidate-only
+65/19/63/130/66x2=132; historical M7 tree 64/18/62/128/65x2=130; historical M6
+tree 62/16/60/124/63x2=126); runtime pass results are recorded in
+`XI_SSA_M8_PROOF.md`, `XI_SSA_M7_PROOF.md` and `XI_SSA_M6_PROOF.md`:
 
-- `test/v3/*.lua`: **66 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
-  instr 4, ffi 7, serializer 3, ctfe 2, xi 20 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
+- `test/v3/*.lua`: **68 scripts** = syntax/dump 7, pattern 6, gc 8, global+ 9,
+  instr 4, ffi 7, serializer 3, ctfe 2, xi 22 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`,
   `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`,
   `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`,
   `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`,
-  `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8` (verified candidate `b9129a08`),
-  `xi_ssa_m8_diff` (verifier-owned). Two are internal benchmarks
-  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 66
-  x default/`-joff` (132 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 64 x2 (128) and skips
-  the benchmarks; ASan selector 67 files x2 = 134.
+  `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`, `xi_ssa_m8_diff`,
+  `xi_ssa_m9` (pending W2 freeze), `xi_ssa_m9_diff` (verifier-owned fail-closed
+  prep stub). Two are internal benchmarks
+  (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all 68
+  x default/`-joff` (136 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 66 x2 (132) and skips
+  the benchmarks; ASan selector 69 files x2 = 138.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print
