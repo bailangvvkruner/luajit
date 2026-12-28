@@ -298,6 +298,7 @@ v3/docs/CI_GATE.md
 v3/docs/C2_VERIFICATION.md
 v3/docs/X64_CONVERGENCE_SPEC.md
 v3/docs/X64_BENCH_BASELINE.md
+v3/docs/X64_METADATA_CONTRACT.md
 v3/docs/JIT_FALLBACK.md
 v3/docs/CTFE_PROTOTYPE.md
 v3/docs/SERIALIZER_ENVELOPE.md
@@ -356,6 +357,20 @@ for rel in $REQUIRED_DOCS; do
     fail_line "missing required V3 doc: $rel"
   fi
 done
+
+section "CP3 B1 metadata contract"
+if xi_meta_out="$(bash "$ROOT/v3/scripts/xi_metadata_check.sh" "$ROOT/v3/metadata/x64_contract.tsv" 2>&1)"; then
+  echo "PASS CP3 B1 metadata contract checker"
+else
+  fail_line "CP3 B1 metadata contract checker failed"
+  printf '%s\n' "$xi_meta_out" | sed 's/^/  /'
+fi
+if xi_meta_test_out="$(bash "$ROOT/v3/scripts/test_xi_metadata_check.sh" 2>&1)"; then
+  echo "PASS CP3 B1 metadata contract self-test"
+else
+  fail_line "CP3 B1 metadata contract self-test failed"
+  printf '%s\n' "$xi_meta_test_out" | sed 's/^/  /'
+fi
 
 section "seed ignore and .relver hygiene"
 SEED_IGNORE="$ROOT/v3/seed/.gitignore"
