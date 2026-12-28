@@ -263,8 +263,14 @@ if [ -d "$ROOT/v3/tests" ]; then
   for t in "$ROOT"/v3/tests/jit_*.lua; do
     [ -e "$t" ] || continue
     base="$(basename -- "$t")"
-    # jit_syntax_record/jit_telemetry intentionally print mode-specific summaries.
-    run_dual_file "v3/tests/$base" "$base" 0
+    compare=1
+    case "$base" in
+      jit_syntax_record.lua|jit_telemetry.lua)
+        # Explicit mode-specific allowlist: these two print per-mode stats/output.
+        compare=0
+        ;;
+    esac
+    run_dual_file "v3/tests/$base" "$base" "$compare"
   done
 fi
 
@@ -315,7 +321,7 @@ if [ "${V3_CHECK_LJ2:-0}" = 1 ]; then
   if [ -z "$LJ2_DIR" ]; then
     missing_external "luajit2 suite (expected V3_TESTS_DIR/luajit2_test/test.lua)"
   else
-    out="$(cd "$LJ2_DIR" && timeout 180 "$BIN" test.lua 2>&1)"; rc=$?
+    out="$(cd "$LJ2_DIR" && timeout 180 env LUA_PATH= LUA_INIT= "$BIN" test.lua 2>&1)"; rc=$?
     printf '%s\n' "$out" | tail -4
     if [ "$rc" -ne 0 ]; then
       echo "NOTE luajit2 suite failed"; fail=1
@@ -366,9 +372,9 @@ if [ "${V3_CHECK_PERF:-0}" = 1 ]; then
       for mode in jit joff; do
         t0=$(date +%s%N)
         if [ "$mode" = jit ]; then
-          timeout 120 "$BIN" "$bench" >/dev/null; rc=$?
+          timeout 120 env LUA_PATH= LUA_INIT= "$BIN" "$bench" >/dev/null; rc=$?
         else
-          timeout 120 "$BIN" -joff "$bench" >/dev/null; rc=$?
+          timeout 120 env LUA_PATH= LUA_INIT= "$BIN" -joff "$bench" >/dev/null; rc=$?
         fi
         t1=$(date +%s%N)
         echo "$b $mode $(( (t1-t0)/1000000 ))ms (rc=$rc)"
