@@ -265,6 +265,16 @@ int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
   hfn = funcV(tv);
   if (attach) {
     if (!L || !lj_xi_helper_prepare(L, hfn, &hxi)) return 0;
+#if LJ_HASJIT
+    /* Default-JIT root traces may already exist for a hot helper executed by
+    ** a caller/oracle. Flush them on sidecar attach and reclaim the detached
+    ** trace slot with official GC so the M8 candidate owns a single
+    ** loop-linked XI trace and no unrelated helper root trace. */
+    if (funcproto(hfn)->trace) {
+      lj_trace_flushproto(G(L), funcproto(hfn));
+      lj_gc_fullgc(L);
+    }
+#endif
   } else {
     if (!lj_xi_helper_check(hfn, &hxi)) return 0;
   }

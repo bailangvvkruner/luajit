@@ -4484,8 +4484,13 @@ static int xi_helper_proto_ok(GCproto *pt)
   if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
 		   PROTO_NOJIT|PROTO_ILOOP))
     return 0;
-  if (bc_op(proto_bc(pt)[0]) != BC_FUNCF)
-    return 0;
+  {
+    BCOp op0 = bc_op(proto_bc(pt)[0]);
+    /* The interpreter/default JIT may patch BC_FUNCF to its I/J variant.
+    ** Both are normalized to the same original fixed-arg entry opcode. */
+    if (op0 != BC_FUNCF && op0 != BC_IFUNCF && op0 != BC_JFUNCF)
+      return 0;
+  }
   return 1;
 }
 
