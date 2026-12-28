@@ -62,10 +62,10 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
 - 正确性门禁：`gate.sh` 串行、每进程/外层 timeout、输出校验；外部 arena
   `luajit3_test` 11/11、`luajit2_test` 508（报告值，按 `V3_CHECK_LJ2=1`）、
   `lua5.1_test` 既有 baseline `gc.lua` 失败，非本次回归。
-- 当前 M9 merged integration 树文件计数（`v3-integ` `a2b7c0db` tree `911e5f9e`；base `fc35335e` + 冻结 W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier `xi_ssa_m9_diff.lua`；W3 独立验证 PASS `d1ffb97d` 见 `XI_SSA_M9_PROOF.md`，lead 合并 `a2b7c0db` 并远程集成复核 PASS；历史 W2 候选单独计数 67/21/65/134/68×2=136；历史已验证 M8 合并树 66/20/64/132/67×2=134，历史候选单独 65/19/63/130/66×2=132；历史已验 M7 合并树 64/18/62/128/65×2=130，独立 proof 见 `XI_SSA_M7_PROOF.md`，M6 独立 proof 见 `XI_SSA_M6_PROOF.md`，M8 独立 proof 见 `XI_SSA_M8_PROOF.md`）：
-  `test/v3/*.lua` **68** 个（默认门禁 68×default/`-joff` =
-  136 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 66×2 = 132；
-  其中 `run_gc_tests.lua` 为包装器；含 22 个 XI 测试；
+- Post-M9 fix candidate-cycle 验证准备文件计数规划（branch `v3/x64-postm9-fix-verify`，base `4b43a13d`；候选 W2 冻结待完成，verification prep only，no PASS/merge/push acceptance recorded；新 namespace `v3/verify_postm9_fix/`、verifier diff `test/v3/xi_ssa_postm9_fix_diff.lua`、proof scaffold `XI_SSA_POSTM9_FIX_PROOF.md` `STATUS=PREP_PENDING` 已存在）：
+  `test/v3/*.lua` **70** 个（默认门禁 70×default/`-joff` =
+  140 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 68×2 = 136；
+  其中 `run_gc_tests.lua` 为包装器；含 24 个 XI 测试，新增候选 `xi_ssa_postm9_fix` 与 verifier `xi_ssa_postm9_fix_diff`；ASan selector 71 文件×2=142；历史 M9 merged integration 树计数保留 68/22/66/136/69×2=138，历史 W2 候选单独 67/21/65/134/68×2=136，历史已验证 M8 合并树 66/20/64/132/67×2=134，历史候选单独 65/19/63/130/66×2=132，历史已验 M7 合并树 64/18/62/128/65×2=130，独立 proof 见 `XI_SSA_M9_PROOF.md`/`XI_SSA_M8_PROOF.md`/`XI_SSA_M7_PROOF.md`/`XI_SSA_M6_PROOF.md`）：
   ASan selector 69 文件×2=138；历史 M8 合并树为 66/20/64/132/67×2=134，历史 M7 树计数为 64/18/62/128/65×2=130，历史 M6 树计数为 62/16/60/124/63×2=126）。`v3/tests/jit_*.lua` **9** 个×默认/`-joff`；selfhost **19** 个测试文件
   （16 guest + 3 host-only，含 `19_stack_tco.lua`）。确定性测试比较 default 与 `-joff` 输出，排除
   `pattern_redos.lua` 与两个计时基准。
