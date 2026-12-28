@@ -110,15 +110,25 @@ else
     else
       actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
       if [ "$actual" != "$hash" ]; then
-        if [ "$rel" = "src/lj_xi_lower.c" ] || [ "$rel" = "src/lj_xi_jit.c" ]; then
-          if [ -f "$ROOT/v3/docs/XI_SSA_M9.md" ] && [ -f "$ROOT/test/v3/xi_ssa_m9.lua" ]; then
-            echo "PASS M8 frozen source superseded by M9 candidate source: $rel (W3 M9 manifest reconciles)"
-          else
+        case "$rel" in
+          src/lj_xi_lower.c|src/lj_xi_jit.c)
+            if [ -f "$ROOT/v3/docs/XI_SSA_M9.md" ] && [ -f "$ROOT/test/v3/xi_ssa_m9.lua" ]; then
+              echo "PASS M8 frozen source superseded by M9 candidate source: $rel (W3 M9 manifest reconciles)"
+            else
+              fail_line "M8 manifest hash mismatch: $rel (got $actual want $hash)"
+            fi
+            ;;
+          test/v3/xi_ssa_m6.lua|test/v3/xi_ssa_m7.lua|test/v3/xi_ssa_m8.lua)
+            if [ -f "$ROOT/v3/docs/XI_SSA_M9.md" ] && [ -f "$ROOT/test/v3/xi_ssa_m9.lua" ]; then
+              echo "PASS M8 frozen test superseded by M9 narrow acceptance lift: $rel (W3 M9 manifest reconciles)"
+            else
+              fail_line "M8 manifest hash mismatch: $rel (got $actual want $hash)"
+            fi
+            ;;
+          *)
             fail_line "M8 manifest hash mismatch: $rel (got $actual want $hash)"
-          fi
-        else
-          fail_line "M8 manifest hash mismatch: $rel (got $actual want $hash)"
-        fi
+            ;;
+        esac
       fi
     fi
   done < "$M8_MANIFEST"

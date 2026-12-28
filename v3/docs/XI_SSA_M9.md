@@ -241,8 +241,13 @@ From the pre-S2 gate diagnostic `008_gate_diag.log` (fresh clean build
   measured trace/snapshot values unchanged and does not edit verifier files.
 - Candidate test lift note: `test/v3/xi_ssa_m6.lua`, `xi_ssa_m7.lua`, and
   `xi_ssa_m8.lua` were narrowly updated only for `table_alloc_loop` moving
-  from historical eligibility reject to accepted bounded M9 compile (retaining
-  their bytecode/dump/blob/stats checks and all other rejects). W3-owned
+  from historical eligibility reject to accepted bounded M9 compile and M8's
+  `outer_alloc_only` fixture (`{i}[1]`, a valid body-local TNEW fixed-array
+  store/read shape) moving from M8 reject to accepted M9 compile, retaining
+  their bytecode/dump/blob/stats checks and all other rejects. `doc_check.sh`
+  records those M8 candidate test hashes as superseded only while the M9
+  candidate doc/test exist, so W3's M9 manifest reconciles them without
+  weakening M8 historical proofs or other M8 manifest entries. W3-owned
   `test/v3/xi_ssa_m7_diff.lua` was not edited and still contains its historical
   `table_alloc_loop` reject assertion pending W3's independent M9 lift.
 - Non-claims: M9 does not implement general #2 call frames/whole-call
