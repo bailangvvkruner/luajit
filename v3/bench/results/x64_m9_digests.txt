@@ -19,9 +19,9 @@ eafbb73f5288b3ccc8d46152da924855a79b80d85e3ae8330eef1d7d21bc1ff7  /workspace/lua
 81ad911cfc71c855543374ecbaed5cc3e956729d5e8a04236e219f21c556f5ef  /workspace/luajit3/coord/x64/bench_logs/m9_timing.log
 8e261d7b6f7311ae3a2da397da8c547a7fd562890e097eb5e53948788fbe8592  /workspace/luajit3/coord/x64/bench_logs/m9_timing_host_after.log
 2a5d27a2801a1a3c289bea2155a6823fc70d2673cb6ed6f6155e1b377e4fb1bc  /workspace/luajit3/coord/x64/bench_logs/m9_timing_host_before.log
-# candidate/reference binaries (from m9_build.log / m9_ref_build.log)
-c767cb3a7fc7bea51fc3447b175791fbb694f8b9230dd506e0332e886c12bc79  remote:luajit3_x64_bench_m9/src/luajit (LuaJIT 2.1.1798374001)
-36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998  remote:luajit3_x64_bench_m9_ref/src/luajit (LuaJIT 2.1.1795877850)
+# candidate/reference binaries (from m9_build.log / m9_ref_build.log; remote workspaces retained):
+# c767cb3a7fc7bea51fc3447b175791fbb694f8b9230dd506e0332e886c12bc79  remote:luajit3_x64_bench_m9/src/luajit (LuaJIT 2.1.1798374001)
+# 36aa6b39cdb975aa1049a89bec3a8afdff45afcaa82347b33738a4c3f9791998  remote:luajit3_x64_bench_m9_ref/src/luajit (LuaJIT 2.1.1795877850)
 # retained M9 integration proof files (unchanged)
 046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962  v3/docs/XI_SSA_M9_PROOF.md
 8e10206bc659a30269e0c9e7c8124b82b9e73d6cc9f90a1fea980d5c88d92eb0  v3/verify_m9/frozen_candidate.sha256
