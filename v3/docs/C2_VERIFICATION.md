@@ -1,12 +1,25 @@
-# C2 independent verification harness (x64 XI-SSA M0–M5)
+# C2 independent verification harness (x64 XI-SSA; historical M0–M5 fuzz/checkhook scope)
 
 This document describes the independent C2 verification artifacts owned by
 `v3/verify_c2/`. They add verification coverage only; no production source,
-`test/v3/`, proof document, or existing verifier harness is modified. All
-runtime evidence is produced on remote x64 Linux inside Docker from a clean
+`test/v3/`, proof document, or existing per-slice verifier harness is modified.
+All runtime evidence is produced on remote x64 Linux inside Docker from a clean
 build; raw logs and digests live outside the repo under
 `/workspace/luajit3/coord/x64/c2_verify_logs/` and are summarized in
 `/workspace/luajit3/coord/x64/c2_verify.md`.
+
+**Scope limitation (current tree):** the reusable C2 randomized fuzzer and
+checkhook harness were written for the historical M0–M5 slices and still
+enumerate only those tests/shapes (`xi_ssa_diff`, `m0`, `m1`, `m2`, preload,
+`m3`–`m5`). They do **not** generate randomized M6–M9, effectful-call,
+general-allocation, or string (`CAT`/`LEN`) cases. Current M6–M9 verification
+uses the reusable per-slice W3 harnesses under `v3/verify_m6/`–`v3/verify_m9/`
+(especially `v3/verify_m9/remote_verify_core.sh`, `remote_probe.sh`,
+`trace_audit.lua`, `ir_metadata_audit.lua`, `source_docs_audit.sh`,
+`pre_s2_probe_audit.sh`, and `checkhook_gate.sh`), which run curated exact
+differential/trace/IR/checkhook/regression checks. Extending the C2 fuzzer and
+checkhook lists to M6–M9/general shapes remains a follow-up (audit RTE-07) and
+is not claimed here.
 
 ## 1. Randomized Lua-subset differential fuzzer
 
@@ -70,12 +83,14 @@ interpreter-only auto shapes; `FAIL` = differential mismatch on an eligible
 path, unexpected trace-shape rejection, unexpected negative acceptance, or
 any stats/bytecode/dump/trace invariant failure.
 
-Limits: the generator covers only the documented XI M0–M5 accepted subset
-(plus explicit negative probes), not full Lua. It does not generate numeric
-`for`, `^`, `//`, bit ops, varargs, globals, string concat/`LEN`, method
-calls, coroutines, FFI, metamethod *execution* within XI, or arbitrary
-programs; metatables exercise guard fallback to original bytecode. It checks
-semantic parity and contract invariants, not performance.
+Limits: the generator covers only the documented historical XI M0–M5 accepted
+subset (plus explicit negative probes), not full Lua. It does not generate
+numeric `for`, `^`, `//`, bit ops, varargs, globals, string concat/`LEN`,
+method calls, coroutines, FFI, metamethod *execution* within XI, arbitrary
+programs, or randomized M6–M9 call/allocation/table-store/coercion shapes;
+metatables exercise guard fallback to original bytecode. It checks semantic
+parity and contract invariants, not performance. M6–M9 coverage in the current
+tree is the deterministic W3 per-slice harness set, not this C2 fuzzer.
 
 ## 2. Strict zero-UB / sanitizer gate
 
@@ -102,8 +117,8 @@ semantic parity and contract invariants, not performance.
 `C2_UB_SCOPE=xi` (default) runs `_verify_selftest`, all
 `test/v3/xi_ssa_*.lua` tests default and `-joff`, the existing read-only
 `v3/verify_m5/ir_metadata_audit.lua` (both modes) and `trace_audit.lua`
-(default only; it requires JIT enabled), and the fuzz corpus default and
-`-joff`. `C2_UB_SCOPE=all` runs the bounded whole-tree `test/v3` probe on the
+(default only; it requires JIT enabled), and the historical M0–M5 fuzz corpus
+default and `-joff` (it does not add randomized M6–M9 generators). `C2_UB_SCOPE=all` runs the bounded whole-tree `test/v3` probe on the
 same built binary (benchmarks and CLI/linter entry scripts skipped, matching
 `v3/scripts/asan.sh`). The gate fails on any nonzero test exit or any UBSan
 `runtime error:` in strict mode; the recover baseline reports total and
@@ -114,10 +129,15 @@ from XI-scope strict results; no failure is hidden or reclassified as pass.
 ## 3. Checkhook build/test gate
 
 `v3/verify_c2/checkhook_gate.sh` builds an independent static copy with
-`XCFLAGS="-DLUAJIT_ENABLE_CHECKHOOK"` and runs selftest, the implementation
-and verifier XI tests default/`-joff` (`xi_ssa_m0/m1/m2/preload/m3/m4/m5`,
-`xi_ssa_m3/m4/m5_diff`), the fuzz corpus default/`-joff`, and
-`v3/verify_c2/checkhook_probe.lua`. The probe compares line/count hook hit
+`XCFLAGS="-DLUAJIT_ENABLE_CHECKHOOK"` and runs selftest, the historical
+implementation and verifier XI tests default/`-joff`
+(`xi_ssa_m0/m1/m2/preload/m3/m4/m5`, `xi_ssa_m3/m4/m5_diff` only — not
+M6–M9), the fuzz corpus default/`-joff`, and
+`v3/verify_c2/checkhook_probe.lua`. The separate W3 per-slice gates
+`v3/verify_m6/checkhook_gate.sh`–`v3/verify_m9/checkhook_gate.sh` cover the
+current M6–M9 test/diff/probe sets; M9 also asserts positive hook hit counts
+for plain interpreter/default-JIT/XI interpreter paths while recording
+`xi_jit` hits honestly (no in-mcode hook claim). The probe compares line/count hook hit
 counts on plain interpreter, plain default-JIT, and an XI-built loop trace
 for the same source; `LUAJIT_ENABLE_CHECKHOOK` is a compile-time switch in
 `lj_record.c` that skips the hookmask guard for XI-handled root traces, so
@@ -145,23 +165,43 @@ python3 .../owbuild.py run --name luajit3_x64_c2_verify --no-kvm -- \
   bash -lc 'cd /workspace && timeout 900 bash v3/verify_c2/remote_checkhook.sh'
 ```
 
-`v3/verify_c2/frozen_tree.sha256` records the reviewed base tree and harness
-blobs checked fail-closed by `remote_build.sh`. Remote temporary build/test
-directories are under `/tmp/lj3_c2_*` and removed by the scripts; the
-container is cleaned by `owbuild.py run --rm` and final cleanup is verified
-with `NO_MATCHING_CONTAINERS`.
+`v3/verify_c2/frozen_tree.sha256` is the default **current-tree snapshot**
+manifest of listed C2 harness/source/test/doc blobs, refreshed for the current
+tree by the verifier-fix pass; it is not a historical M0–M5 candidate freeze
+and does not claim those old blobs. `remote_build.sh` checks the selected
+manifest fail-closed with `sha256sum -c` and exits nonzero on any missing,
+empty, tampered, or missing-entry manifest result, even when the build itself
+succeeds (`BUILD_RC=0`); manifest failure is never masked by `BUILD_RC`.
+For a per-candidate/frozen run, pass an explicit candidate manifest as the
+first argument or via `C2_MANIFEST=/path/to/frozen.sha256` and record its
+digest with the candidate evidence. `v3/verify_c2/manifest_failclosed_test.sh`
+is the verifier-owned positive/negative test using temporary copies and a stub
+`make` (tampered entry, missing entry, missing manifest file must exit
+nonzero; current manifest and fresh temp manifest must pass). Remote temporary
+build/test directories are under `/tmp/lj3_c2_*` and removed by the scripts;
+the container is cleaned by `owbuild.py run --rm` and final cleanup is
+verified with `NO_MATCHING_CONTAINERS`.
 
 ## 5. Honest limits
 
-- The fuzzer uses a restricted generator, not full Lua grammar; it can miss
-  unsupported-opcode interactions or deep CFG errors outside its templates.
+- The fuzzer uses a restricted historical M0–M5 generator, not full Lua
+  grammar; it can miss unsupported-opcode interactions or deep CFG errors
+  outside its templates, and it has no randomized M6–M9/general-shape family
+  (RTE-07 follow-up; not claimed).
 - Fuzz case counts are bounded (default 330 small cases plus extra seeded
   subset); they are evidence, not a formal soundness proof.
 - Strict UBSan covers compiled C code reachable from the XI scope/fuzz
   corpus; JIT/DynASM-generated machine code is not instrumented and is
   outside UBSan coverage. Whole-tree strict mode may expose historical
   recover-mode core diagnostics; those are reported, not suppressed.
-- Checkhook build verifies compile/runtime/test behavior and probes hook
-  visibility; it does not claim checkhook-aware XI trace instrumentation.
+- The C2 checkhook build/gate verifies compile/runtime/test behavior and
+  probes hook visibility for its historical M0–M5 set; it does not run M6–M9
+  tests and does not claim checkhook-aware XI trace instrumentation. Current
+  M6–M9 checkhook coverage is the separate W3 per-slice gate set; M7/M8 gates
+  now fail closed when a required test/diff file is missing.
+- The manifest refresh and negative shell tests in this verifier-fix pass are
+  static/temporary-copy checks; no local compile, remote build, or new remote
+  runtime evidence was produced here. Historical C2/M9 logs and proofs are
+  preserved unchanged.
 - All runtime/clean-build evidence is remote x64 Linux Docker only; no
   ARM64/RV64, QEMU, or performance claim is made.

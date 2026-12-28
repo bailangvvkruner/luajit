@@ -84,31 +84,55 @@ else
 fi
 if [ -f v3/verify_m8/trace_audit.lua ]; then
   run "m8 historical trace_audit regression" "$LJ" v3/verify_m8/trace_audit.lua
+else
+  echo "FAIL missing required historical audit v3/verify_m8/trace_audit.lua"
+  fail=1
 fi
 if [ -f v3/verify_m8/ir_metadata_audit.lua ]; then
   run "m8 historical ir_metadata_audit regression" \
     "$LJ" v3/verify_m8/ir_metadata_audit.lua
+else
+  echo "FAIL missing required historical audit v3/verify_m8/ir_metadata_audit.lua"
+  fail=1
 fi
 if [ -f v3/verify_m7/trace_audit.lua ]; then
   run "m7 historical trace_audit regression" "$LJ" v3/verify_m7/trace_audit.lua
+else
+  echo "FAIL missing required historical audit v3/verify_m7/trace_audit.lua"
+  fail=1
 fi
 if [ -f v3/verify_m7/ir_metadata_audit.lua ]; then
   run "m7 historical ir_metadata_audit regression" \
     "$LJ" v3/verify_m7/ir_metadata_audit.lua
+else
+  echo "FAIL missing required historical audit v3/verify_m7/ir_metadata_audit.lua"
+  fail=1
 fi
 if [ -f v3/verify_m6/trace_audit.lua ]; then
   run "m6 historical trace_audit regression" "$LJ" v3/verify_m6/trace_audit.lua
+else
+  echo "FAIL missing required historical audit v3/verify_m6/trace_audit.lua"
+  fail=1
 fi
 if [ -f v3/verify_m6/ir_metadata_audit.lua ]; then
   run "m6 historical ir_metadata_audit regression" \
     "$LJ" v3/verify_m6/ir_metadata_audit.lua
+else
+  echo "FAIL missing required historical audit v3/verify_m6/ir_metadata_audit.lua"
+  fail=1
 fi
 if [ -f v3/verify_m5/trace_audit.lua ]; then
   run "m5 historical trace_audit regression" "$LJ" v3/verify_m5/trace_audit.lua
+else
+  echo "FAIL missing required historical audit v3/verify_m5/trace_audit.lua"
+  fail=1
 fi
 if [ -f v3/verify_m5/ir_metadata_audit.lua ]; then
   run "m5 historical ir_metadata_audit regression" \
     "$LJ" v3/verify_m5/ir_metadata_audit.lua
+else
+  echo "FAIL missing required historical audit v3/verify_m5/ir_metadata_audit.lua"
+  fail=1
 fi
 if [ "$fail" -eq 0 ]; then
   echo "PASS xi_m9_verify_core failures=0"

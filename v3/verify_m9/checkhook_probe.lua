@@ -74,6 +74,10 @@ end
 local bad = 0
 for _, r in ipairs(results) do
   if not r.exact then bad = bad + 1 end
+  if r.mode ~= "xi_jit" and not (r.hits > 0) then
+    print("FAIL M9_CHECKHOOK_ZERO_HITS", r.mode, r.kind, "hits=" .. r.hits)
+    bad = bad + 1
+  end
 end
 print("M9_CHECKHOOK_SUMMARY", "checks=" .. #results, "failures=" .. bad)
 if bad == 0 then
