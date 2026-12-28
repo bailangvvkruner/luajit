@@ -9,7 +9,9 @@
 # seed ELF links only libc and runs without any host LuaJIT runtime/child.
 #
 # Environment:
-#   LUAJIT (host binary), SEED_BIN, SEED_ASAN_BIN
+#   LUAJIT (host binary), SEED_BIN (default $WORK/lj3_seed),
+#   SEED_ASAN_BIN (default $WORK/lj3_seed_asan),
+#   SEED_GEN (default $WORK/generated_guest.c; explicit paths are preserved)
 #   SEED_GUEST (default v3/seed/guest.lua)
 #   SEED_ALT_GUEST (default v3/seed/guest_alt.lua)
 #   SEED_VECTORS, SEED_ALT_VECTORS
@@ -37,8 +39,9 @@ cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT HUP INT TERM
 
 LUAJIT="${LUAJIT:-$ROOT/src/luajit}"
-BIN="${SEED_BIN:-$ROOT/v3/seed/lj3_seed}"
-ASAN_BIN="${SEED_ASAN_BIN:-$ROOT/v3/seed/lj3_seed_asan}"
+DEFAULT_GEN="${SEED_GEN:-$WORK/generated_guest.c}"
+BIN="${SEED_BIN:-$WORK/lj3_seed}"
+ASAN_BIN="${SEED_ASAN_BIN:-$WORK/lj3_seed_asan}"
 DEFAULT_GUEST="${SEED_GUEST:-$ROOT/v3/seed/guest.lua}"
 ALT_GUEST="${SEED_ALT_GUEST:-$ROOT/v3/seed/guest_alt.lua}"
 RUN_TIMEOUT="${SEED_RUN_TIMEOUT:-15}"
@@ -208,31 +211,31 @@ pass "generator rejects malformed/unsupported/out-of-subset input cleanly (no st
 # ---------------------------------------------------------------------------
 # 2. Standalone build, deterministic rebuild, C-only, failure cleanup
 # ---------------------------------------------------------------------------
-rm -f "$BIN" "$ROOT/v3/seed/generated_guest.c"
-rm -f "$ROOT/v3/seed/generated_guest.c.tmp"
+rm -f "$BIN" "$DEFAULT_GEN"
+rm -f "$DEFAULT_GEN.tmp"
 DIRECT_PROG="$WORK/direct_default.vmprog"
 run_cmd "$GEN_TIMEOUT" "$WORK/direct_prog.log" env LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 \
   "$LUAJIT" "$ROOT/v3/seed/ssa2c.lua" "$DEFAULT_GUEST" "$DIRECT_PROG" ||
   fail "direct default program generation"
 run_cmd "$BUILD_TIMEOUT" "$WORK/build.log" env \
   SEED_REGEN=1 LUAJIT="$LUAJIT" SEED_GUEST="$DEFAULT_GUEST" \
-  SEED_GEN="$ROOT/v3/seed/generated_guest.c" SEED_BIN="$BIN" \
+  SEED_GEN="$DEFAULT_GEN" SEED_BIN="$BIN" \
   SEED_PROG="$WORK/build_default.vmprog" \
   "$ROOT/v3/scripts/seed_build.sh" || fail "standalone seed build"
 [ -x "$BIN" ] || fail "standalone binary not produced: $BIN"
 [ -s "$WORK/build_default.vmprog" ] || fail "SEED_PROG program file not produced"
 cmp -s "$DIRECT_PROG" "$WORK/build_default.vmprog" || fail "SEED_PROG output differs from direct generator program"
-cmp -s "$GEN1" "$ROOT/v3/seed/generated_guest.c" || fail "build script generated C differs from direct generator output"
+cmp -s "$GEN1" "$DEFAULT_GEN" || fail "build script generated C differs from direct generator output"
 pass "standalone build (host generator -> deterministic generic guest data + LJ3VM program -> system C compiler, no LuaJIT link)"
 
 cp "$BIN" "$WORK/bin1"
 run_cmd "$BUILD_TIMEOUT" "$WORK/rebuild.log" env \
   SOURCE_DATE_EPOCH=1700000000 SEED_REGEN=1 LUAJIT="$LUAJIT" \
-  SEED_GUEST="$DEFAULT_GUEST" SEED_GEN="$ROOT/v3/seed/generated_guest.c" \
+  SEED_GUEST="$DEFAULT_GUEST" SEED_GEN="$DEFAULT_GEN" \
   SEED_BIN="$BIN" SEED_PROG="$WORK/rebuild_default.vmprog" \
   "$ROOT/v3/scripts/seed_build.sh" || fail "standalone rebuild"
 cmp -s "$WORK/bin1" "$BIN" || fail "standalone binary is not byte-deterministic across clean rebuilds/epochs"
-cmp -s "$GEN1" "$ROOT/v3/seed/generated_guest.c" || fail "generated C changed across epochs/rebuild"
+cmp -s "$GEN1" "$DEFAULT_GEN" || fail "generated C changed across epochs/rebuild"
 cmp -s "$DIRECT_PROG" "$WORK/rebuild_default.vmprog" || fail "program binary changed across epochs/rebuild"
 BIN_SHA="$(sha256sum "$BIN" | awk '{print $1}')"
 BIN_SIZE="$(wc -c < "$BIN" | tr -d ' ')"
@@ -241,7 +244,7 @@ pass "deterministic rebuild: sha256=$BIN_SHA size=$BIN_SIZE bytes"
 # C-only build without any host LuaJIT binary.
 run_cmd "$BUILD_TIMEOUT" "$WORK/conly.log" env \
   SEED_REGEN=0 LUAJIT=/nonexistent/luajit \
-  SEED_GEN="$ROOT/v3/seed/generated_guest.c" SEED_BIN="$WORK/lj3_seed_conly" \
+  SEED_GEN="$DEFAULT_GEN" SEED_BIN="$WORK/lj3_seed_conly" \
   "$ROOT/v3/scripts/seed_build.sh" || fail "C-only SEED_REGEN=0 build"
 cmp -s "$BIN" "$WORK/lj3_seed_conly" || fail "C-only build binary differs from normal build"
 pass "C-only build with nonexistent host LuaJIT matches ELF"
@@ -419,7 +422,7 @@ if command -v strace >/dev/null 2>&1; then
 fi
 
 # Runtime source audit.
-RUNTIME_FILES="$ROOT/v3/kernel/kabi.h $ROOT/v3/kernel/kinternal.h $ROOT/v3/kernel/kops.c $ROOT/v3/kernel/kstate.c $ROOT/v3/kernel/kstr.c $ROOT/v3/kernel/ktab.c $ROOT/v3/kernel/kfunc.c $ROOT/v3/seed/seed_main.c $ROOT/v3/seed/vm_engine.c $ROOT/v3/seed/vm_engine.h $ROOT/v3/seed/vm_guest.h $ROOT/v3/seed/vm_loader.c $ROOT/v3/seed/vm_loader.h $ROOT/v3/seed/generated_guest.c"
+RUNTIME_FILES="$ROOT/v3/kernel/kabi.h $ROOT/v3/kernel/kinternal.h $ROOT/v3/kernel/kops.c $ROOT/v3/kernel/kstate.c $ROOT/v3/kernel/kstr.c $ROOT/v3/kernel/ktab.c $ROOT/v3/kernel/kfunc.c $ROOT/v3/seed/seed_main.c $ROOT/v3/seed/vm_engine.c $ROOT/v3/seed/vm_engine.h $ROOT/v3/seed/vm_guest.h $ROOT/v3/seed/vm_loader.c $ROOT/v3/seed/vm_loader.h $DEFAULT_GEN"
 if grep -Eq '#include[[:space:]]*["<](lua\.h|lauxlib\.h|lualib\.h|lj_(obj|str|tab|gc|parse|vm|bc|func|dispatch|state|api|lex|load|prof|trace|ircall|asm)[A-Za-z0-9_]*\.h)' $RUNTIME_FILES; then
   fail "runtime kernel/seed/engine sources include host LuaJIT headers"
 fi
@@ -430,7 +433,7 @@ SPAWN_RE='(^|[^A-Za-z0-9_])(system|popen|execl|execle|execlp|execv|execve|execvp
 if grep -En "$SPAWN_RE" $RUNTIME_FILES; then
   fail "runtime kernel/seed/engine sources call spawn/dlopen API"
 fi
-if grep -Eq 'printf|puts|fwrite' "$ROOT/v3/seed/generated_guest.c"; then
+if grep -Eq 'printf|puts|fwrite' "$DEFAULT_GEN"; then
   fail "generated guest data C contains output/printf calls"
 fi
 if grep -q 'case VM_OP_CALLM' "$ROOT/v3/seed/vm_engine.c" && \
@@ -908,7 +911,7 @@ if [ "${SEED_CHECK_ASAN:-0}" = "1" ]; then
   rm -f "$ASAN_BIN"
   run_cmd "$BUILD_TIMEOUT" "$WORK/asan_build.log" env \
     SEED_REGEN=0 SEED_ASAN=1 LUAJIT=/nonexistent/luajit \
-    SEED_GEN="$ROOT/v3/seed/generated_guest.c" SEED_BIN="$ASAN_BIN" \
+    SEED_GEN="$DEFAULT_GEN" SEED_BIN="$ASAN_BIN" \
     "$ROOT/v3/scripts/seed_build.sh" || fail "ASan/UBSan build"
   [ -x "$ASAN_BIN" ] || fail "ASan/UBSan binary not produced"
   if ldd "$ASAN_BIN" 2>&1 | grep -Eqi 'luajit|liblua'; then

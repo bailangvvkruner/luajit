@@ -1,0 +1,18 @@
+# Seed-generated and build outputs (untracked; never commit).
+generated_guest*.c
+generated_guest*.c.tmp
+generated_guest_meta.c
+generated_guest_meta.c.tmp
+generated_guest*.vmprog
+generated_guest*.vmprog.tmp
+generated_guest*.lj3vm
+generated_guest*.lj3vm.tmp
+generated_seed*.c
+generated_seed*.c.tmp
+lj3_seed
+lj3_seed_asan
+*.o
+
+# Deliberately do not ignore .relver: the repo-root .relver is the tracked
+# git-archive template $Format:%ct$ (export-subst in .gitattributes), not a
+# generated numeric artifact. Only numeric/materialized .relver is forbidden.
