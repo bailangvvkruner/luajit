@@ -125,7 +125,7 @@ ckgrep "eligibility recomputed on preload" src/lj_xi_lower.c '!xi_compute_eligib
 ckgrep "M2 handles XI_OP_CALL explicitly" src/lj_xi.c 'XI_OP_CALL'
 ckgrep "M2 keeps strict nested failure sentinel" src/lj_xi.c 'XI_EXEC_FALLBACK'
 ckeq "lj_xi.c contains no added lua_call/VM re-entry (only original fallback)" \
-  "$(grep -c 'lua_call' src/lj_xi.c)" "1"
+  "$(grep -Ec 'lua_call[[:space:]]*\(' src/lj_xi.c)" "1"
 cknogrep "M2 has no custom metamethod/error dispatch" src/lj_xi.c 'lj_meta_(arith|comp|cat|len)|lj_meta_call'
 cknogrep "M2 has no custom string parser" src/lj_xi.c 'strtod|strtof|strtoul|strtol|atof|sscanf|str2num_custom|manual_str'
 ckgrep "lowerer recognizes GETUPVAL/CALL outer shape" src/lj_xi_lower.c 'XI_OP_GETUPVAL'

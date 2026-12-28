@@ -19,8 +19,8 @@ local jit_on = jitmod.status()
 -- all non-widened assertions below keep their substantive coverage, the
 -- historic positive blocks remain intact, and the initial string-load
 -- arithmetic outcome is lifted to the pre-registered M7 accepted-trace gate.
-local M5_ERR = "XI IR is not eligible for M7 coercion/table-store loop JIT"
-local PROTO_ERR = "prototype has unsupported flags for M7 JIT"
+local M5_ERR = "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT"
+local PROTO_ERR = "prototype has unsupported flags for M8 JIT"
 
 local checks, failures = 0, 0
 local printed_fail = 0

@@ -77,7 +77,15 @@ exact_field() { # key value
 }
 
 echo "=== pre-S2 probe evidence: $EVIDENCE ==="
-exact_field source W2-PRE-S2-PROBE
+# Provenance accepts the W2 schema label or W3's independent exact-candidate
+# rerun label; all observed evidence fields below remain exact/fail-closed.
+src=$(grep -E '^source=' "$EVIDENCE" | tail -n 1 | cut -d= -f2-)
+src_count=$(grep -cE '^source=' "$EVIDENCE" || true)
+ckeq "pre-S2 source single field" "$src_count" "1"
+CHECKS=$((CHECKS + 1))
+if [ "$src" != "W2-PRE-S2-PROBE" ] && [ "$src" != "W3-PRE-S2-PROBE" ]; then
+  FAIL=$((FAIL + 1)); echo "FAIL: pre-S2 source got=$src want=W2-PRE-S2-PROBE|W3-PRE-S2-PROBE"
+fi
 exact_field clean_build ok
 exact_field build_rc 0
 exact_field build_warnings 0

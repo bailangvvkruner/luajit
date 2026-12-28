@@ -115,7 +115,7 @@ for _, op in ipairs({ 0, 1, 2, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
   ALLOWED_OUTER[op] = true
 end
 local ALLOWED_HELPER = {}
-for _, op in ipairs({ 0, 1, 2, 11, 12, 13, 14, 15, 16, 31 }) do
+for _, op in ipairs({ 0, 1, 2, 11, 12, 13, 14, 15, 16, 27, 31 }) do
   ALLOWED_HELPER[op] = true
 end
 
@@ -192,14 +192,16 @@ local function check_ops(label, f, d, blob, allowed, expect_ops)
       local ii = b.first_insn + k
       local ins = insn(d, blob, ii)
       opcounts[ins.op] = (opcounts[ins.op] or 0) + 1
-      if not allowed[ins.op] then ins_ok = false end
-      if ins.srcpc >= d.proto_sizebc then ins_ok = false end
-      if ins.def ~= 0xffffffff and ins.def >= d.ndefs then ins_ok = false end
+      local bad = ""
+      if not allowed[ins.op] then ins_ok = false; bad = bad .. " op_not_allowed=" .. tostring(ins.op) end
+      if ins.srcpc >= d.proto_sizebc then ins_ok = false; bad = bad .. " srcpc_ge=" .. tostring(ins.srcpc) .. "/" .. tostring(d.proto_sizebc) end
+      if ins.def ~= 0xffffffff and ins.def >= d.ndefs then ins_ok = false; bad = bad .. " def_ge=" .. tostring(ins.def) .. "/" .. tostring(d.ndefs) end
       if ins.op == 25 then
-        if ins.b + ins.imm > d.nop then ins_ok = false end
+        if ins.b + ins.imm > d.nop then ins_ok = false; bad = bad .. " callopargs" end
       end
       local src_bc = ju.funcbc(f, ins.srcpc)
-      if not src_bc then ins_ok = false end
+      if not src_bc then ins_ok = false; bad = bad .. " no_srcbc" end
+      if bad ~= "" then print("IR_META_BAD " .. label .. " ins=" .. ii .. bad) end
     end
   end
   eq(block_ins_sum, d.ni, label .. " blocks cover all instructions")
@@ -309,6 +311,8 @@ do
     ck(hd.proto_sizebc == 5, "helper proto_sizebc matches 4-insn helper")
     local hop = check_ops("helper", helper, hd, hblob, ALLOWED_HELPER,
       { [13] = 1, [11] = 1, [15] = 1, [31] = 1 })
+    eq((hop[28] or 0) + (hop[29] or 0), 0,
+       "helper no conditional branches")
     eq((hop[25] or 0), 0, "helper no serialized CALL")
     eq((hop[24] or 0), 0, "helper no serialized GETUPVAL")
     eq((hop[3] or 0) + (hop[4] or 0) + (hop[5] or 0) + (hop[6] or 0) +

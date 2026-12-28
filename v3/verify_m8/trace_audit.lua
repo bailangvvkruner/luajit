@@ -28,6 +28,10 @@ local function expect(got, want, label)
   return ck(got == want, label .. ": got " .. tostring(got) ..
                            " want " .. tostring(want))
 end
+-- Verifier harness helpers must never enter default-JIT traces; otherwise
+-- repeated expect() calls can compile an unrelated return trace and violate
+-- the audit's own "only the M8 root loop trace" expectation.
+jitmod.off(ck); jitmod.off(expect)
 local function load_mod()
   local m = assert(loadfile("v3/bench/call_helper_loop.lua"))()
   jitmod.off(m.make_args); jitmod.off(m.expected)
@@ -215,16 +219,19 @@ local function audit_m8_trace(f, trace, ti, orig_bc, loop_pc, label)
     end
   end
   ck(uload_ok, label .. " ULOAD consumes guarded UREFC")
+  local function is_const_ref(idx)
+    if type(idx) ~= "number" or idx >= 0 then return false end
+    local k = ju.tracek(trace, idx)
+    return k ~= nil
+  end
   for _, ei in ipairs(eq_indices) do
     local a, b = resolve(ir[ei].op1), resolve(ir[ei].op2)
     local al = a and ir[a]
     local bl = b and ir[b]
     local one_uload = (al and al.op == 68 and al.guard and al.base == 8) or
                       (bl and bl.op == 68 and bl.guard and bl.base == 8)
-    local other = nil
-    if al and al.op == 68 then other = bl else other = al end
-    local other_const = other and ir[other] and
-      ir[other].op >= 22 and ir[other].op <= 30
+    local other_ref = (al and al.op == 68) and ir[ei].op2 or ir[ei].op1
+    local other_const = is_const_ref(other_ref)
     if not (one_uload and other_const) then eq_ok = false end
   end
   ck(eq_ok, label .. " EQ guard compares runtime ULOAD closure with kfunc constant")
@@ -346,8 +353,8 @@ local function warm_build(label)
          label .. " compile attempts stable after warm")
   expect(js1.compile_rejections, js0.compile_rejections,
          label .. " compile rejections stable after warm")
-  ck(ju.stats().compiled == c0 + 1,
-     label .. " exactly one compiled root trace")
+  expect(ju.stats().compiled, c0 + 1,
+         label .. " exactly one compiled root trace")
   local jst = ju.stats()
   expect(jst.aborted, 0, label .. " default-JIT aborted=0")
   expect(jst.blacklisted, 0, label .. " default-JIT blacklisted=0")
@@ -381,8 +388,8 @@ do
   local js = xi.jit.stats()
   expect(js.trace_built, 1, "call_helper one trace built")
   expect(js.trace_aborts, 0, "call_helper zero trace aborts")
-  ck(ju.stats().compiled == c0 + 1,
-     "call_helper no side/new traces after big calls")
+  expect(ju.stats().compiled, c0 + 1,
+         "call_helper no side/new traces after big calls")
   expect(ju.funcinfo(f).trace, trace,
          "call_helper root trace stays attached")
   expect(string.dump(f), dump0, "call_helper dump stable after big calls")
