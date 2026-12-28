@@ -1,0 +1,59 @@
+# LuaJIT v3 XI-SSA M9 frozen candidate manifest path policy (PREP).
+# Approved base: fc35335e1737dede025a9a77ef3993459f2ebd27 (v3-integ).
+# The M9 candidate SHA is pending freeze; this policy is fixed before freeze.
+# Manifest entries are limited to frozen candidate-owned paths below.
+# Shared combined-tree count docs and v3/scripts/doc_check.sh are reconciled by
+# W3 on the verifier branch and MUST NOT appear in the candidate manifest.
+# The immutable gate workload v3/bench/table_alloc_loop.lua (base SHA-256
+# 11ad5d090a98f28ff2dd188270a7ef32e6338fb25faa0eb8184ff7554b69820e) is
+# checked by source_docs_audit.sh and must not appear in the candidate manifest.
+# Any verifier-owned harness/proof/verify_m9/verify_m8/coord path is forbidden.
+# Production source boundary is strictly src/lj_xi_lower.c + src/lj_xi_jit.c;
+# src/lj_xi.c, src/lj_xi.h, serializer, recorder, trace, snap/sink/optimizer/
+# assembler/GC/VM/core files remain unchanged from base.
+
+[required_core]
+src/lj_xi.h
+src/lj_xi.c
+src/lj_xi_lower.c
+src/lj_xi_ser.c
+src/lj_xi_jit.c
+src/lj_record.c
+src/lj_trace.c
+src/lj_jit.h
+src/Makefile.dep
+
+[required_candidate]
+test/v3/xi_ssa_m3.lua
+test/v3/xi_ssa_m4.lua
+test/v3/xi_ssa_m5.lua
+test/v3/xi_ssa_m6.lua
+test/v3/xi_ssa_m7.lua
+test/v3/xi_ssa_m8.lua
+test/v3/xi_ssa_m9.lua
+v3/docs/XI_SSA_M3.md
+v3/docs/XI_SSA_M4.md
+v3/docs/XI_SSA_M5.md
+v3/docs/XI_SSA_M6.md
+v3/docs/XI_SSA_M7.md
+v3/docs/XI_SSA_M8.md
+v3/docs/XI_SSA_M9.md
+
+[allowed_optional_candidate]
+test/v3/xi_ssa_m0.lua
+test/v3/xi_ssa_m1.lua
+test/v3/xi_ssa_m2.lua
+test/v3/xi_ssa_preload.lua
+
+[forbidden_verifier_owned]
+test/v3/xi_ssa_m3_diff.lua
+test/v3/xi_ssa_m4_diff.lua
+test/v3/xi_ssa_m5_diff.lua
+test/v3/xi_ssa_m6_diff.lua
+test/v3/xi_ssa_m7_diff.lua
+test/v3/xi_ssa_m8_diff.lua
+test/v3/xi_ssa_m9_diff.lua
+v3/verify_m8/
+v3/verify_m9/
+v3/docs/XI_SSA_M8_PROOF.md
+v3/docs/XI_SSA_M9_PROOF.md

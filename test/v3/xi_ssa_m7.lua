@@ -1840,11 +1840,35 @@ do
     eq(xi.jit.stats().compile_rejections, js0.compile_rejections + 1,
        "mixed_workload rejection counted")
   end
-  for _, name in ipairs({ "table_alloc_loop", "string_ops_loop" }) do
-    local mod = assert(loadfile("v3/bench/" .. name .. ".lua"))()
+  do
+    local mod = assert(loadfile("v3/bench/string_ops_loop.lua"))()
     local w, err = xi.jit.compile(mod.fn)
     check(w == nil and type(err) == "string" and #err > 0,
-          name .. " remains rejected: " .. tostring(err))
+          "string_ops_loop remains rejected: " .. tostring(err))
+  end
+  do
+    -- M9 lift: table_alloc_loop moved from historical M7 eligibility reject
+    -- to the accepted bounded M9 body-local TNEW slice; M7 coercion coverage
+    -- and full M9 gate ownership remain in their own tests.
+    local mod = assert(loadfile("v3/bench/table_alloc_loop.lua"))()
+    local bc0 = bc_snapshot(mod.fn)
+    local dump0 = string.dump(mod.fn)
+    local blob0 = xi.dump(mod.fn)
+    local js0 = xi.jit.stats()
+    local w, err = xi.jit.compile(mod.fn)
+    check(w ~= nil and err == nil,
+          "table_alloc_loop accepted under M9: " .. tostring(err))
+    local js1 = xi.jit.stats()
+    eq(js1.compile_attempts, js0.compile_attempts + 1,
+       "table_alloc_loop M9 compile attempts")
+    eq(js1.compile_rejections, js0.compile_rejections,
+       "table_alloc_loop M9 compile rejections unchanged")
+    eq(js1.trace_built, js0.trace_built,
+       "table_alloc_loop M9 compile builds no trace")
+    check(bc_equal(bc_snapshot(mod.fn), bc0),
+          "table_alloc_loop M9 bytecode stable at compile")
+    check(string.dump(mod.fn) == dump0, "table_alloc_loop M9 dump stable")
+    check(xi.dump(mod.fn) == blob0, "table_alloc_loop M9 blob stable")
   end
   do
     local mod = assert(loadfile("v3/bench/call_helper_loop.lua"))()

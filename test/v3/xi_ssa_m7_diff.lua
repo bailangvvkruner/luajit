@@ -1821,7 +1821,37 @@ do
     print("ACCEPT\t" .. label .. "\tM8_PURE_HELPER")
   end
   local allocmod = assert(loadfile("v3/bench/table_alloc_loop.lua"))()
-  reject_fn("table_alloc_loop", allocmod.fn, M7_ERR)
+  do
+    -- M9 lift: table_alloc_loop moved from historical M7 reject to the
+    -- accepted M9 body-local TNEW fixed-array raw-access gate; preserve
+    -- bytecode/dump/stats checks (full differential coverage is in
+    -- verifier-owned xi_ssa_m9_diff.lua and candidate xi_ssa_m9.lua).
+    local label = "table_alloc_loop"
+    local bc0, dump0 = bc_list(allocmod.fn), dump_bytes(allocmod.fn)
+    local blob0 = xi.dump(allocmod.fn)
+    local js0 = jit_snapshot()
+    local w, err = xi.jit.compile(allocmod.fn)
+    local js1 = jit_snapshot()
+    verify(w ~= nil, "accept " .. label .. " wrapper")
+    verify(err == nil, "accept " .. label .. " no error")
+    verify(js1.compile_attempts == js0.compile_attempts + 1,
+           "accept " .. label .. " compile attempts")
+    verify(js1.compile_rejections == js0.compile_rejections,
+           "accept " .. label .. " compile rejections unchanged")
+    verify(js1.trace_built == js0.trace_built,
+           "accept " .. label .. " compile builds no trace")
+    verify(js1.trace_aborts == js0.trace_aborts,
+           "accept " .. label .. " compile aborts unchanged")
+    verify(xi.dump(allocmod.fn) == blob0,
+           "accept " .. label .. " blob stable")
+    verify(bc_same(bc_list(allocmod.fn), bc0),
+           "accept " .. label .. " bytecode stable")
+    verify(dump_bytes(allocmod.fn) == dump0,
+           "accept " .. label .. " dump stable")
+    verify(not has_stale_message(err or ""),
+           "accept " .. label .. " no stale message")
+    print("ACCEPT\t" .. label .. "\tM9_BODY_LOCAL_TNEW_RAW_LOOP")
+  end
   local strmod = assert(loadfile("v3/bench/string_ops_loop.lua"))()
   reject_fn("string_ops_loop", strmod.fn, UNSUPPORTED)
 end

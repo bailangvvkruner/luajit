@@ -1,4 +1,4 @@
-# LuaJIT v3 想法落地状态与总报告（最终 integration tree：XI-SSA M0–M8 + Selfhost Seed M0a–M0c + Platform Stage A–C）
+# LuaJIT v3 想法落地状态与总报告（W3 M9 verifier combined frozen candidate；历史 integration tree：XI-SSA M0–M8 + Selfhost Seed M0a–M0c + Platform Stage A–C）
 
 本文汇总基于官方 LuaJIT 2.1 HEAD（`b82d612`）落实 Mike Pall / #1092 LuaJIT 3.0
 构想的实验分支与集成分支 `v3-integ`。所有工作均使用官方 C + DynASM + Lua
@@ -10,13 +10,16 @@
 数字标明为 **reported**（分支报告测量；最终集成树已由主代理完成 Docker 串行
 构建/门禁/matrix/crossbuild/ASan 验证，结果见 §3 与 `coord/STATUS.md`）。
 
+当前另有 W3 M9 verifier combined 分支 `v3/x64-m9-verify`（base `fc35335e`）：冻结 W2 候选 `bddb91d5`（tree `e605ab9b`）已合入，批准范围仅候选 #4 body-local `TNEW` fixed-array raw-access loop JIT（不改 `table_alloc_loop`）；W2 pre-S2 probe/addendum 与 gate 精确值已审计并冻结于 `v3/verify_m9/gate_values.txt`，独立 remote 验证/结果见 `v3/docs/XI_SSA_M9_PROOF.md`、`coord/x64/m9_verify_track.md`、`coord/x64/m9_verify_logs/`。
+
 入口索引与快速构建/兼容性说明见 [`../README.md`](../README.md)；设计边界见
 [`V3_DESIGN.md`](V3_DESIGN.md)；路线审查与参考索引见
 [`ROUTE_REVIEW.md`](ROUTE_REVIEW.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
 [`../scripts/README.md`](../scripts/README.md)。
 
-## 0. 最新状态（x64-first 阶段；当前 M8/G2d 合并树 `74d3e9a4`，M5–M8 独立验证与 lead 集成验证 PASS；G2d W1 时序 follow-up 与 G4 文档清理已合并）
+## 0. 最新状态（x64-first 阶段；W3 M9 verifier combined frozen candidate；历史 M8/G2d 合并树 `74d3e9a4`，M5–M8 独立验证与 lead 集成验证 PASS；G2d W1 时序 follow-up 与 G4 文档清理已合并）
 
+- **M9 verifier combined frozen candidate（独立验证记录/结果见 proof）**：分支 `v3/x64-m9-verify` 基于 `fc35335e`，已合入冻结 W2 候选 `bddb91d5a8564d6f7a1a071219d33ab090d0a456`（tree `e605ab9b9c1df94f765ccb109b88d6fd1d80e501`）。仅针对 lead `APPROVE-WITH-REVISIONS` 候选 #4（body-local `XI_OP_TNEW` + fixed-array raw stores/reads，未改 `table_alloc_loop`），生产源仅 `src/lj_xi_lower.c`/`src/lj_xi_jit.c` 改动，保持 `LXIR_VERSION=4`/`XIB1` format 2/flags/serializer 与 M8 拒绝字面量；明确拒绝 TDUP body、动态/string/hash key、escape、调用/metamethod/upvalue/GC-valued stores、表/GC/metatable/weak/coroutine/FFI 扩围。W2 pre-S2 probe/addendum 与 gate 值已审计并冻结于 `v3/verify_m9/gate_values.txt`；combined counts 68 scripts/xi 22/quick 66/default 136/ASan 69×2=138（候选单独 67/21/65/134/68×2=136）；历史 M8 合并树计数为 66/20/64/132/67×2=134。独立 W3 remote 验证结果与日志见 `v3/docs/XI_SSA_M9_PROOF.md`、`coord/x64/m9_verify_track.md`、`coord/x64/m9_verify_logs/`。
 - **M8 verified merged slice（`v3/x64-m8` `b9129a0827ade4ea739e86346712b29415dda8bf`，tree `199e57c13aed952736165257273e165326fdb275`，基于已验证 M7 合并树 `c4134e23`；W3 PASS `5414d086`，cleanup correction `394d733d`/merge `2b186c5e`，merge `17008d55`；历史 revision-1 `05562798` 的 W3 `STATUS=FAIL` history/logs 保留）**：
   - 范围仅 bounded #2 `call_helper_loop` helper-call slice：批准计划 Option A 的 P0 pure-helper predicate/helper sidecar compile-preload lifecycle/M2 strict execution + S1/S2 guarded JIT helper inline。外层必须 effect-free；helper 为无 upvalue、固定参数、straight-line numeric body Lua closure；运行时在 exact `GETUPVAL` source PC snapshot 后以 frame `SLOAD` + guarded `UREFC`/`ULOAD`/`EQ` 校验动态 helper 闭包，再以官方 IR arithmetic/folding（含 MOD floor-div、UNM NEG/ksimd）内联；不修改 `LXIR_VERSION=4`/XIB1 format 2/flags/serializer/default JIT/recorder-asm/核心文件。
   - M2 对合格 shape 不再 whole-call fallback（`call_helper_loop` `compiled=1 rejected=0 fallbacks=0 midfallbacks=0 deopts=0 executed=1`，`xi_insns=26015`），XI JIT 单 loop-linked root trace/单 backedge patch（`compile_attempts=1`/`rejections=0`/`trace_built=1`/`trace_aborts=0`/`links_loop=1`/`trace_count=1`/`ir=41`/`mcode=368`）、`-joff` 接受无 trace；gate checksums `0/94/182/46686/23316951`；无 replay/duplicate effects，call+store/alloc/string 与 `mixed_workload`/`table_alloc_loop`/`string_ops_loop` 诚实拒绝；无通用 call-frame/whole-call deopt、#4/#5/默认推广/性能声明。
@@ -121,6 +124,7 @@
 | `v3/core-xi-preload` | `xi.dump`/`xi.preload` canonical blob + prototype fingerprint + strict verify | **XI-SSA Preload 工具切片**：`XIB1` LE blob、CRC-32、64-bit 原型指纹、严格解码/`lj_xi_verify`、规范表内容指纹与 lowering provenance；不改 M2 stats/`string.dump`；`test/v3/xi_ssa_preload.lua`/独立 harness 双模式 PASS；不是 M3 shared JIT |
 | `v3/core-xi-m3` | 基于 `b7f064a`，已合并 + 集成修复（`a3e7942`,`7beb287`,`6ca03cb`）+ 独立验证合并（`f1878865`） | **XI-SSA M3 窄 JIT 切片**：`LXIR_VERSION=4`/`XIB1` format 2 def→slot 与 natural-loop 元数据、独立 verifier/selftest 负例、`xi.jit.compile`/`xi.jit.stats`、`lj_xi_jit.c` 在标准 trace 状态机内生成 closed numeric-loop XI-built root trace（快照/deopt、侧 trace 禁用、`-joff` 保留）；集成修复 JIT-patched bytecode 归一化、CFG 越界检查、v4 metadata provenance；原候选 `ea27d32` 独立 FAIL（forged preload constant / JIT-patched dump），集成树 `a616018` 独立 PASS（909-check 差分 + 674-check trace audit，`XI_SSA_M3_PROOF.md`）；不是完整 LuaJIT 3.0/新 VM/性能声明；初始独立验证为 x64 远程验证，后续 ARM64 QEMU 下 M3 diff 918 checks 双模式 PASS（§2.18） |
 | `v3/core-xi-m4` | 基于集成头 `dab1c711`（实现 `7b0264f5` + 独立 verifier `9ccbe1e3` + 集成树复验 verifier `e706203e` 已合并，merge `e536eae3`/`9f3bdb1e`） | **XI-SSA M4 只读表加载 JIT 切片**：同一已验证 `LXIR_VERSION=4`/`XIB1` format 2 sidecar，扩展 `xi_compute_eligibility`/selftest 与 `lj_xi_jit.c`，在 closed numeric-loop root trace 中支持 outside-loop TAB base（无 metatable）的 `TGETS`/`TGETB`/numeric-key `TGETV`；typed `IRT_TAB`/`IRT_NUM` SLOAD、metatable-null `FLOAD` guard、raw `RecordIndex`/`lj_record_idx` (`idxchain=0`)、table PC snapshots、numeric result normalization/clean abort；不改 M2 runtime/serializer/recorder/trace 核心；新增 `test/v3/xi_ssa_m4.lua` 与实现自有 `test/v3/xi_ssa_m4_diff.lua`（独立 verifier 分支 `9ccbe1e3` 替换/接管为 2046-check harness、更新 M3 diff 918 checks 并补 `v3/verify_m4`/`XI_SSA_M4_PROOF.md`；候选独立验证 PASS（M4 2046 checks + trace audit 1343 + source/docs 69；M3 updated 918；集成树 `ce48013e` 独立复验 PASS commit `e706203e`）；M4 集成树当时真实计数 `test/v3` 58×2=116（xi 12；quick 56×2=112）、ASan 59 文件×2=118（历史快照） |
+| `v3/x64-m9-verify` | 基于 `fc35335e`（W3 M9 verifier combined branch，冻结候选 `bddb91d5` tree `e605ab9b`） | W3 独立 M9 verifier combined tree：已合入冻结候选 #4 body-local `TNEW` fixed-array raw-access loop JIT（未改 `table_alloc_loop`），仅 `src/lj_xi_lower.c`/`src/lj_xi_jit.c` 改动；pre-S2 probe/addendum 与 gate 值已审计冻结；combined counts 68/22/66/136/ASan 69 文件×2=138（候选单独 67/21/65/134/68 文件×2=136；历史 M8 合并树 66/20/64/132/67 文件×2=134）；独立 remote 验证结果/日志见 `XI_SSA_M9_PROOF.md`、`coord/x64/m9_verify_track.md`、`coord/x64/m9_verify_logs/` |
 | `v3-integ` | 当前集成头 `74d3e9a4`（M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge `9c0b8763` + G4 docs cleanup merge `74d3e9a4`） | 当前集成头：`v3-integ` = `74d3e9a4`（+ lead docs）；含 M0–M8（M5 `0768bdbf`/`a66eb404`、M6 `8d9f006a`/`8c7693c0` merge `17a87fff`、M7 `defa2d93`/`86a39224` merge `aaff9a1c`、M8 `b9129a08`/`5414d086`/merge `17008d55`）、G2d W1 `58c4d6a1`/merge `9c0b8763`、G4 docs cleanup `219cd088`/merge `74d3e9a4`、Preload format 2、C1/C2 证据、Selfhost Seed M0a/M0b/M0c、Platform Policy Stage A+C + Stage B obsolete 后端删除（仅 x64 GC64 + provisional arm64；非 #1092 共识、非上游删除声明）；当前树静态计数 `test/v3` 66×2=132（xi 20；quick 64×2=128）、ASan selector 67 文件×2=134；M8 独立验证/lead 复核、G2d timing 与 G4 文档清理证据见 §0 顶部与 `/workspace/luajit3/coord/STATUS.md`；历史 M4 集成树计数 58×2=116（xi 12；quick 56×2=112）、ASan 59 文件×2=118 仅作历史快照；后续 ARM64 QEMU 验证分支仅历史/冻结 provisional arm64 记录，见 §2.18 |
 | `v3/qemu-arm64-runtime` | 基于 `9990ca23`（代码/测试修复 `f6fbcfe1` + 文档/状态更新） | **ARM64 QEMU 运行期验证与修复**：远程 Docker `lj3-qemu-arm64` + `qemu-aarch64-static`/`aarch64-linux-gnu-gcc`；修复 extended normal opcode dispatch 范围、`vm_arm64.dasc` trace-exit hook `TMP1` 静态分派、dual-number FFI bitop `numberVnum`、XI dual-number ADD/SUB/MUL/MOD/UNM 整数语义、serializer/preload 测试 dual-number 期望；clean ARM64 cross build 0 warnings/errors（`LuaJIT 2.1.1798360813`，sha `058dc859…a5dd`），QEMU `test/v3/run.sh` **58×2=116 RC=0**，M0–M4/preload 13410/8442/5262/1131/918/2046 双模式 PASS，同树 x64 回归 clean build + **116/116 RC=0**；仅保留现有 provisional arm64 后端验证，不实现 arm64-crypto 新后端，RV64 仍未验证；详见 §2.18 与 `ARM64_QEMU_VALIDATION.md` |
 
@@ -132,7 +136,7 @@
 
 ## 2. 已完成能力（历史基础切片快照 + M5–M8；当前 post-M8 权威状态见 §0 顶部与 §3）
 
-> 下列 §2.1–§2.10 与 §2.11–§2.14c 的 M0–M4 条目保留当时实现与验证数字，属于历史基础/前置切片记录；M5 是前置验证切片（非实测收益证明），M6/M7/M8 是后续已验证合并里程碑。当前树计数（66 脚本/xi 20/quick 64/default 132/ASan 67×2=134）与剩余 blocker 以 §0 顶部 M8 与 §3 为准。
+> 下列 §2.1–§2.10 与 §2.11–§2.14c 的 M0–M4 条目保留当时实现与验证数字，属于历史基础/前置切片记录；M5 是前置验证切片（非实测收益证明），M6/M7/M8 是后续已验证合并里程碑。当前 W3 M9 verifier combined 树计数为 68 脚本/xi 22/quick 66/default 136/ASan 69×2=138（候选单独 67/21/65/134/68×2=136；历史 M8 合并树 66/20/64/132/ASan 67×2=134）与剩余 blocker 以 §0 顶部 M9/M8 与 §3 为准。
 
 ### 2.1 Syntax Extensions 与跨架构后端
 - `//` / `//=` / `__idiv`，含常量折叠、FFI/cdata 特殊值（除零、`INT64_MIN // -1`）。
@@ -939,8 +943,8 @@
     7 个 xi 测试日志零 `lj_xi*`**，无 ASan/LSan 错误，
     **ASAN/UBSAN CHECKS PASSED**（54 文件×2 = 108 PASS、1918 行既有 recover-mode
     UBSan）；历史 Preload 修复树（当时）ASan selector
-    静态计数 55 文件×2 = 110 次调用（含 8 个 xi 测试）；当前 W3 M8 合并树 ASan
-    selector 为 67 文件×2=134（见 §0 顶部与本节文件计数），本轮 docs pass 未重跑构建/测试；
+    静态计数 55 文件×2 = 110 次调用（含 8 个 xi 测试）；当前 W3 M9 verifier combined 树 ASan
+    selector 为 69 文件×2=138（历史 M8 合并树为 67 文件×2=134；见 §0 顶部与本节文件计数），本轮 docs pass 未重跑构建/测试；
     排除 2 个 exact child-stdio 测试
     （`global_plus_cli.lua`/`global_plus_linter.lua`）。
   - **M1 当前树最终远程验证**（`54b0b74`，`LuaJIT 2.1.1798312431`）：clean build 0
@@ -1009,7 +1013,7 @@
 > `v3/seed/verify_m0b/verify_m0b.sh`（M0b 366 checks）、`v3/seed/verify_m0c/verify_m0c.sh`
 > （M0c 244 checks）及 `v3/seed/test_m0c_loader.sh`（M0c 外部程序文件 loader）；
 > M0a 历史验证器 `v3/seed/verify/verify_seed.sh`（144 checks）仅针对 base
-> `e6e9477` 的归档快照；当前 W3 M8 合并树 `test/v3` 计数为 **66 脚本**（xi 20；已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 已与 verifier `xi_ssa_m8_diff.lua` 合入并经 W3 独立验证 PASS；历史候选单独计数 65 脚本/xi 19；历史已验 M7 合并树为 64 脚本/xi 18；历史已验 M6 candidate + verifier 合并树为 62 脚本/xi 16；历史 M5 候选 + verifier 合并树为 60 脚本/xi 14；M4 集成树历史计数为 58 脚本/xi 12；此前 verifier 分支单独为 59 脚本/xi 13）。
+> `e6e9477` 的归档快照；当前 W3 M9 verifier combined `test/v3` 计数为 **68 脚本**（xi 22；base `fc35335e` + 冻结 W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier `xi_ssa_m9_diff.lua`；独立结果见 `XI_SSA_M9_PROOF.md`；候选单独 67 脚本/xi 21；历史已验证 M8 合并树 66 脚本/xi 20，已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 与 verifier `xi_ssa_m8_diff.lua` 合入并经 W3 独立验证 PASS；历史候选单独计数 65 脚本/xi 19；历史已验 M7 合并树为 64 脚本/xi 18；历史已验 M6 candidate + verifier 合并树为 62 脚本/xi 16；历史 M5 候选 + verifier 合并树为 60 脚本/xi 14；M4 集成树历史计数为 58 脚本/xi 12；此前 verifier 分支单独为 59 脚本/xi 13）。
 
 ### 构建/运行环境
 - 各合并分支报告使用 Linux Docker builder（`make clean && make -j1 && make -j2`、
@@ -1021,22 +1025,23 @@
 - **M8 lead 最终集成复核**：clean build 同 binary `LuaJIT 2.1.1798373001` sha `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283` 0 warnings/errors；core `PASS xi_m8_verify_core failures=0`（M8 diff 425/0 双模式同 stdout SHA `76eba05b…ce0e`、trace 153/0、IR 138/0、source/docs 139/0、pre-S2 46/0、M7–M5 历史审计回归）；probe/entry-safety/aux full `run.sh` RC=0、doc_check 0、platform 72/0、seed PASS；gate selfhost+docs `ALL GATE CHECKS PASSED`；logs `coord/x64/lead_logs/m8_*.log`；W3 名称过滤漏掉的孤儿容器已记录并清除（`m8_cleanup.log`，mount/process 无残留），proof cleanup correction 见 `XI_SSA_M8_PROOF.md`。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：66 个脚本**（W3 M8 合并树计数；已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 与 verifier `xi_ssa_m8_diff.lua` 已合入并经 W3 独立验证 PASS；历史候选单独计数 65 脚本/xi 19；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 20：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+- **`test/v3/*.lua`：68 个脚本**（W3 M9 verifier combined 计数：base `fc35335e` + 冻结 W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier `xi_ssa_m9_diff.lua`；独立结果见 `XI_SSA_M9_PROOF.md`；候选单独 67 脚本/xi 21；历史 W3 M8 合并树计数 66 脚本/xi 20，已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 与 verifier `xi_ssa_m8_diff.lua` 已合入并经 W3 独立验证 PASS；历史候选单独计数 65 脚本/xi 19；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 22：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
   `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
   `xi_ssa_preload_diff`、`xi_ssa_m3`、`xi_ssa_m3_diff`、`xi_ssa_m4`、
   `xi_ssa_m4_diff`、`xi_ssa_m5`、`xi_ssa_m5_diff`、`xi_ssa_m6`、`xi_ssa_m6_diff`、
-  `xi_ssa_m7`、`xi_ssa_m7_diff`、`xi_ssa_m8`（已验证候选 `b9129a08`）、`xi_ssa_m8_diff`（verifier-owned；历史 M7 实现自有测试与独立 verifier harness 均已验证合并；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
+  `xi_ssa_m7`、`xi_ssa_m7_diff`、`xi_ssa_m8`、`xi_ssa_m8_diff`、
+  `xi_ssa_m9`（冻结 W2 候选）、`xi_ssa_m9_diff`（verifier-owned 独立 harness；历史 M7 实现自有测试与独立 verifier harness 均已验证合并；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 66×default/`-joff` = **132 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 64×2 = **128 次调用**。
+  `run_gc_tests.lua` 是包装器。默认 gate 运行 68×default/`-joff` = **136 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 66×2 = **132 次调用**。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
   基准。历史 Preload 合并树（`a21c347`）远程全量实测 **53×2=106 次调用 RC=0、
   0 FAIL**（当时七个 xi 测试）；M3 候选分支核心测试与全量验证记录见
-  `coord/xi_m3_impl.md`；M3 集成树历史为 56×2=112（xi 10）；当前最终集成树
+  `coord/xi_m3_impl.md`；M3 集成树历史为 56×2=112（xi 10）；历史已验集成树
   含独立 verifier 接管的 `xi_ssa_m4_diff.lua`（2046 checks）与更新 M3 diff
   （918 checks），M4 集成树历史真实计数 58×2=116（xi 12；quick 56×2=112；ASan 59 文件
-  ×2=118）；W3 M8 合并树计数 66×2=132（xi 20；quick 64×2=128；ASan 67 文件×2=134；已验证候选 `b9129a08` + verifier `xi_ssa_m8_diff.lua`，W3 独立验证 PASS（M8 proof 见 `XI_SSA_M8_PROOF.md`）；历史候选单独 65×2=130、xi 19、quick 63×2=126、ASan 66 文件×2=132；历史已验 M7 合并树 64×2=128（xi 18；quick 62×2=124；ASan 65 文件×2=130；M7 独立 proof PASS 见 `XI_SSA_M7_PROOF.md`）；历史已验 M6 candidate + verifier 合并树真实计数 62×2=124（xi 16；quick 60×2=120；ASan 63 文件×2=126；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`））；历史 M5 集成树计数 60×2=120（xi 14；quick 58×2=116；ASan 61 文件×2=122），M5 独立验证记录见 `XI_SSA_M5_PROOF.md`。matrix 历史树 60 PASS。
+  ×2=118）；历史 W3 M8 合并树计数 66×2=132（xi 20；quick 64×2=128；ASan 67 文件×2=134；已验证候选 `b9129a08` + verifier `xi_ssa_m8_diff.lua`，W3 独立验证 PASS（M8 proof 见 `XI_SSA_M8_PROOF.md`）；历史候选单独 65×2=130、xi 19、quick 63×2=126、ASan 66 文件×2=132；历史已验 M7 合并树 64×2=128（xi 18；quick 62×2=124；ASan 65 文件×2=130；M7 独立 proof PASS 见 `XI_SSA_M7_PROOF.md`）；历史已验 M6 candidate + verifier 合并树真实计数 62×2=124（xi 16；quick 60×2=120；ASan 63 文件×2=126；M6 独立 proof 见 `XI_SSA_M6_PROOF.md`））；历史 M5 集成树计数 60×2=120（xi 14；quick 58×2=116；ASan 61 文件×2=122），M5 独立验证记录见 `XI_SSA_M5_PROOF.md`。matrix 历史树 60 PASS。
 - **`v3/tests/jit_*.lua`：9 个** × default/`-joff`（rc 校验；部分输出模式摘要），
   最终 gate 实测 18/18 通过。
 - **Selfhost：19 个测试文件**（16 guest 差分 + 3 host-only：verifier 64 检查、

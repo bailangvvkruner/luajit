@@ -20,6 +20,7 @@
 #include "lualib.h"
 
 #include "lj_obj.h"
+#include "lj_state.h"
 #include "lj_gc.h"
 #include "lj_err.h"
 #include "lj_bc.h"
@@ -225,6 +226,15 @@ typedef struct XIPendingStore {
   uint8_t keyisstr;
 } XIPendingStore;
 
+#define XI_CLEANUP_MAGIC 0x4d39434cu
+
+typedef struct XICleanup {
+  uint32_t magic;
+  uint8_t root_active;
+  uint8_t pad[3];
+  ptrdiff_t top_off;
+} XICleanup;
+
 typedef struct XIRecScratch {
   /* Metadata pointers. */
   const LXIR *xi;
@@ -244,6 +254,10 @@ typedef struct XIRecScratch {
   uint32_t last_effect_pc;	/* last completed store source PC in this iteration */
   XIPendingStore *pending;	/* pending stores in this iteration, ordered */
   uint32_t npending;
+  /* M9 recording-only concrete table for a body-local TNEW. */
+  XICleanup *cleanup;
+  GCtab *m9shadow;
+  uint32_t m9tabdef;
   /* Per-def arrays. */
   TRef *trefs;		/* numeric/boolean/table TRef (0 = unset) */
   TRef *rawtrefs;	/* original TRef for snapshots/slot map */
@@ -278,6 +292,11 @@ typedef struct XIRecScratch {
   uint32_t *bstack;
   uint32_t *bindeg;
 } XIRecScratch;
+
+static int xi_m9_fresh_base(XIRecScratch *sc, uint32_t bd)
+{
+  return sc->m9tabdef != XI_NODEF && bd == sc->m9tabdef;
+}
 
 static int xi_base_nonalias(XIRecScratch *sc, TRef a, TRef b)
 {
@@ -344,6 +363,13 @@ static XIPendingStore *xi_pending_find(XIRecScratch *sc, TRef base, TRef key,
       continue;
     if (p->base == base) {
       if (p->key == key) return p;
+      /* Integral constant keys can have distinct TRef encodings (KINT from
+      ** TSETB vs KNUM from a constant-register TGETV/TSETV). If both are
+      ** provably equal constant numbers, they name the same array slot. */
+      if (p->keyconst && readconst && !p->keyisstr && !readstr &&
+	  p->keynum == p->keynum && readnum == readnum &&
+	  p->keynum == readnum)
+	return p;
       return NULL;  /* Same table, later key expression may alias at runtime. */
     }
     if (xi_base_nonalias(sc, base, p->base))
@@ -359,9 +385,88 @@ static XIPendingStore *xi_pending_find(XIRecScratch *sc, TRef base, TRef key,
   return NULL;
 }
 
+static void xi_shadow_cleanup(jit_State *J)
+{
+  XICleanup *cl;
+  lua_State *L;
+  TValue *root;
+  if (!J->xi_tmp || J->xi_tmpsz < sizeof(XICleanup))
+    return;
+  cl = (XICleanup *)J->xi_tmp;
+  if (cl->magic != XI_CLEANUP_MAGIC || !cl->root_active)
+    return;
+  L = J->L;
+  root = restorestack(L, cl->top_off);
+  if (root >= tvref(L->stack) && root < tvref(L->stack) + L->stacksize) {
+    if (L->top == root + 1) {
+      if (tvistab(root)) {
+	/* Normal cleanup: drop the shadow root slot. */
+	setnilV(root);
+	L->top = root;
+      }
+      /* Otherwise the trace error object already occupies the root slot
+      ** (and trace_abort will pop it with L->top--); leave top unchanged. */
+    } else if (L->top > root + 1) {
+      /* Preserve the pending trace error object at top-1 while removing the
+      ** shadow root slot below it, so the standard trace_abort L->top--
+      ** restores exactly the pre-shadow top. */
+      TValue *errp = L->top - 1;
+      TValue *p;
+      copyTV(L, root, errp);
+      for (p = root + 1; p < errp; p++) setnilV(p);
+      if (errp != root) setnilV(errp);
+      L->top = root + 1;
+    } else if (tvistab(root)) {
+      setnilV(root);
+    }
+  }
+  cl->root_active = 0;
+}
+
+static GCtab *xi_shadow_create(jit_State *J, XIRecScratch *sc,
+			       uint32_t asize, uint32_t hbits)
+{
+  lua_State *L = J->L;
+  XICleanup *cl = sc->cleanup;
+  GCtab *t;
+  TValue *root;
+  if (!cl || cl->magic != XI_CLEANUP_MAGIC || cl->root_active ||
+      sc->m9shadow != NULL)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (hbits != 0 || asize < 1 || asize > 0x801u)
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (L->top + 2 > tvref(L->maxstack))
+    lj_trace_err(J, LJ_TRERR_STACKOV);
+  t = lj_tab_new1(L, asize | (hbits << 24));
+  root = L->top;
+  settabV(L, root, t);
+  L->top = root + 1;
+  cl->top_off = savestack(L, root);
+  cl->root_active = 1;
+  sc->m9shadow = t;
+  return t;
+}
+
+static void xi_shadow_release(jit_State *J, XIRecScratch *sc)
+{
+  XICleanup *cl = sc->cleanup;
+  lua_State *L = J->L;
+  TValue *root;
+  if (!cl || cl->magic != XI_CLEANUP_MAGIC || !cl->root_active)
+    return;
+  root = restorestack(L, cl->top_off);
+  if (L->top != root + 1 || !tvistab(root))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  setnilV(root);
+  L->top = root;
+  cl->root_active = 0;
+  sc->m9shadow = NULL;
+}
+
 static void xi_jit_free_scratch(jit_State *J)
 {
   if (J->xi_tmp) {
+    xi_shadow_cleanup(J);
     lj_mem_free(G(J->L), J->xi_tmp, J->xi_tmpsz);
     J->xi_tmp = NULL;
     J->xi_tmpsz = 0;
@@ -652,7 +757,7 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
 			       XICVal *outcv)
 {
   RecordIndex ix;
-  TValue keyv;
+  TValue keyv, tabv;
   TRef base, key = 0, loaded, numtr;
   uint32_t bd = in->a, kd;
   const TValue *btv;
@@ -662,7 +767,7 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
   xi_cv_clear(outcv);
   if (bd >= sc->ndefs || bd >= sc->xi->ndefs ||
       sc->defkind[bd] != XI_DK_TAB ||
-      sc->bmark[sc->defblock[bd]])
+      (sc->bmark[sc->defblock[bd]] && !xi_m9_fresh_base(sc, bd)))
     lj_trace_err(J, LJ_TRERR_BADTYPE);
   ds = &sc->defslots[bd];
   if (ds->slot == XI_NOSLOT || ds->nslots != 1 || ds->slot >= sc->framesize)
@@ -670,7 +775,14 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
   base = xi_get_tref(J, sc, bd);
   if (!tref_istab(base))
     lj_trace_err(J, LJ_TRERR_BADTYPE);
-  btv = &J->L->base[ds->slot];
+  if (xi_m9_fresh_base(sc, bd)) {
+    if (!sc->m9shadow)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    settabV(J->L, &tabv, sc->m9shadow);
+    btv = &tabv;
+  } else {
+    btv = &J->L->base[ds->slot];
+  }
   if (!tvistab(btv))
     lj_trace_err(J, LJ_TRERR_BADTYPE);
   if (tabref(tabV(btv)->metatable) != NULL)
@@ -766,7 +878,7 @@ static TRef xi_emit_table_read(jit_State *J, XIRecScratch *sc,
   ** exactly this bytecode instruction in the interpreter. */
   xi_snap_at(J, sc, in->srcpc);
 
-  if (!sc->tabguarded[bd]) {
+  if (!sc->tabguarded[bd] && !xi_m9_fresh_base(sc, bd)) {
     TRef mt = xi_emitir(J, IRT(IR_FLOAD, IRT_TAB), base, IRFL_TAB_META);
     xi_emitir(J, IRTG(IR_EQ, IRT_TAB), mt, lj_ir_knull(J, IRT_TAB));
     sc->tabguarded[bd] = 1;
@@ -838,7 +950,7 @@ static void xi_emit_table_store(jit_State *J, XIRecScratch *sc,
 				const XIInsn *in)
 {
   RecordIndex ix;
-  TValue keyv, valv;
+  TValue keyv, valv, tabv;
   TRef base, key = 0, val;
   uint32_t bd = in->a, vd, b;
   const TValue *btv;
@@ -850,7 +962,9 @@ static void xi_emit_table_store(jit_State *J, XIRecScratch *sc,
   if (in->def != XI_NODEF || bd >= sc->ndefs || bd >= sc->xi->ndefs)
     lj_trace_err(J, LJ_TRERR_BADTYPE);
   b = sc->defblock[bd];
-  if (b >= sc->nblocks || sc->bmark[b]) lj_trace_err(J, LJ_TRERR_BADTYPE);
+  if (b >= sc->nblocks ||
+      (sc->bmark[b] && !xi_m9_fresh_base(sc, bd)))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
   bdk = sc->defkind[bd];
   if (bdk != XI_DK_TAB) lj_trace_err(J, LJ_TRERR_BADTYPE);
   if (sc->defop[bd] != XI_OP_PARAM && sc->defop[bd] != XI_OP_TNEW &&
@@ -865,7 +979,14 @@ static void xi_emit_table_store(jit_State *J, XIRecScratch *sc,
     lj_trace_err(J, LJ_TRERR_BADTYPE);
   base = xi_get_tref(J, sc, bd);
   if (!tref_istab(base)) lj_trace_err(J, LJ_TRERR_BADTYPE);
-  btv = &J->L->base[ds->slot];
+  if (xi_m9_fresh_base(sc, bd)) {
+    if (!sc->m9shadow)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    settabV(J->L, &tabv, sc->m9shadow);
+    btv = &tabv;
+  } else {
+    btv = &J->L->base[ds->slot];
+  }
   if (!tvistab(btv) || tabref(tabV(btv)->metatable) != NULL)
     lj_trace_err(J, LJ_TRERR_BADTYPE);
 
@@ -935,7 +1056,7 @@ static void xi_emit_table_store(jit_State *J, XIRecScratch *sc,
   }
 
   xi_snap_at(J, sc, in->srcpc);
-  if (!sc->tabguarded[bd]) {
+  if (!sc->tabguarded[bd] && !xi_m9_fresh_base(sc, bd)) {
     TRef mt = xi_emitir(J, IRT(IR_FLOAD, IRT_TAB), base, IRFL_TAB_META);
     xi_emitir(J, IRTG(IR_EQ, IRT_TAB), mt, lj_ir_knull(J, IRT_TAB));
     sc->tabguarded[bd] = 1;
@@ -1290,6 +1411,33 @@ static void xi_emit_data(jit_State *J, XIRecScratch *sc, const XIInsn *in)
     out.b = truthy ? 0 : 1;
     break;
     }
+  case XI_OP_TNEW: {
+    uint32_t asize, hbits;
+    if (sc->m9tabdef != XI_NODEF)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (in->a != XI_NODEF || in->b != XI_NODEF)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (in->srcpc < sc->entry_pc || in->srcpc >= sc->pt->sizebc)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (sc->last_effect_pc != XI_NODEF && in->srcpc <= sc->last_effect_pc)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    if (sc->defblock[def] != sc->latch || !sc->bbody[sc->latch])
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    hbits = XI_TNEW_HBITS(in->imm);
+    asize = XI_TNEW_ASIZE(in->imm);
+    if (hbits != 0 || asize < 1 || asize > 0x801u)
+      lj_trace_err(J, LJ_TRERR_BADTYPE);
+    xi_snap_at(J, sc, in->srcpc);
+    (void)xi_shadow_create(J, sc, asize, hbits);
+    tr = xi_emitir(J, IRTG(IR_TNEW, IRT_TAB), asize, hbits);
+    raw = tr;
+    out.tag = XICV_TAB;
+    out.b = 0;
+    out.num = 0;
+    sc->m9tabdef = def;
+    sc->last_effect_pc = in->srcpc;
+    break;
+    }
   case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB:
     tr = xi_emit_table_read(J, sc, in, &raw, &out);
     break;
@@ -1571,7 +1719,7 @@ int lj_xi_jit_record_loop(jit_State *J)
   uint32_t n, ndefs, framesize, i, j, k;
   uint32_t header, latch, entry = XI_NODEF, loop_pc, entry_pc;
   int m8 = 0;
-  size_t off_trefs, off_rawtrefs, off_cv, off_defblock, off_defop;
+  size_t off_cleanup, off_trefs, off_rawtrefs, off_cv, off_defblock, off_defop;
   size_t off_defconst, off_defa, off_defb, off_defkind, off_defphi;
   size_t off_defused, off_defexituse, off_tabguarded;
   size_t off_slotnum, off_slottab, off_slotprim, off_slotscalar;
@@ -1580,6 +1728,7 @@ int lj_xi_jit_record_loop(jit_State *J)
   size_t tmpsz;
   XIRecScratch *scp;
   XIRecScratch sc;
+  XICleanup *cleanup;
   void *mem;
   uint32_t *defblock, *defop, *defconst, *defa, *defb;
   uint8_t *defkind, *defphi, *defused, *defexituse, *tabguarded;
@@ -1628,7 +1777,8 @@ int lj_xi_jit_record_loop(jit_State *J)
     lj_trace_err(J, LJ_TRERR_BADTYPE);
 
   /* Allocate one scratch block and register it for abort cleanup. */
-  off_trefs = 0;
+  off_cleanup = 0;
+  off_trefs = (sizeof(XICleanup) + 3u) & ~(size_t)3u;
   off_rawtrefs = (off_trefs + (size_t)ndefs * sizeof(TRef) + 3u) & ~(size_t)3u;
   off_cv = (off_rawtrefs + (size_t)ndefs * sizeof(TRef) + 7u) & ~(size_t)7u;
   off_defblock = (off_cv + (size_t)ndefs * sizeof(XICVal) + 3u) & ~(size_t)3u;
@@ -1661,6 +1811,9 @@ int lj_xi_jit_record_loop(jit_State *J)
   mem = lj_mem_new(J->L, (GCSize)tmpsz);
   J->xi_tmp = mem;
   J->xi_tmpsz = tmpsz;
+  cleanup = (XICleanup *)((char *)mem + off_cleanup);
+  memset(cleanup, 0, sizeof(*cleanup));
+  cleanup->magic = XI_CLEANUP_MAGIC;
 
   trefs = (TRef *)((char *)mem + off_trefs);
   rawtrefs = (TRef *)((char *)mem + off_rawtrefs);
@@ -1713,6 +1866,9 @@ int lj_xi_jit_record_loop(jit_State *J)
   sc.last_effect_pc = XI_NODEF;
   sc.pending = pending;
   sc.npending = 0;
+  sc.cleanup = cleanup;
+  sc.m9shadow = NULL;
+  sc.m9tabdef = XI_NODEF;
   sc.trefs = trefs;
   sc.rawtrefs = rawtrefs;
   sc.cv = cv;
@@ -2430,7 +2586,9 @@ int lj_xi_jit_record_loop(jit_State *J)
     }
   }
 
-  /* Loop snapshot at entry_pc, then standard stop. */
+  /* Release the recording-only concrete shadow, then emit the loop snapshot
+  ** at entry_pc and standard stop. */
+  xi_shadow_release(J, scp);
   J->pc = bc + entry_pc;
   lj_record_stop(J, LJ_TRLINK_LOOP, J->cur.traceno);
   xi_jit_free_scratch(J);

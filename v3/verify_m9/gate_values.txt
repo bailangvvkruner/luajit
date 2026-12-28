@@ -1,0 +1,26 @@
+# LuaJIT v3 XI-SSA M9 frozen trace/gate expectation file.
+# Frozen from W2 pre-S2 probe addendum (coord/x64/m9_pre_s2_addendum.md) for
+# frozen candidate bddb91d5a8564d6f7a1a071219d33ab090d0a456, workload
+# table_alloc_loop. W3 independently audits these values against measured
+# official trace/IR/snapshot shape; no gate relaxation is permitted.
+# The trace/IR audits fail closed while any required key is pending, missing,
+# duplicated, malformed, or inconsistent. Non-comment lines only are parsed.
+schema=m9-gate-values-v1
+status=FROZEN
+workload=table_alloc_loop
+loop_patch_pc=5
+tnew_pc=6
+store_pcs=7,9
+read_pcs=10,12
+loop_entry_pc=6
+ir_instructions=32
+ir_nk=12
+mcode_bytes=410
+exit_count=10
+snapshot_count=10
+ir_loop=1
+ir_phi=5
+ir_tnew=2
+ir_aref=4
+ir_aload=0
+ir_astore=4
