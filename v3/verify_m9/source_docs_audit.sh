@@ -155,7 +155,28 @@ cknogrep "lowerer has no custom numeric/string parser" src/lj_xi_lower.c 'strtod
 cknogrep "builder has no custom numeric parser" src/lj_xi_jit.c 'strtod|strtof|strtoul|strtol|atof|sscanf|lj_strscan_scan'
 cknogrep "builder has no direct mcode/asm writes" src/lj_xi_jit.c 'J->cur\.mcode|T->mcode|asm_[A-Za-z]|lj_asm_'
 cknogrep "builder has no direct bytecode patch" src/lj_xi_jit.c 'setbc_|BC_JLOOP.*tr =|patch.*BC_LOOP'
-cknogrep "builder has no private malloc/realloc or Lua C API table creation" src/lj_xi_jit.c '[^A-Za-z_]malloc[[:space:]]*\(|[^A-Za-z_]calloc[[:space:]]*\(|[^A-Za-z_]realloc[[:space:]]*\(|lua_newtable|lua_createtable'
+cknogrep "builder has no private malloc/realloc/calloc or lua_newtable" src/lj_xi_jit.c '[^A-Za-z_]malloc[[:space:]]*\(|[^A-Za-z_]calloc[[:space:]]*\(|[^A-Za-z_]realloc[[:space:]]*\(|lua_newtable'
+# Base fc35335e already contains exactly two unchanged lua_createtable calls
+# in the Lua binding API (xi_jit_stats_lua return table: L,0,4; lj_xi_jit_reg
+# module table: L,0,3). Fail closed unless every lua_createtable in the file is
+# one of those exact pre-existing binding calls in its exact function context;
+# any M9 builder table creation is rejected.
+CHECKS=$((CHECKS + 1))
+creat_ok=$(awk '
+  /^static int xi_jit_stats_lua\(lua_State \*L\)/ { fn="stats"; next }
+  /^void lj_xi_jit_reg\(lua_State \*L\)/ { fn="reg"; next }
+  /^(static|void|int|LUALIB_API)[[:space:]]/ { if (fn != "") fn="" }
+  /lua_createtable/ {
+    if (fn == "stats" && $0 ~ /^[ \t]*lua_createtable\(L, 0, 4\);/) ok++
+    else if (fn == "reg" && $0 ~ /^[ \t]*lua_createtable\(L, 0, 3\);/) ok++
+    else bad++
+  }
+  END { printf "%d:%d", ok+0, bad+0 }
+' src/lj_xi_jit.c)
+if [ "$creat_ok" != "2:0" ]; then
+  FAIL=$((FAIL + 1))
+  echo "FAIL: builder lua_createtable not exactly the two unchanged API calls (stats L,0,4; reg L,0,3) got=$creat_ok"
+fi
 ckgrep "builder emits official IR_TNEW" src/lj_xi_jit.c 'IR_TNEW'
 ckgrep "builder emits official IRTG for allocation" src/lj_xi_jit.c 'IRTG\(IR_TNEW'
 ckgrep "builder uses official table allocator for recording shadow" src/lj_xi_jit.c 'lj_tab_new\(|lj_tab_new1\(|lj_tab_dup\('

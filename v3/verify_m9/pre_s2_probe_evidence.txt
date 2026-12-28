@@ -1,0 +1,40 @@
+# W3 independent pre-S2 probe normalized evidence for frozen M9 candidate
+# bddb91d5a8564d6f7a1a071219d33ab090d0a456 at exact frozen binary
+# v3/verify_m9/remote_build.sh log 04/17/20/23 (binary sha c767cb3a...).
+# Runtime evidence: W3 v3/verify_m9/probe_trace.lua, trace_audit.lua
+# (checks=271 failures=0), pre_s2_evidence.lua (checks=261 failures=0,
+# main/guard/forced GC/abort cleanup), and M8/M9 source audit evidence.
+source=W3-PRE-S2-PROBE
+clean_build=ok
+build_rc=0
+build_warnings=0
+build_errors=0
+build_rolling=0
+binary_version=LuaJIT 2.1.1798374001
+binary_sha256=c767cb3a7fc7bea51fc3447b175791fbb694f8b9230dd506e0332e886c12bc79
+workload=table_alloc_loop
+body_local_tnew=1
+fixed_in_capacity_array_keys=1
+no_tdup_body=1
+no_dynamic_keys=1
+no_hash_growth=1
+no_calls_or_escape=1
+official_ir_tnew=1
+official_table_allocator=1
+recording_shadow_rooted=1
+live_stack_mutation=0
+lua_observable_effect=0
+weak_finalizer_effect=0
+abort_cleanup_exact=1
+stale_root_or_object=0
+forced_gc_probe=1
+abort_probe=1
+guard_exit_materialize_once=1
+replay=0
+tnew_snapshot_pc_exact=1
+store_snapshot_pcs_exact=1
+read_snapshot_pcs_exact=1
+loop_entry_snapshot_exact=1
+no_snapshot_at_loop_pc=1
+trace_built=1
+trace_aborts=0

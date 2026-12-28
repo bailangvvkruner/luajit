@@ -253,12 +253,12 @@ local function load_bench(name)
 end
 jitmod.off(load_bench)
 
-local function dump_meta(label, f, expected_loop)
+local function dump_meta(label, f, expected_loop, expected_params)
   local blob = assert(xi.dump(f))
   local d = parse(blob)
   local defslots = common_meta(label, blob, d)
   eq(d.nloops, 1, label .. " exactly one natural loop")
-  eq(d.numparams, 1, label .. " one param")
+  eq(d.numparams, expected_params or 1, label .. " param count exact")
   local l = loop(d, blob, 0)
   ck(l.header < d.nb and l.latch < d.nb, label .. " loop block ids valid")
   eq(l.entry_pc, l.loop_pc + 1, label .. " loop entry pc = loop_pc + 1")
@@ -292,7 +292,12 @@ do
   end
   eq(nstr, 0, "table_alloc no string constants")
 
-  local owner, tnew_def, tnew_i, tnew = {}, nil, nil, nil
+  local owner, phi_by_def, tnew_def, tnew_i, tnew = {}, {}, nil, nil, nil
+  for pi = 0, d.nph - 1 do
+    local p = phi(d, blob0, pi)
+    ck(phi_by_def[p.def] == nil, "table_alloc unique PHI def owner " .. p.def)
+    phi_by_def[p.def] = pi
+  end
   for ii = 0, d.ni - 1 do
     local ins = insns[ii]
     if ins.def ~= 0xffffffff then
@@ -329,20 +334,33 @@ do
       return dv
     end
     jitmod.off(resolve)
-    local function value_is_numeric(dv, depth)
+    local function value_is_numeric(dv, depth, seen)
       depth = depth or 0
-      if depth > 16 or type(dv) ~= "number" or dv >= d.ndefs then return false end
+      seen = seen or {}
+      if depth > 32 or type(dv) ~= "number" or dv >= d.ndefs then return false end
+      if seen[dv] then return true end -- coinductive numeric loop-PHI cycle
       local ii = owner[dv]
-      if not ii then return false end
+      if not ii then
+        local pi = phi_by_def[dv]
+        if not pi then return false end
+        local p = phi(d, blob0, pi)
+        seen[dv] = true
+        local ok = p.nargs >= 1
+        for ai = 0, p.nargs - 1 do
+          local arg = read32(blob0, d.phiargs_off + (p.arg_first + ai) * 4)
+          if not value_is_numeric(arg, depth + 1, seen) then ok = false end
+        end
+        return ok
+      end
       local ins = insns[ii]
-      if ins.op == 2 then return value_is_numeric(ins.a, depth + 1) end
+      if ins.op == 2 then return value_is_numeric(ins.a, depth + 1, seen) end
       if ins.op == 1 then
         return const_tag(blob0, d, ins.imm) == 3
       end
       if NUM_OPS[ins.op] and ins.op ~= 1 then
-        if ins.op == 16 then return value_is_numeric(ins.a, depth + 1) end
-        return value_is_numeric(ins.a, depth + 1) and
-               value_is_numeric(ins.b, depth + 1)
+        if ins.op == 16 then return value_is_numeric(ins.a, depth + 1, seen) end
+        return value_is_numeric(ins.a, depth + 1, seen) and
+               value_is_numeric(ins.b, depth + 1, seen)
       end
       if ins.op == 7 or ins.op == 5 then
         -- read result of a numeric stored field on the same fresh table
@@ -455,16 +473,54 @@ do
         end
       end
     end
+    -- The unchanged lowerer emits one dead header frame-slot PHI whose
+    -- latch argument is the fresh TNEW def (slot matches the TNEW defslot;
+    -- header nargs/preds=2; latch argument index exact). Only that dead PHI
+    -- shape is allowed; any other PHI use of TNEW is an escape defect.
+    local hb = block(d, blob0, l.header)
+    local lpred = nil
+    for qi = 0, hb.npreds - 1 do
+      if read32(blob0, d.preds_off + (hb.first_pred + qi) * 4) == l.latch then
+        if lpred ~= nil then lpred = -1 else lpred = qi end
+      end
+    end
+    local allowed_phi_tnew = 0
     for pi = 0, d.nph - 1 do
       local p = phi(d, blob0, pi)
+      local in_header = (pi >= hb.first_phi and
+                         pi < hb.first_phi + hb.nphis)
       for ai = 0, p.nargs - 1 do
         local dv = read32(blob0, d.phiargs_off + (p.arg_first + ai) * 4)
         if dv == tnew_def then
-          print("IR_META_BAD TNEW phi use phi=" .. pi)
-          escape = escape + 1
+          local other_ok = false
+          if p.nargs == 2 and ai >= 0 and ai < 2 then
+            local oarg = read32(blob0, d.phiargs_off +
+                                (p.arg_first + (1 - ai)) * 4)
+            local oi = owner[oarg]
+            local oins = oi and insns[oi]
+            other_ok = oins ~= nil and oins.op == 1 and
+                       const_tag(blob0, d, oins.imm) == 0
+          end
+          local exact_dead = in_header and
+            p.slot == defslots[tnew_def].slot and
+            p.nargs == hb.npreds and p.nargs == 2 and
+            lpred ~= nil and lpred >= 0 and ai == lpred and
+            other_ok and allowed_phi_tnew == 0
+          if exact_dead then
+            allowed_phi_tnew = allowed_phi_tnew + 1
+          else
+            print("IR_META_BAD TNEW phi escape phi=" .. pi ..
+                  " arg=" .. ai .. " header=" .. tostring(in_header) ..
+                  " slot=" .. p.slot .. " nargs=" .. p.nargs ..
+                  " hnpreds=" .. hb.npreds .. " lpred=" .. tostring(lpred) ..
+                  " other_nil=" .. tostring(other_ok))
+            escape = escape + 1
+          end
         end
       end
     end
+    eq(allowed_phi_tnew, 1,
+       "table_alloc exact single dead header TNEW PHI tolerated")
     eq(escape, 0, "table_alloc TNEW no escape/nonfixed-key/nonnumeric store")
     ck(naccess >= 4, "table_alloc fixed array accesses present")
     ck(nstore >= 2 and nread >= 2, "table_alloc stores and forwarded reads present")
@@ -508,47 +564,29 @@ do
   local function expect_preload_reject(label, mut_blob)
     local h = load_bench("table_alloc_loop")
     local gd = string.dump(h.fn); local sb = xi.dump(h.fn)
-    local okp, perr = pcall(xi.preload, h.fn, mut_blob)
-    ck(okp == nil, label .. " preload rejected (not accepted) got=" .. tostring(okp) ..
+    xi.jit.statsreset()
+    local okp, res, perr = pcall(xi.preload, h.fn, mut_blob)
+    ck(okp == true, label .. " preload call completed got_ok=" .. tostring(okp))
+    ck(res == nil, label .. " preload rejected (returned nil) got=" .. tostring(res) ..
        " err=" .. tostring(perr))
-    ck(okp == nil and type(perr) == "string" and #perr > 0,
-       label .. " preload error message present")
+    ck(type(perr) == "string" and #perr > 0,
+       label .. " preload error message present err=" .. tostring(perr))
     eq(string.dump(h.fn), gd, label .. " target string.dump unchanged")
     eq(xi.dump(h.fn), sb, label .. " target xi.dump unchanged")
+    -- The unchanged baseline target remains valid after the rejected preload.
     local wp, we = xi.jit.compile(h.fn)
-    ck(wp == nil, label .. " compile stays rejected after failed preload")
-    ck(type(we) == "string" and #we > 0, label .. " compile rejection message present")
+    ck(wp ~= nil, label .. " baseline target still compiles after reject; err=" ..
+       tostring(we))
+    local js = xi.jit.stats()
+    eq(js.compile_attempts, 1, label .. " baseline compile attempts=1")
+    eq(js.compile_rejections, 0, label .. " baseline compile rejections=0")
+    if wp then eq(wp(1000), 1501500, label .. " baseline compile n=1000 exact") end
   end
   jitmod.off(expect_preload_reject)
-  local function expect_sidecar_reject(label, mut_blob)
-    local h = load_bench("table_alloc_loop")
-    local gd = string.dump(h.fn); local sb = xi.dump(h.fn)
-    xi.jit.statsreset()
-    local okp, perr = pcall(xi.preload, h.fn, mut_blob)
-    if okp == nil then
-      ck(okp == nil, label .. " preload rejected")
-      ck(type(perr) == "string" and #perr > 0, label .. " preload error present")
-      eq(string.dump(h.fn), gd, label .. " target dump unchanged on preload reject")
-      eq(xi.dump(h.fn), sb, label .. " target blob unchanged on preload reject")
-      local wp, we = xi.jit.compile(h.fn)
-      ck(wp == nil, label .. " compile rejected after preload reject")
-    else
-      ck(okp == true, label .. " preload accepted valid-sidecar path")
-      local wp, we = xi.jit.compile(h.fn)
-      ck(wp == nil, label .. " compile rejects out-of-scope/mutated shape; err=" ..
-         tostring(we))
-      ck(we == exact_elig or we == exact_proto,
-         label .. " exact retained M8 eligibility/proto rejection literal got=" ..
-         tostring(we))
-      local jsx = xi.jit.stats()
-      eq(jsx.compile_rejections, 1, label .. " compile rejection counted")
-      eq(ju.funcinfo(h.fn).trace, 0, label .. " rejected shape builds no trace")
-    end
-  end
-  jitmod.off(expect_sidecar_reject)
 
   local mut_len = fix_crc(write32(blob0, 12, read32(blob0, 12) + 1))
   expect_preload_reject("M9 preload payload length mutation", mut_len)
+  -- Replace one payload byte without fixing CRC (header followed by payload).
   local badcrc = blob0:sub(1, 48) ..
     string.char(bit.bxor(string.byte(blob0, 49), 1)) .. blob0:sub(50)
   expect_preload_reject("M9 preload CRC mutation", badcrc)
@@ -560,11 +598,11 @@ do
     -- TDUP in loop is out of the accepted M9 slice.
     local mut_tdup = write32(blob0, d.ins_off + tnew_i * 28, 4)
     mut_tdup = fix_crc(mut_tdup)
-    expect_sidecar_reject("M9 preload body TDUP out-of-scope", mut_tdup)
+    expect_preload_reject("M9 preload body TDUP out-of-scope", mut_tdup)
     -- Hash growth hbits=1 on TNEW.
     local mut_hbits = mut_ins(blob0, d, tnew_i, 16,
       bit.bor(2048, tnew_asize(tnew.imm)), true)
-    expect_sidecar_reject("M9 preload TNEW hash-growth hbits", mut_hbits)
+    expect_preload_reject("M9 preload TNEW hash-growth hbits", mut_hbits)
     -- Remove/forge fixed key capacity: mutate first TSETB/TGETB key to 255.
     local access_i, access_op = nil, nil
     for ii = 0, d.ni - 1 do
@@ -573,7 +611,7 @@ do
       end
     end
     if access_i then
-      expect_sidecar_reject("M9 preload out-of-capacity fixed key",
+      expect_preload_reject("M9 preload out-of-capacity fixed key",
         mut_ins(blob0, d, access_i, 16, 255, true))
     else
       ck(false, "table_alloc B-key access found for key mutation")
@@ -584,7 +622,7 @@ do
       if insns[ii].op == 31 then ret_i = ii end
     end
     if ret_i and tnew.def then
-      expect_sidecar_reject("M9 preload TNEW returned (escape)",
+      expect_preload_reject("M9 preload TNEW returned (escape)",
         mut_ins(blob0, d, ret_i, 8, tnew.def, true))
     else
       ck(false, "table_alloc RET1 instruction found for escape mutation")
@@ -595,13 +633,16 @@ end
 -- 2. M6/M7/M8 regression canonical blobs remain v4/format 2 exact.
 do
   local cases = {
-    { name = "table_store_loop", n = 1000, want = 49906, loop_pc = nil },
-    { name = "fallback_coercion", n = 1000, want = 500500, loop_pc = nil },
-    { name = "call_helper_loop", n = 1000, want = 46686, loop_pc = 5 },
+    { name = "table_store_loop", n = 1000, want = 49906, loop_pc = nil,
+      params = 1 },
+    { name = "fallback_coercion", n = 1000, want = 500500, loop_pc = nil,
+      params = 2 },
+    { name = "call_helper_loop", n = 1000, want = 46686, loop_pc = 5,
+      params = 1 },
   }
   for _, c in ipairs(cases) do
     local m = load_bench(c.name)
-    local blob, d = dump_meta(c.name, m.fn, c.loop_pc)
+    local blob, d = dump_meta(c.name, m.fn, c.loop_pc, c.params)
     ck(blob ~= nil, c.name .. " canonical blob present")
     local g = load_bench(c.name)
     eq(xi.preload(g.fn, blob), true, c.name .. " regression preload roundtrip")

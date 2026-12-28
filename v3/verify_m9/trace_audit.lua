@@ -136,17 +136,34 @@ local function snapshots(trace, ti)
   return out
 end
 jitmod.off(snapshots)
+-- Snapshot entry encoding from src/lj_jit.h: SNAP(slot, flags, ref) stores
+-- the biased IRRef in the low 16 bits; the end sentinel is SNAP(255,0,0).
+local SNAP_SENTINEL = -16777216
+local function snap_entries_valid(s)
+  if type(s.entries) ~= "table" or type(s.nslots) ~= "number" or
+     s.nslots <= 0 then
+    return false
+  end
+  local n = 0
+  for k = 2, 200 do
+    local e = s.entries[k]
+    if type(e) ~= "number" then return false end
+    if e == SNAP_SENTINEL then return true end
+    n = n + 1
+  end
+  return false
+end
+jitmod.off(snap_entries_valid)
 local function snap_entry_has_ir(snap, iridx)
   if type(snap.entries) ~= "table" or type(iridx) ~= "number" then
     return false
   end
-  local low_ref = (iridx + 0x8000) % 65536
+  local want = bit.band(iridx + 0x8000, 0xffff)
   for k = 2, 200 do
     local e = snap.entries[k]
-    if type(e) ~= "number" then break end
-    if e == -2147483648 then break end
-    local low = e % 65536
-    if low == low_ref or low == (iridx % 65536) then return true end
+    if type(e) ~= "number" then return false end
+    if e == SNAP_SENTINEL then return false end
+    if bit.band(e, 0xffff) == want then return true end
   end
   return false
 end
@@ -163,23 +180,47 @@ ALLOWED[17] = true -- LOOP
 ALLOWED[19] = true -- PHI
 ALLOWED[20] = true -- RENAME
 for op = 22, 30 do ALLOWED[op] = true end
-for op = 41, 47 do ALLOWED[47] = true end
 for op = 41, 47 do ALLOWED[op] = true end
 ALLOWED[52] = true  -- FPMATH
 ALLOWED[56] = true  -- AREF
 ALLOWED[66] = true  -- ALOAD
+ALLOWED[69] = true  -- FLOAD (narrow table-array validation below)
 ALLOWED[71] = true  -- SLOAD
 ALLOWED[74] = true  -- ASTORE
 ALLOWED[81] = true  -- TNEW
 ALLOWED[91] = true  -- CONV (numeric conversion only)
 jitmod.off(function() end)
 
+-- Independently measured exact official gate trace shape at the frozen
+-- candidate (bddb91d5, x64 GC64 build). The two IR_FLOAD(69) rows are the
+-- official lj_record_idx table-array loads; the two IR_TNEW rows and the
+-- loop-entry snapshots at refs 15/16 are official loop-optimizer duplication.
+local EXPECTED_OP_SEQ = {
+  71, 71, 71, 81, 69, 56, 74, 41,
+  56, 74, 41, 41, 41, 2, 17, 81,
+  69, 56, 74, 41, 56, 74, 41, 41,
+  41, 2, 19, 19, 19, 19, 19, 20
+}
+local EXPECTED_BASE_SEQ = {
+  14, 14, 14, 11, 9, 9, 14, 14,
+  9, 14, 14, 14, 14, 14, 0, 11,
+  9, 9, 14, 14, 9, 14, 14, 14,
+  14, 14, 14, 14, 11, 14, 14, 0
+}
+local EXPECTED_GUARD_ROWS = {
+  [1] = true, [2] = true, [3] = true, [4] = true,
+  [14] = true, [15] = true, [16] = true, [26] = true
+}
+local EXPECTED_SNAP_REFS = { 1, 4, 5, 9, 11, 12, 14, 15, 16, 26 }
+local EXPECTED_SNAP_POS = { 6, 6, 7, 9, 10, 12, 16, 6, 6, 16 }
+local EXPECTED_FLOAD = 2
+
 local function audit_main(f, trace, ti, orig, loop_pc, label)
   local allowed_labels = {}
   local ir = {}
   local nbad, nforbid, nloop, nphi = 0, 0, 0, 0
   local ntnew, ntdup, naref, naload, nastore, nbarrier = 0, 0, 0, 0, 0, 0
-  local nsload, nconv = 0, 0
+  local nfload, nsload, nconv = 0, 0, 0
   local tnew_idx = nil
   for i = 1, ti.nins do
     local m, ot, op1, op2, prev = ju.traceir(trace, i)
@@ -202,6 +243,7 @@ local function audit_main(f, trace, ti, orig, loop_pc, label)
       if op == 82 then ntdup = ntdup + 1 end
       if op == 56 then naref = naref + 1 end
       if op == 66 then naload = naload + 1 end
+      if op == 69 then nfload = nfload + 1 end
       if op == 74 then nastore = nastore + 1 end
       if op == 88 then nbarrier = nbarrier + 1 end
       if op == 71 then nsload = nsload + 1 end
@@ -221,6 +263,71 @@ local function audit_main(f, trace, ti, orig, loop_pc, label)
   expect(naref, EXPECT.ir_aref, label .. " IR_AREF exact count")
   expect(naload, EXPECT.ir_aload, label .. " IR_ALOAD exact count")
   expect(nastore, EXPECT.ir_astore, label .. " IR_ASTORE exact count")
+  expect(nfload, EXPECTED_FLOAD, label .. " IR_FLOAD exact count")
+  -- Exact official row sequence, result base types, and guard rows.
+  local seq_bad, base_bad, guard_bad = 0, 0, 0
+  for i = 1, #EXPECTED_OP_SEQ do
+    local r = ir[i]
+    if not r or r.op ~= EXPECTED_OP_SEQ[i] then seq_bad = seq_bad + 1 end
+    if not r or r.base ~= EXPECTED_BASE_SEQ[i] then base_bad = base_bad + 1 end
+  end
+  for i = 1, ti.nins do
+    local want = EXPECTED_GUARD_ROWS[i] == true
+    if not ir[i] or ir[i].guard ~= want then guard_bad = guard_bad + 1 end
+  end
+  expect(seq_bad, 0, label .. " exact official IR op sequence")
+  expect(base_bad, 0, label .. " exact official IR base-type sequence")
+  expect(guard_bad, 0, label .. " exact official guard row set")
+  -- Official lj_record_idx table-array FLOADs: unguarded IRT_PGC loads of
+  -- IRFL_TAB_ARRAY (op2=6) from the body-local IR_TNEW table object.
+  local tnew_rows, loop_idx = {}, nil
+  for i = 1, ti.nins do
+    if ir[i] and ir[i].op == 81 then tnew_rows[#tnew_rows + 1] = i end
+    if ir[i] and ir[i].op == 17 then loop_idx = i end
+  end
+  expect(#tnew_rows, EXPECT.ir_tnew, label .. " TNEW row indices exact")
+  expect(loop_idx, 15, label .. " IR_LOOP row index exact")
+  local expect_tnew = { { 4, 3, 0 }, { 16, 3, 0 } }
+  local tnew_link_bad = 0
+  for _, e in ipairs(expect_tnew) do
+    local r = ir[e[1]]
+    if not r or r.op ~= 81 or r.op1 ~= e[2] or r.op2 ~= e[3] or not r.guard then
+      tnew_link_bad = tnew_link_bad + 1
+    end
+  end
+  expect(tnew_link_bad, 0, label .. " official TNEW rows asize=3 hbits=0 exact")
+  local expect_fload = { { 5, 4 }, { 17, 16 } }
+  local fload_bad = 0
+  for _, e in ipairs(expect_fload) do
+    local r = ir[e[1]]
+    if not r or r.op ~= 69 or r.op2 ~= 6 or r.base ~= 9 or r.guard or
+       type(r.op1) ~= "number" or r.op1 ~= e[2] or
+       not ir[e[2]] or ir[e[2]].op ~= 81 then
+      fload_bad = fload_bad + 1
+    end
+  end
+  expect(fload_bad, 0, label .. " FLOAD is unguarded IRFL_TAB_ARRAY(6) PGC load from TNEW")
+  local expect_aref = { { 6, 5, -8 }, { 9, 5, -12 },
+                        { 18, 17, -8 }, { 21, 17, -12 } }
+  local aref_bad = 0
+  for _, e in ipairs(expect_aref) do
+    local r = ir[e[1]]
+    if not r or r.op ~= 56 or r.base ~= 9 or r.op1 ~= e[2] or
+       r.op2 ~= e[3] then
+      aref_bad = aref_bad + 1
+    end
+  end
+  expect(aref_bad, 0, label .. " raw fixed-key AREF rows link to FLOAD exact")
+  local expect_astore = { { 7, 6 }, { 10, 9 }, { 19, 18 }, { 22, 21 } }
+  local astore_bad = 0
+  for _, e in ipairs(expect_astore) do
+    local r = ir[e[1]]
+    if not r or r.op ~= 74 or r.op1 ~= e[2] then astore_bad = astore_bad + 1 end
+  end
+  expect(astore_bad, 0, label .. " raw ASTORE rows link to AREF exact")
+  local tp = ir[29]
+  ck(tp and tp.op == 19 and tp.base == 11 and tp.op1 == 4 and tp.op2 == 16,
+     label .. " loop table PHI merges both official TNEW refs")
   if EXPECT.ir_tnew == 0 then
     print("TRACE_TNEW_SUNK " .. label ..
           " official_sink_materialization_requires_snap_src_audit")
@@ -242,18 +349,27 @@ local function audit_main(f, trace, ti, orig, loop_pc, label)
   local snaps = snapshots(trace, ti)
   expect(#snaps, EXPECT.snapshot_count, label .. " snapshot count exact")
   local pos = {}
-  local snap_bad, snap_loop = 0, 0
-  for _, s in ipairs(snaps) do
+  local snap_bad, snap_loop, snap_ref_bad, snap_pos_bad = 0, 0, 0, 0
+  for idx, s in ipairs(snaps) do
     if s.bad or type(s.ref) ~= "number" or s.ref < 0 or
-       type(s.pos) ~= "number" or s.pos < 0 or s.pos >= #orig then
+       type(s.pos) ~= "number" or s.pos < 0 or s.pos >= #orig or
+       not snap_entries_valid(s) then
       snap_bad = snap_bad + 1
     else
       pos[s.pos] = true
       if s.pos == loop_pc then snap_loop = snap_loop + 1 end
     end
+    if type(s.ref) ~= "number" or s.ref ~= EXPECTED_SNAP_REFS[idx] then
+      snap_ref_bad = snap_ref_bad + 1
+    end
+    if type(s.pos) ~= "number" or s.pos ~= EXPECTED_SNAP_POS[idx] then
+      snap_pos_bad = snap_pos_bad + 1
+    end
   end
-  expect(snap_bad, 0, label .. " snapshot refs/PCs valid real bytecode")
+  expect(snap_bad, 0, label .. " snapshot refs/PCs/entries valid real bytecode")
   expect(snap_loop, 0, label .. " no snapshot at patched BC_JLOOP/loop PC")
+  expect(snap_ref_bad, 0, label .. " exact snapshot ref sequence")
+  expect(snap_pos_bad, 0, label .. " exact snapshot PC sequence")
   ck(pos[EXPECT.tnew_pc] == true, label .. " exact TNEW source-PC snapshot present")
   ck(pos[EXPECT.loop_entry_pc] == true,
      label .. " exact loop-entry source-PC snapshot present")
@@ -263,9 +379,17 @@ local function audit_main(f, trace, ti, orig, loop_pc, label)
   for _, pc in ipairs(READ_PCS) do
     ck(pos[pc] == true, label .. " exact read/forwarded snapshot PC " .. pc)
   end
-  -- Post-allocation snapshots must capture the fresh table in the snapshot
-  -- slot map where live; guard exits after TNEW must advance strictly later
-  -- than TNEW source PC (no pre-allocation/replay exit).
+  -- Snapshot/guard role audit using official ref/guard semantics:
+  --  * a snapshot with ref R governs the following guard IR row at R;
+  --  * TNEW guards are guard-before-effect at the TNEW source PC and must not
+  --    capture their own not-yet-allocated TNEW ref;
+  --  * the loop-stop snapshot at ref==IR_LOOP row uses loop-entry PC and keeps
+  --    the pre-roll fresh table live;
+  --  * non-allocation/non-loop guard exits after effects must use a strictly
+  --    later source PC than TNEW/store/read PCs and materialize the latest
+  --    fresh TNEW table in the slot map;
+  --  * the only post-first-TNEW snapshots at PCs <= tnew_pc are the exact
+  --    official loop-stop and duplicated-loop-entry TNEW guard snapshots.
   if tnew_idx then
     local sorted = {}
     for _, s in ipairs(snaps) do sorted[#sorted + 1] = s end
@@ -273,27 +397,106 @@ local function audit_main(f, trace, ti, orig, loop_pc, label)
       if a.ref ~= b.ref then return a.ref < b.ref end
       return a.sn < b.sn
     end)
-    local fresh_in_map, post_snap_ok, guard_ok = 0, true, true
-    for _, s in ipairs(sorted) do
-      if type(s.ref) == "number" and s.ref > tnew_idx and
-         type(s.pos) == "number" then
-        if s.pos <= EXPECT.tnew_pc then post_snap_ok = false end
-        if snap_entry_has_ir(s, tnew_idx) then fresh_in_map = fresh_in_map + 1 end
+    local function governing(gi)
+      local latest = nil
+      for _, s in ipairs(sorted) do
+        if type(s.ref) == "number" and s.ref <= gi then latest = s end
       end
+      return latest
     end
-    for gi = 1, ti.nins do
-      if ir[gi] and ir[gi].guard and gi > tnew_idx then
-        local latest = nil
-        for _, s in ipairs(sorted) do
-          if type(s.ref) == "number" and s.ref <= gi then latest = s end
+    local max_effect_pc = EXPECT.tnew_pc
+    for _, pc in ipairs(STORE_PCS) do
+      if pc > max_effect_pc then max_effect_pc = pc end
+    end
+    for _, pc in ipairs(READ_PCS) do
+      if pc > max_effect_pc then max_effect_pc = pc end
+    end
+    local lowpc_bad, tnew_guard_bad, loop_snap_bad = 0, 0, 0
+    local tnew_snap_count, loop_snap_count = 0, 0
+    for _, s in ipairs(snaps) do
+      if type(s.ref) == "number" and type(s.pos) == "number" and
+         s.pos <= EXPECT.tnew_pc then
+        local is_tnew_guard = false
+        for _, tr in ipairs(tnew_rows) do
+          if s.ref == tr and s.pos == EXPECT.tnew_pc then
+            is_tnew_guard = true
+            tnew_snap_count = tnew_snap_count + 1
+            if snap_entry_has_ir(s, tr) then
+              -- Guard snapshot must be captured before its TNEW effect.
+              tnew_guard_bad = tnew_guard_bad + 1
+            end
+          end
         end
-        if not (latest and latest.pos > EXPECT.tnew_pc) then guard_ok = false end
+        local is_loop_stop = (s.ref == loop_idx and
+                              s.pos == EXPECT.loop_entry_pc)
+        if is_loop_stop then
+          loop_snap_count = loop_snap_count + 1
+          if not snap_entry_has_ir(s, tnew_rows[1]) then
+            loop_snap_bad = loop_snap_bad + 1
+          end
+        end
+        local is_entry_before_tnew = s.ref <= tnew_idx
+        if not (is_entry_before_tnew or is_tnew_guard or is_loop_stop) then
+          lowpc_bad = lowpc_bad + 1
+        end
       end
     end
-    ck(post_snap_ok, label .. " post-TNEW snapshots advance strictly later than TNEW PC")
-    ck(guard_ok, label .. " all post-TNEW guard exits use strictly later snapshot PC")
-    ck(fresh_in_map >= 1,
-       label .. " post-allocation snapshot slot map captures fresh TNEW table")
+    expect(tnew_snap_count, #tnew_rows,
+           label .. " exact TNEW guard snapshots at TNEW PC")
+    expect(tnew_guard_bad, 0,
+           label .. " TNEW guard snapshot precedes own allocation effect")
+    expect(loop_snap_count, 1, label .. " exact loop-stop snapshot at loop-entry PC")
+    expect(loop_snap_bad, 0,
+           label .. " loop-stop snapshot retains pre-roll fresh TNEW table")
+    expect(lowpc_bad, 0,
+           label .. " no generic post-TNEW snapshot at <= TNEW PC outside official roles")
+    for _, tr in ipairs(tnew_rows) do
+      local g = governing(tr)
+      ck(g and g.ref == tr and g.pos == EXPECT.tnew_pc,
+         label .. " TNEW guard row " .. tr .. " governed by TNEW-PC snapshot")
+    end
+    local lg = governing(loop_idx)
+    ck(lg and lg.ref == loop_idx and lg.pos == EXPECT.loop_entry_pc,
+       label .. " LOOP guard governed by loop-entry snapshot")
+    local post_guards, post_guard_ok = 0, true
+    for gi = 1, ti.nins do
+      local r = ir[gi]
+      if r and r.guard then
+        local g = governing(gi)
+        if not g or type(g.pos) ~= "number" then
+          post_guard_ok = false
+        elseif gi > tnew_idx and r.op ~= 81 and r.op ~= 17 then
+          post_guards = post_guards + 1
+          if not (g.pos > max_effect_pc) then post_guard_ok = false end
+          local latest_tnew = nil
+          for _, tr in ipairs(tnew_rows) do
+            if tr < gi then latest_tnew = tr end
+          end
+          if not (latest_tnew and snap_entry_has_ir(g, latest_tnew)) then
+            post_guard_ok = false
+          end
+        end
+      end
+    end
+    expect(post_guards, 2, label .. " exact post-effect guard exit count")
+    ck(post_guard_ok,
+       label .. " post-effect guard exits advance PC and capture fresh TNEW")
+    local post_fresh_bad, fresh_in_map = 0, 0
+    for _, s in ipairs(snaps) do
+      if type(s.pos) == "number" and s.pos > EXPECT.tnew_pc then
+        local has = false
+        for _, tr in ipairs(tnew_rows) do
+          if snap_entry_has_ir(s, tr) then has = true end
+        end
+        if has then fresh_in_map = fresh_in_map + 1 else
+          post_fresh_bad = post_fresh_bad + 1
+        end
+      end
+    end
+    expect(post_fresh_bad, 0,
+           label .. " every post-allocation snapshot captures a fresh TNEW table")
+    expect(fresh_in_map, 6,
+           label .. " exact post-allocation fresh-table snapshot count")
     print("TRACE_SLOTMAP " .. label .. " fresh_ref_snapshots=" .. fresh_in_map)
   end
 
@@ -309,12 +512,12 @@ local function audit_main(f, trace, ti, orig, loop_pc, label)
     expect(bc_op(ju.funcbc(f, lpc)), 87, label .. " patch new BC_JLOOP")
   end
   return {
-    tnew = ntnew, tdup = ntdup, aref = naref, aload = naload,
-    astore = nastore, nsload = nsload, nconv = nconv,
+    tnew = ntnew, tdup = ntdup, aref = naref, fload = nfload,
+    aload = naload, astore = nastore, nsload = nsload, nconv = nconv,
     nsnap = #snaps, loop_pc = lpc, trace = trace,
   }
 end
-jitmod.off(audit_main)
+jitmod.off(audit_main, true)
 
 local function warm_build(label)
   local mod = load_mod()
@@ -368,9 +571,9 @@ do
   if type(ti) == "table" then
     local a = audit_main(f, trace, ti, orig, nil, "table_alloc")
     print(string.format(
-      "TRACE_AUDIT tnew=%d tdup=%d aref=%d aload=%d astore=%d loop_pc=%d " ..
-      "nsnap=%d nsload=%d nconv=%d",
-      a.tnew, a.tdup, a.aref, a.aload, a.astore, a.loop_pc, a.nsnap,
+      "TRACE_AUDIT tnew=%d tdup=%d aref=%d fload=%d aload=%d astore=%d " ..
+      "loop_pc=%d nsnap=%d nsload=%d nconv=%d",
+      a.tnew, a.tdup, a.aref, a.fload, a.aload, a.astore, a.loop_pc, a.nsnap,
       a.nsload, a.nconv))
   end
   local exp = { [0] = 0, [1] = 0, [2] = 0, [100] = 0, [101] = 0, [102] = 0,
