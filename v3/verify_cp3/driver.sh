@@ -38,7 +38,22 @@ check_required() {
     v3/verify_postm9_fix/source_docs_audit.sh
     v3/verify_postm9_fix/remote_verify_core.sh
     v3/verify_cp3/candidate_manifest.sha256
+    v3/verify_cp3/driver.sh
     v3/verify_cp3/checkhook_source_check.sh
+    v3/verify_cp3/negative_mutation_test.sh
+    v3/verify_cp3/fuzz_gen.lua v3/verify_cp3/fuzz_runner.lua
+    v3/verify_cp3/remote_build.sh
+    v3/verify_cp3/remote_fuzz.sh v3/verify_cp3/fuzz_mutation_check.sh
+    v3/verify_cp3/checkhook_probe.lua v3/verify_cp3/checkhook_gate.sh
+    v3/verify_cp3/remote_checkhook.sh
+    v3/verify_cp3/checkhook_mutation_test.sh
+    v3/verify_cp3/remote_mutation.sh
+    v3/verify_cp3/remote_ub.sh
+    v3/verify_cp3/source_docs_audit_matrix.sh
+    v3/verify_postm9_fix/checkhook_ir_audit.lua
+    v3/verify_postm9_fix/checkhook_probe.lua
+    v3/verify_postm9_fix/gate_values.txt
+    v3/verify_postm9_fix/frozen_candidate.sha256
   )
   for rel in "${required[@]}"; do
     path="$ROOT/$rel"
@@ -87,6 +102,7 @@ check_checkhook_source() {
 
 plan_c2() {
   check_required
+  check_manifest
   [ -n "${C2_RELVER:-}" ] && [[ "${C2_RELVER}" =~ ^[0-9]+$ ]] ||
     fail "C2_RELVER must be numeric for C2 plan/run"
   echo "C2_RELVER=$C2_RELVER"

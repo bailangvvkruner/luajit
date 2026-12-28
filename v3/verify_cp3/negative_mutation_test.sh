@@ -54,6 +54,18 @@ else
     bad "malformed manifest wrong failure"
 fi
 
+# plan-c2 must fail closed on missing manifest before planning/executing C2.
+if CP3_MANIFEST="$TMP/missing.sha256" C2_RELVER=1798475003    bash "$SCRIPT_DIR/driver.sh" --plan-c2 >"$TMP/planmiss.out" 2>&1; then
+  bad "plan-c2 missing manifest not detected"
+else
+  if grep -Fq 'missing manifest' "$TMP/planmiss.out" &&
+     ! grep -Fq 'CMD bash v3/verify_c2/' "$TMP/planmiss.out"; then
+    ok "plan-c2 missing manifest fails closed"
+  else
+    bad "plan-c2 missing manifest wrong fail-closed behavior"
+  fi
+fi
+
 # Missing required audit/script must fail in temp root copies.
 mkdir -p "$TMP/root_audit/v3" "$TMP/root_script/v3"
 cp -R "$ROOT/v3/verify_c2" "$TMP/root_audit/v3/" 2>/dev/null || true
