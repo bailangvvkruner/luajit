@@ -1,15 +1,17 @@
-# X64 W3 independent M8 verification proof (PENDING CANDIDATE FREEZE)
+# X64 W3 independent M8 verification proof (FAIL — candidate defect)
 
-STATUS=PREP_PENDING_FREEZE
+STATUS=FAIL
 
-This is the W3 verifier-owned proof scaffold for M8. It is **not** a pass
-report, does not name an invented candidate SHA/hash/result, and remains
-pending until lead/W2 freezes the exact M8 candidate and the verifier runs
-exact-SHA remote verification. Plan authority:
-`coord/x64/m8_verify_plan.md` rev 2 (`STATUS=READY_FOR_CANDIDATE`), under
-the lead-approved Option A strictly effect-free outer + strict pure-helper
-contract. Base integration:
-`c4134e233516f9267313c8d7840db7e321f98a54`.
+This is the W3 verifier-owned independent verification proof for the frozen M8
+candidate `05562798a0c27671e576954a6d260939a44ad3d8` (tree
+`fb5f40fa3635eb12bd27883e85412084c9cd63ed`, branch `v3/x64-m8`, base
+`c4134e233516f9267313c8d7840db7e321f98a54`). It is a FAIL report: an
+independent minimal reproducer on the exact frozen candidate bytes and exact
+expected binary shows an effectful call+store shape is accepted by
+`xi.compile` and replays a completed table store on the whole-call fallback.
+This violates the pre-registered gate and lead-approved Option A contract
+(any accepted effectful path or replay is FAIL/scope violation). The
+pre-registered gate below is preserved verbatim from plan rev 2.
 
 ## Pre-registered gate (verbatim from plan rev 2)
 
@@ -156,8 +158,88 @@ contract. Base integration:
   independent reproducer, preserve logs/output, do not edit implementation
   files, report `STATUS=FAIL` to lead/W2, and require a new freeze/reverify.
 <!-- PRE_REGISTERED_GATE_END -->
-  pre-registered gate verbatim between `<!-- PRE_REGISTERED_GATE_BEGIN -->` /
-  `<!-- PRE_REGISTERED_GATE_END -->` markers matching this plan's §4, state
+
+## Frozen candidate identity and merge/manifest record
+
+- Candidate SHA/tree/branch/base:
+  `05562798a0c27671e576954a6d260939a44ad3d8` /
+  `fb5f40fa3635eb12bd27883e85412084c9cd63ed` / `v3/x64-m8` /
+  `c4134e233516f9267313c8d7840db7e321f98a54`.
+- Verifier worktree/branch: `/workspace/luajit3/wt_x64_m8_verify` /
+  `v3/x64-m8-verify`; merge commit
+  `2264c7282edd155985eced0b4d6988b54d5e3560` (tree
+  `e7be716c0d1cbb74b55bd9161c8afef072c6cb04`), parents prior verifier prep
+  `2061c67b159988750a3a71b45c680a11e4eb34d7` and frozen candidate
+  `05562798a0c27671e576954a6d260939a44ad3d8`.
+- All 21 candidate manifest paths are byte-identical to the frozen candidate
+  (`CANDIDATE_BLOBS_IDENTICAL=21/21`); `v3/verify_m8/frozen_candidate.sha256`
+  has 21 finalized entries (no pending), SHA-256
+  `a7464b67bc1f82717a6c4ee4ebad66bbea77a9556b18d244b2aacf28a698b597`,
+  and `sha256sum -c` reports 21/21 OK.
+- Combined verifier-owned `doc_check.sh` fail-closed check passes at this
+  HEAD: manifest entries `21/21`, combined tree counts 66 scripts / 20 XI /
+  64 quick / 132 default / 67×2=134 ASan, `failures=0`.
+- Clean remote exact-candidate build (log `04_remote_build.log`): relver
+  `1798373001`; `BUILD_RC=0`; build warnings/errors/rolling lines all `0`;
+  binary version `LuaJIT 2.1.1798373001`; binary SHA-256
+  `38d51efd5d84989901bc37e6baeb0be0a70ac7d9e58273daf0fe0c2df328971c`, exact
+  expected identity; 9 core hashes match the manifest.
+- Remote workspace `luajit3_x64_m8_verify` via `owbuild.py`, serialized by
+  `/workspace/luajit3/run.lock` with internal timeout; no local compilation,
+  no credentials printed, no push/merge/upstream/CNB actions.
+
+## Defect found (independent minimal reproducer)
+
+**Defect:** effectful call+store outer shape is accepted by `xi.compile` and
+replays a completed M6 raw table store when the M8 runtime hits the whole-call
+fallback. This is a real candidate implementation/scope defect, not a
+verifier harness issue.
+
+Minimal reproducer (`coord/x64/m8_verify_logs/repro_call_store_replay.lua`):
+
+```lua
+local helper = function(x) return (x * 7 + 3) % 97 end
+local function f(t, n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    t[i] = t[i] + 1
+    acc = acc + helper((i * 13) % 101)
+    i = i + 1
+  end
+  return acc % 1000000007
+end
+```
+
+On exact frozen candidate/binary, both default and `-joff` modes
+(logs `05_probe_call_store_replay.log`, `06_defect_probe_modes.log`):
+
+- Fresh original-bytecode oracle with `t={0,0,0,0,0}, n=5`: result `410`,
+  table `1,1,1,1,1`.
+- `xi.jit.compile(f)` returns nil with exact active M8 rejection message
+  `XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT`.
+- `xi.compile(f)` nevertheless succeeds (`true`, `nil` error) and installs an
+  M2 wrapper for this call+store shape (flags 0).
+- Wrapper call returns coincidentally the same result `410`, but table is
+  `2,1,1,1,1`: first iteration's `t[1] = t[1] + 1` executes in M2 before the
+  `CALL` fallback, then the whole-call original-bytecode fallback runs the
+  entire function and increments `t[1]` a second time.
+- Stats delta: `fallbacks=1 midfallbacks=1 deopts=1 executed=0 xi_insns=23`
+  in both modes.
+
+This violates pre-registered §4.2 item 1/5 (effectful accepted path is
+FAIL/scope violation; call+store/M6 store shapes must reject pre-effect or
+fall back cleanly pre-effect with exact original effects once, no duplicate/
+replay) and §4.3 (no whole-call restart after an observed effect). The W2
+candidate's own `call_store_param` test used an idempotent store
+(`t[i] = i + 1`: overwriting `t[i]` with `i + 1` each pass), so
+it observed the same table after replay and missed the completed-effect
+replay; a non-idempotent raw store exposes it immediately.
+
+Per fail-fast W3 rules, verification stopped at this confirmed defect; no
+candidate files were edited and no weakening fix was invented. Remaining full
+suite/differential/trace/IR/pre-S2/ASan/checkhook/stress stages were not
+continued after the FAIL determination and are not claimed as passing.
 
 ## Scope and non-claims (Option A)
 
@@ -176,41 +258,29 @@ contract. Base integration:
 - Candidate source/tests/docs are immutable after freeze; W3 edits only
   verifier-owned paths and reconciled shared count docs/doc_check.
 
-## Identity and manifest (pending freeze)
+## Verification evidence (FAIL stop)
 
-- Candidate SHA/base/merge commit: `<PENDING_FREEZE>`.
-- Frozen manifest: 21 entries (9 core + m3..m8 tests + m3..m8 docs);
-  `<PENDING_FREEZE>` until W2/lead freeze and W3 byte-identical merge audit.
-- W2 pre-S2 dynamic-guard evidence: required from W2 minimal clean remote
-  probe and independently validated by `v3/verify_m8/pre_s2_probe_audit.sh`;
-  absent now. No invented evidence fields/hashes.
-- Binary version/SHA: `<PENDING_FREEZE>` until clean remote build on exact
-  frozen bytes.
-
-## Verification evidence (pending)
-
-All findings below remain pending final exact-SHA remote verification after
-candidate freeze; no pass/fail verdict is claimed from prep static checks.
+The exact build and minimal reproducer were run on the frozen candidate; the
+verdict is FAIL. Stages not run after the defect are explicitly not claimed.
 
 | Stage | Evidence log | Result |
 |---|---|---|
-| Prep/static scaffold | `coord/x64/m8_verify_logs/` | pending validation record |
-| Remote clean build/identity | `remote_build.sh` | pending candidate freeze |
-| Candidate own tests | `remote_candidate.sh` | pending |
-| Raw trace/dynamic-guard probe | `remote_probe.sh` | pending |
-| Independent core differential/audits | `remote_verify_core.sh` | pending |
-| Repeat/stress/determinism | `remote_repeat.sh`, `remote_stress.sh`, `remote_determinism.sh` | pending |
-| Auxiliary gate/docs/run.sh | `remote_aux.sh` | pending |
-| Checkhook | `remote_checkhook.sh` | pending |
-| ASan/UBSan | `remote_asan.sh` | pending |
-| Cleanup | cleanup check log | pending |
-| Final local audit | final audit log | pending |
+| Prep/static scaffold | `coord/x64/m8_verify_logs/00_prep_static_checks.log` | prep static validation passed before freeze |
+| Frozen merge/manifest audit | this proof; `frozen_candidate.sha256` | 21/21 blobs identical; 21/21 manifest OK; `doc_check.sh` failures=0 (66/20/64/132/67×2=134) |
+| Remote clean sync/build/identity | `03_remote_sync_clean.log`, `04_remote_build.log` | clean build PASS; exact expected binary SHA/version; 0 warnings/errors/rolling |
+| Independent call+store replay reproducer (default and `-joff`) | `05_probe_call_store_replay.log`, `06_defect_probe_modes.log`, `repro_call_store_replay.lua` | **FAIL** — accepted effectful call+store shape replays completed table store (`oracle 1,1,1,1,1` vs `XI 2,1,1,1,1`; `fallbacks=1 midfallbacks=1 deopts=1 executed=0`) |
+| Candidate tests/diffs/trace/IR/pre-S2/aux/checkhook/ASan/stress/determinism | not run after FAIL | not claimed |
+| Cleanup | `07_remote_cleanup_verify.log`, `07a_remote_cleanup_verify_nonself.log` | `REMOTE_TMP=0`; `NO_MATCHING_RUNNING_CONTAINERS`; `NO_MATCHING_CONTAINERS`; `NO_MATCHING_PROCESSES` (non-self-matching `/proc` scan); log `07` retained self-match diagnostic history |
 
 ## Verifier harness corrections
 
-Pending final verification; every verifier-only correction must be
-non-weakening, documented here/track, preserve candidate bytes, and include
-re-run evidence.
+No candidate files were edited. Prep/merge verifier-owned additions were
+limited to the fail-closed 21-entry manifest, finalized `doc_check.sh` count/
+manifest validation, reconciled shared count docs, and the verifier scaffold.
+One initial source/docs audit run warned on its own `lua_call` grep counting a
+comment string (`got=2 want=1`); this was not a candidate defect and was not
+used as a PASS result. No candidate source/test/doc bytes changed after
+freeze; no weakening edits were made.
 
 ## Boundary observations and limitations
 
@@ -230,6 +300,12 @@ re-run evidence.
 
 ## Final verdict
 
-`STATUS=PREP_PENDING_FREEZE` — no candidate acceptance claim until exact
-frozen candidate SHA, W2 pre-S2 probe evidence, and complete remote evidence
-are available and independently verified.
+`STATUS=FAIL` — frozen candidate `05562798a0c27671e576954a6d260939a44ad3d8`
+fails independent verification. An effectful call+store shape accepted by
+`xi.compile` executes a completed table store and then whole-call replays the
+original bytecode, duplicating the effect (`t[1]` becomes `2` instead of
+oracle `1`) on exact expected binary
+`38d51efd5d84989901bc37e6baeb0be0a70ac7d9e58273daf0fe0c2df328971c` in both
+default and `-joff` modes. Candidate files were left untouched; lead returns
+this FAIL to W2 for a new fix/freeze and independent re-verification. Remote
+cleanup was verified.
