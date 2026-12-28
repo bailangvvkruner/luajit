@@ -2700,7 +2700,6 @@ do
   -- Wider workloads stay honestly rejected before eligibility.
   for _, c in ipairs({
     { "mixed_workload", "unsupported bytecode opcode" },
-    { "table_alloc_loop", M8_ERR },
     { "string_ops_loop", "unsupported bytecode opcode" },
   }) do
     local mod = assert(loadfile("v3/bench/" .. c[1] .. ".lua"))()
@@ -2716,6 +2715,33 @@ do
        "reject bench " .. c[1] .. " rejections")
     eq(js.trace_built, js0.trace_built, "reject bench " .. c[1] .. " no trace")
   end
+end
+-- M9 lift: table_alloc_loop moved from historical M8 eligibility reject to
+-- the accepted bounded M9 body-local TNEW slice; M8 helper/replay gates keep
+-- their ownership while compile-only bytecode/dump/blob/stats stay checked.
+do
+  local mod = assert(loadfile("v3/bench/table_alloc_loop.lua"))()
+  nojit(mod.make_args); nojit(mod.expected)
+  local bc0 = bc_snapshot(mod.fn)
+  local dump0 = string.dump(mod.fn)
+  local blob0 = xi.dump(mod.fn)
+  local js0 = stats_now()
+  local w, err = xi.jit.compile(mod.fn)
+  check(w ~= nil and err == nil,
+        "M9 lift table_alloc_loop accepted: " .. tostring(err))
+  local js = stats_now()
+  eq(js.compile_attempts, js0.compile_attempts + 1,
+     "M9 lift table_alloc_loop attempts")
+  eq(js.compile_rejections, js0.compile_rejections,
+     "M9 lift table_alloc_loop rejections unchanged")
+  eq(js.trace_built, js0.trace_built,
+     "M9 lift table_alloc_loop no trace at compile")
+  eq(js.trace_aborts, js0.trace_aborts,
+     "M9 lift table_alloc_loop aborts unchanged")
+  check(bc_equal(bc_snapshot(mod.fn), bc0),
+        "M9 lift table_alloc_loop bytecode stable")
+  check(string.dump(mod.fn) == dump0, "M9 lift table_alloc_loop dump stable")
+  check(xi.dump(mod.fn) == blob0, "M9 lift table_alloc_loop blob stable")
 end
 
 do

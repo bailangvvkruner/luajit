@@ -229,6 +229,22 @@ From the pre-S2 gate diagnostic `008_gate_diag.log` (fresh clean build
   values during the freeze handshake; W2 did not modify verifier files. The
   verifier-owned `gate_values.txt` remains pending for W3 to freeze exact
   measured values listed above.
+- W3 verifier prep snapshot note: the prepared `v3/verify_m9/trace_audit.lua`
+  (commit `c057cdfe`, not edited by W2) additionally treats any snapshot with
+  `ref > first_TNEW_IR` and `pos <= tnew_pc` as a post-allocation snapshot
+  failure. The measured official loop trace contains two `TNEW` nodes from the
+  optimizer's pre-roll/unroll duplication, with loop-entry snapshots
+  `sn=7:r15:p6` and `sn=8:r16:p6` for the duplicated loop body; the actual
+  guard-exit snapshots after allocation advance to PCs 7/9/10/12/16/16, and no
+  snapshot is placed at patched loop PC 5. W3 owns reconciliation of that
+  generic check with the official duplicated-body snapshot shape; W2 keeps the
+  measured trace/snapshot values unchanged and does not edit verifier files.
+- Candidate test lift note: `test/v3/xi_ssa_m6.lua`, `xi_ssa_m7.lua`, and
+  `xi_ssa_m8.lua` were narrowly updated only for `table_alloc_loop` moving
+  from historical eligibility reject to accepted bounded M9 compile (retaining
+  their bytecode/dump/blob/stats checks and all other rejects). W3-owned
+  `test/v3/xi_ssa_m7_diff.lua` was not edited and still contains its historical
+  `table_alloc_loop` reject assertion pending W3's independent M9 lift.
 - Non-claims: M9 does not implement general #2 call frames/whole-call
   deoptimization or effectful call fallback, does not implement general
   allocation/escape/GC-barrier/weak/metatable allocation handling, does not
