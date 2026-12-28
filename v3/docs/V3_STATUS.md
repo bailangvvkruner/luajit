@@ -15,8 +15,12 @@
 [`ROUTE_REVIEW.md`](ROUTE_REVIEW.md)；工具链见 [`CI_GATE.md`](CI_GATE.md) 与
 [`../scripts/README.md`](../scripts/README.md)。
 
-## 0. 最新状态（x64-first 阶段；当前 M8/G2d 合并树 `74d3e9a4`，M5–M8 独立验证与 lead 集成验证 PASS；G2d W1 时序 follow-up 与 G4 文档清理已合并）
+## 0. 最新状态（x64-first 阶段；当前 M8/G2d 合并树 `74d3e9a4`，M5–M8 独立验证与 lead 集成验证 PASS；G2d W1 时序 follow-up 与 G4 文档清理已合并；W2 M9 candidate 待 W3 独立验证）
 
+- **M9 W2 candidate（branch `v3/x64-m9`，base `fc35335e`；W3 独立验证在 verifier 分支另行进行，尚未进入 `v3-integ`）**：
+  - 范围仅批准的有界 #4 body-local `TNEW` fixed-array raw-access loop JIT，针对未改动 `table_alloc_loop`；只改正式源文件 `src/lj_xi_lower.c`/`src/lj_xi_jit.c`，不改 `src/lj_xi.c`/`src/lj_xi.h`/serializer/recorder/trace/snap/opt/asm/GC/VM；保持 `LXIR_VERSION=4`/`XIB1` format 2/flags/serializer 不变；沿用 M8 拒绝字面量 `XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT` 与 `prototype has unsupported flags for M8 JIT`。
+  - 强制 pre-S2 probe 在 default/`-joff` 均通过（`coord/x64/m9_impl_logs/003_pre_s2_probe_default.log`/`004_pre_s2_probe_joff.log`，`PROBE_DONE`/`PROBE_RC=0`）：official `IR_TNEW`/`lj_record_idx`/`IR_AREF`/`IR_ASTORE`、rooted recording-only shadow 与 abort cleanup、exact source-PC snapshots/guard exits、forced GC/weak/finalizer/abort-budget/post-abort fresh checks；gate trace 实测 `nins=32`/`nk=12`/`nexit=10`/`nsnap=10`/`mcode_bytes=410`/`patch_pc=5`、`TNEW pc=6`/stores `7,9`/reads `10,12`、IR 计数 loop=1/phi=5/tnew=2/aref=4/aload=0/astore=4（official `IR_FLOAD=2`）；checksums `1501500`/`299580`；M2 zero fallback/mid/deopt `executed=1`、`xi_insns=19016`/`3800016`。
+  - 新增 W2 测试 `test/v3/xi_ssa_m9.lua` 与文档 `v3/docs/XI_SSA_M9.md`；candidate-only 计数 67 scripts / xi 21 / quick 65 / default 134 / ASan 68×2=136；W3 自有 `xi_ssa_m9_diff.lua`/`XI_SSA_M9_PROOF.md`/`v3/verify_m9/` 位于 verifier 分支；报告 `coord/x64/m9_impl.md`，日志 `coord/x64/m9_impl_logs/`；无通用 #2/#4/#5、性能/默认推广/full-3.0 声明。
 - **M8 verified merged slice（`v3/x64-m8` `b9129a0827ade4ea739e86346712b29415dda8bf`，tree `199e57c13aed952736165257273e165326fdb275`，基于已验证 M7 合并树 `c4134e23`；W3 PASS `5414d086`，cleanup correction `394d733d`/merge `2b186c5e`，merge `17008d55`；历史 revision-1 `05562798` 的 W3 `STATUS=FAIL` history/logs 保留）**：
   - 范围仅 bounded #2 `call_helper_loop` helper-call slice：批准计划 Option A 的 P0 pure-helper predicate/helper sidecar compile-preload lifecycle/M2 strict execution + S1/S2 guarded JIT helper inline。外层必须 effect-free；helper 为无 upvalue、固定参数、straight-line numeric body Lua closure；运行时在 exact `GETUPVAL` source PC snapshot 后以 frame `SLOAD` + guarded `UREFC`/`ULOAD`/`EQ` 校验动态 helper 闭包，再以官方 IR arithmetic/folding（含 MOD floor-div、UNM NEG/ksimd）内联；不修改 `LXIR_VERSION=4`/XIB1 format 2/flags/serializer/default JIT/recorder-asm/核心文件。
   - M2 对合格 shape 不再 whole-call fallback（`call_helper_loop` `compiled=1 rejected=0 fallbacks=0 midfallbacks=0 deopts=0 executed=1`，`xi_insns=26015`），XI JIT 单 loop-linked root trace/单 backedge patch（`compile_attempts=1`/`rejections=0`/`trace_built=1`/`trace_aborts=0`/`links_loop=1`/`trace_count=1`/`ir=41`/`mcode=368`）、`-joff` 接受无 trace；gate checksums `0/94/182/46686/23316951`；无 replay/duplicate effects，call+store/alloc/string 与 `mixed_workload`/`table_alloc_loop`/`string_ops_loop` 诚实拒绝；无通用 call-frame/whole-call deopt、#4/#5/默认推广/性能声明。
@@ -939,8 +943,8 @@
     7 个 xi 测试日志零 `lj_xi*`**，无 ASan/LSan 错误，
     **ASAN/UBSAN CHECKS PASSED**（54 文件×2 = 108 PASS、1918 行既有 recover-mode
     UBSan）；历史 Preload 修复树（当时）ASan selector
-    静态计数 55 文件×2 = 110 次调用（含 8 个 xi 测试）；当前 W3 M8 合并树 ASan
-    selector 为 67 文件×2=134（见 §0 顶部与本节文件计数），本轮 docs pass 未重跑构建/测试；
+    静态计数 55 文件×2 = 110 次调用（含 8 个 xi 测试）；当前 W2 M9 candidate tree ASan
+    selector 为 68 文件×2=136（历史 W3 M8 合并树为 67 文件×2=134；见 §0 顶部与本节文件计数），本轮 docs pass 未重跑构建/测试；
     排除 2 个 exact child-stdio 测试
     （`global_plus_cli.lua`/`global_plus_linter.lua`）。
   - **M1 当前树最终远程验证**（`54b0b74`，`LuaJIT 2.1.1798312431`）：clean build 0
@@ -1021,15 +1025,15 @@
 - **M8 lead 最终集成复核**：clean build 同 binary `LuaJIT 2.1.1798373001` sha `f954e87ef9f2e51847fc742d47aa3f8396deafd2b232ac8cb81065d17d70d283` 0 warnings/errors；core `PASS xi_m8_verify_core failures=0`（M8 diff 425/0 双模式同 stdout SHA `76eba05b…ce0e`、trace 153/0、IR 138/0、source/docs 139/0、pre-S2 46/0、M7–M5 历史审计回归）；probe/entry-safety/aux full `run.sh` RC=0、doc_check 0、platform 72/0、seed PASS；gate selfhost+docs `ALL GATE CHECKS PASSED`；logs `coord/x64/lead_logs/m8_*.log`；W3 名称过滤漏掉的孤儿容器已记录并清除（`m8_cleanup.log`，mount/process 无残留），proof cleanup correction 见 `XI_SSA_M8_PROOF.md`。
 
 ### 文件计数（直接静态计数）与报告状态
-- **`test/v3/*.lua`：66 个脚本**（W3 M8 合并树计数；已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 与 verifier `xi_ssa_m8_diff.lua` 已合入并经 W3 独立验证 PASS；历史候选单独计数 65 脚本/xi 19；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
-  instr 4、ffi 7、serializer 3、ctfe 2、xi 20：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
+- **`test/v3/*.lua`：67 个脚本**（当前 W2 M9 candidate tree，branch `v3/x64-m9`，base `fc35335e`；新增 W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md`，W3 独立验证在 verifier 分支另行进行；历史 W3 M8 合并树 66 脚本/xi 20，已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 与 verifier `xi_ssa_m8_diff.lua` 已合入并经 W3 独立验证 PASS；历史候选单独计数 65 脚本/xi 19；分类：syntax/dump 7、pattern 6、gc 8、global+ 9、
+  instr 4、ffi 7、serializer 3、ctfe 2、xi 21：`xi_ssa_m0`、`xi_ssa_m1`、`xi_ssa_m2`、
   `xi_ssa_preload`、`xi_ssa_diff`、`xi_ssa_m1_diff`、`xi_ssa_m2_diff`、
   `xi_ssa_preload_diff`、`xi_ssa_m3`、`xi_ssa_m3_diff`、`xi_ssa_m4`、
   `xi_ssa_m4_diff`、`xi_ssa_m5`、`xi_ssa_m5_diff`、`xi_ssa_m6`、`xi_ssa_m6_diff`、
-  `xi_ssa_m7`、`xi_ssa_m7_diff`、`xi_ssa_m8`（已验证候选 `b9129a08`）、`xi_ssa_m8_diff`（verifier-owned；历史 M7 实现自有测试与独立 verifier harness 均已验证合并；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
+  `xi_ssa_m7`、`xi_ssa_m7_diff`、`xi_ssa_m8`（已验证候选 `b9129a08`）、`xi_ssa_m8_diff`（verifier-owned）、`xi_ssa_m9`（W2 M9 candidate；历史 M7 实现自有测试与独立 verifier harness 均已验证合并；历史 M6 实现自有测试 + 独立 verifier harness；历史独立 verifier 接管 M4/M5 差分：M4 diff 2046 checks、M3 diff 918 checks））。其中
   `pattern_bench.lua`、`global_plus_microbench.lua` 是 2 个内部计时基准；
-  `run_gc_tests.lua` 是包装器。默认 gate 运行 66×default/`-joff` = **132 次调用**；
-  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 64×2 = **128 次调用**。
+  `run_gc_tests.lua` 是包装器。默认 gate 运行 67×default/`-joff` = **134 次调用**；
+  `V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个基准后 65×2 = **130 次调用**。
   确定性测试默认/`-joff` 输出逐字节相等，排除 `pattern_redos.lua` 与 2 个计时
   基准。历史 Preload 合并树（`a21c347`）远程全量实测 **53×2=106 次调用 RC=0、
   0 FAIL**（当时七个 xi 测试）；M3 候选分支核心测试与全量验证记录见

@@ -62,11 +62,11 @@ Mike Pall 对 v3.0 的 SSA 解释器有直接说明：
 - 正确性门禁：`gate.sh` 串行、每进程/外层 timeout、输出校验；外部 arena
   `luajit3_test` 11/11、`luajit2_test` 508（报告值，按 `V3_CHECK_LJ2=1`）、
   `lua5.1_test` 既有 baseline `gc.lua` 失败，非本次回归。
-- 当前 W3 M8 合并树文件计数（已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 已与 verifier `xi_ssa_m8_diff.lua` 合入并经 W3 独立验证 PASS，merge `17008d55`；合并树 66/20/64/132/67×2=134，历史候选单独 65/19/63/130/66×2=132；历史已验 M7 合并树 64/18/62/128/65×2=130，独立 proof 见 `XI_SSA_M7_PROOF.md`，M6 独立 proof 见 `XI_SSA_M6_PROOF.md`，M8 独立 proof 见 `XI_SSA_M8_PROOF.md`）：
-  `test/v3/*.lua` **66** 个（默认门禁 66×default/`-joff` =
-  132 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 64×2 = 128；
-  其中 `run_gc_tests.lua` 为包装器；含 20 个 XI 测试；
-  ASan selector 67 文件×2=134；历史已验 M7 树计数为 64/18/62/128/65×2=130，历史已验 M6 树计数为 62/16/60/124/63×2=126）。`v3/tests/jit_*.lua` **9** 个×默认/`-joff`；selfhost **19** 个测试文件
+- 当前 W2 M9 candidate tree 文件计数（branch `v3/x64-m9`，base `fc35335e`；W2 自有 `xi_ssa_m9.lua`/`XI_SSA_M9.md`，W3 独立验证在 verifier 分支另行进行，W3 自有 `xi_ssa_m9_diff.lua`/`XI_SSA_M9_PROOF.md` 位于 verifier 分支；candidate 树 67/21/65/134/68×2=136；历史 W3 M8 合并树 66/20/64/132/67×2=134，已验证候选 `b9129a08` 的 `xi_ssa_m8.lua`/`XI_SSA_M8.md` 与 verifier `xi_ssa_m8_diff.lua` 已合入并经 W3 独立验证 PASS，merge `17008d55`，历史候选单独 65/19/63/130/66×2=132；历史已验 M7 合并树 64/18/62/128/65×2=130，独立 proof 见 `XI_SSA_M7_PROOF.md`，M6 独立 proof 见 `XI_SSA_M6_PROOF.md`，M8 独立 proof 见 `XI_SSA_M8_PROOF.md`）：
+  `test/v3/*.lua` **67** 个（默认门禁 67×default/`-joff` =
+  134 次调用；`V3_CHECK_INTERNAL_BENCH=0`/quick 跳过 2 个内部基准后 65×2 = 130；
+  其中 `run_gc_tests.lua` 为包装器；含 21 个 XI 测试；
+  ASan selector 68 文件×2=136；历史 W3 M8 合并树计数为 66/20/64/132/67×2=134，历史已验 M7 树计数为 64/18/62/128/65×2=130，历史已验 M6 树计数为 62/16/60/124/63×2=126）。`v3/tests/jit_*.lua` **9** 个×默认/`-joff`；selfhost **19** 个测试文件
   （16 guest + 3 host-only，含 `19_stack_tco.lua`）。确定性测试比较 default 与 `-joff` 输出，排除
   `pattern_redos.lua` 与两个计时基准。
 - benchmark：`test/v3/pattern_bench.lua`、`global_plus_microbench.lua` 与外部
