@@ -37,6 +37,12 @@
 #include "lj_strscan.h"
 #endif
 
+/* Shared M8 pure-helper predicate/lifecycle (defined in lj_xi_lower.c). */
+int lj_xi_helper_check(GCfunc *fn, const LXIR **out);
+int lj_xi_helper_prepare(lua_State *L, GCfunc *fn, const LXIR **out);
+int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
+			   int attach, const LXIR **out);
+
 /* -- Separate M5 JIT statistics ----------------------------------------- */
 
 typedef struct XIJitStats {
@@ -99,10 +105,11 @@ static int xi_jit_compile_lua(lua_State *L)
   lua_pushliteral(L, "JIT compiler not available");
   return 2;
 #else
-  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI)) {
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
+		   PROTO_NOJIT|PROTO_ILOOP)) {
     xi_jit_stats.compile_rejections++;
     lua_pushnil(L);
-    lua_pushliteral(L, "prototype has unsupported flags for M7 JIT");
+    lua_pushliteral(L, "prototype has unsupported flags for M8 JIT");
     return 2;
   }
   {
@@ -132,8 +139,18 @@ static int xi_jit_compile_lua(lua_State *L)
       if (tmp) lj_mem_free(G(L), tmp, tmp->size);
       xi_jit_stats.compile_rejections++;
       lua_pushnil(L);
-      lua_pushliteral(L, "XI IR is not eligible for M7 coercion/table-store loop JIT");
+      lua_pushliteral(L, "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT");
       return 2;
+    }
+    {
+      const LXIR *hxi = NULL;
+      if (lj_xi_m8_helper_lookup(L, fn, xi, 1, &hxi) == 0) {
+	if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+	xi_jit_stats.compile_rejections++;
+	lua_pushnil(L);
+	lua_pushliteral(L, "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT");
+	return 2;
+      }
     }
     if (!attached && tmp) setmref(pt->xi, tmp);
     lj_trace_flushproto(G(L), pt);
