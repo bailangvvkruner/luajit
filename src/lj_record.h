@@ -42,6 +42,7 @@ LJ_FUNC int lj_record_next(jit_State *J, RecordIndex *ix);
 
 LJ_FUNC void lj_record_ins(jit_State *J);
 LJ_FUNC void lj_record_setup(jit_State *J);
+LJ_FUNC void lj_record_emit_checkhook_guard(jit_State *J);
 #endif
 
 #endif
