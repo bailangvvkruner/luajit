@@ -1,8 +1,8 @@
 # LuaJIT v3 路线审查与参考索引（ROUTE_REVIEW）
 
-> **Historical route-audit snapshot（历史路线审计快照）**：本文审查的是 `v3-integ` 基线 `9990ca23`、M0–M4 范围的历史树；以下 §1–§5 与 §6 原列表保留原审计内容与结论，不代表 post-M8 当前树。
+> **Historical route-audit snapshot（历史路线审计快照）**：本文审查的是 `v3-integ` 基线 `9990ca23`、M0–M4 范围的历史树；以下 §1–§5 与 §6 原列表保留原审计内容与结论，不代表 post-M9 当前树。
 >
-> **Current post-M8 status pointer（当前状态指针）**：当前 `v3-integ` = `74d3e9a4`（M8 merge `17008d55` + W3 cleanup correction merge `2b186c5e` + lead docs `1693ccd5` + G2d merge `9c0b8763` + G4 docs cleanup merge `74d3e9a4` + lead docs），M0–M8 已验证/合并（G2d W1 timing 证据已合并，低负载共享主机指示性、无 speedup/C4 声明）（M5 为前置验证切片；M6 table-store、M7 coercion、M8 仅 effect-free outer + pure-helper isolated `call_helper_loop` shape）；当前剩余 blocker 为 #2 通用 call-frame/whole-call fallback-deopt（M8 仅解决 isolated pure-helper shape）、#4 allocations/GC escape、#5 string CAT/LEN；C4/C5=0，所有 M5–M8 仍 opt-in，x64-only 冻结（ARM64 QEMU/RV64/selfhost seed/Stage B–C 扩展不推进）；无性能/C4/统一 IR/VM/3.0 完成声明。权威分离指标、冻结项与 stale-doc 审计见 `coord/x64/g4_convergence_ledger.md`，当前计数/证据见 `v3/docs/V3_STATUS.md` 顶部与 `v3/docs/X64_CONVERGENCE_SPEC.md` 顶部状态块。
+> **Current post-M9 status pointer（当前状态指针）**：当前 `v3-integ` = `a2b7c0dbba48ceab6b6445d8817bd5484d700b33`（tree `911e5f9e`；lead 接受 W3 exact-SHA M9 PASS 后将 `v3/x64-m9-verify` HEAD `d1ffb97d` tree `911e5f9e` `--no-ff` 合入；W2 冻结候选 `bddb91d5` tree `e605ab9b` branch `v3/x64-m9` base `fc35335e`，W3 merge candidate `82036f62` 保留候选 blob；候选 blob preserved/integ clean），M0–M9 已验证/合并（G2d W1 timing 证据已合并，低负载共享主机指示性、无 speedup/C4 声明；M5 为前置验证切片；M6 table-store、M7 coercion、M8 仅 effect-free outer + pure-helper isolated `call_helper_loop` shape；M9 已验证合并，仅 bounded #4 body-local fresh `TNEW` plain fixed-array loop，`hbits==0`/fixed in-capacity keys/straight-line numeric loop/preceding-store forwarding，`table_alloc_loop.lua` 未改，source boundary `fc35335e..a2b7c0db` 仅 `src/lj_xi_jit.c` +169/-11 与 `src/lj_xi_lower.c` +325/-28，`LXIR_VERSION=4`/`XIB1` format 2/flags/serializer 与 M8 reject literals 不变，W3 proof `XI_SSA_M9_PROOF.md` SHA-256 `046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962` `STATUS=PASS`，lead remote workspace `luajit3_m9_integ` core/aux/gate/cleanup PASS，logs `coord/x64/lead_logs/m9_*`）；当前剩余 blocker 为 #2 通用 call-frame/whole-call fallback-deopt（M8 仅解决 isolated pure-helper shape）、#4 通用 alloc/GC-escape（M9 仅 bounded body-local TNEW fixed-array slice 已验证合并）、#5 string CAT/LEN；C4/C5=0，所有 M5–M9 仍 opt-in，x64-only 冻结（ARM64 QEMU/RV64/selfhost seed/Stage B–C 扩展不推进）；无默认推广/性能/speedup/C4/统一 IR/VM/完整 LuaJIT 3.0/hook-aware XI mcode/selfhost ASan/strict-zero-UB 声明；当前计数 68 scripts/xi 22/quick 66/default 136/ASan 69 文件×2=138（历史 W2 候选单独 67/21/65/134/68×2=136，历史 M8 合并树 66/20/64/132/67×2=134）。权威分离指标、冻结项与 stale-doc 审计见 `coord/x64/g4_convergence_ledger.md`，当前计数/证据见 `v3/docs/V3_STATUS.md` 顶部与 `v3/docs/X64_CONVERGENCE_SPEC.md` 顶部状态块。
 >
 > 三项 **prior audit estimates**（方向对齐约 75–85%、直接核心工作占比约 10–18%、#1092 核心完成度约 5–10%）记录在 `coord/x64/GOALS.md` 与 `coord/x64/g4_convergence_ledger.md`，不是本文件给出的百分比，也不是本轮/当前新测量；三项必须分开看。
 
@@ -64,7 +64,7 @@
   closed read-only table loads（无 stores/allocations/calls/globals/
   upvalue 写/metamethod trace ops/动态 key/table PHI/body branches/嵌套循环/
   side traces）。这些路径与原 bytecode 解释器、原 recorder 并存，未成为
-  主执行引擎的默认路径。（post-M8 当前树仍为 opt-in sidecar + 受限 trace 桥；M5–M8 只增加 closed slices，未改变此架构判断。）
+  主执行引擎的默认路径。（post-M9 当前树仍为 opt-in sidecar + 受限 trace 桥；M5–M9 只增加 closed slices，未改变此架构判断。）
 - **M3/M4 JIT 映射到既有 trace IR，而不是新的统一 SSA JIT**：XI IR 只是
   生成现有 trace IR 的受限前端；反过来官方 recorder/trace optimizer 并不
   消费通用 `LXIR`，也没有用同一 IR 完成解释执行、录制、优化和 deopt。
@@ -103,8 +103,12 @@
 - XI-SSA 证据链：`XI_SSA_M0.md` / `XI_SSA_PROOF.md`、`XI_SSA_M1.md` /
   `XI_SSA_M1_PROOF.md`、`XI_SSA_M2.md` / `XI_SSA_M2_PROOF.md`、
   `XI_SSA_PRELOAD.md` / `XI_SSA_PRELOAD_PROOF.md`、`XI_SSA_M3.md` /
-  `XI_SSA_M3_PROOF.md`、`XI_SSA_M4.md` / `XI_SSA_M4_PROOF.md`，配套
-  `test/v3/xi_ssa_*.lua`、`v3/verify_m3/`、`v3/verify_m4/`。
+  `XI_SSA_M3_PROOF.md`、`XI_SSA_M4.md` / `XI_SSA_M4_PROOF.md`、
+  `XI_SSA_M5.md` / `XI_SSA_M5_PROOF.md`、`XI_SSA_M6.md` / `XI_SSA_M6_PROOF.md`、
+  `XI_SSA_M7.md` / `XI_SSA_M7_PROOF.md`、`XI_SSA_M8.md` / `XI_SSA_M8_PROOF.md`、
+  `XI_SSA_M9.md` / `XI_SSA_M9_PROOF.md`，配套
+  `test/v3/xi_ssa_*.lua`、`v3/verify_m3/`–`v3/verify_m9/`、
+  `coord/x64/m9_verify_track.md`/`lead_logs/m9_*`。
 - 平台政策与工具链：`PLATFORM_B_PROOF.md`、`platform_baseline.tsv`、
   `v3/scripts/`（`test/v3/run.sh`、`gate.sh`、`asan.sh`、`matrix.sh`、
   `crossbuild.sh`、`doc_check.sh`）以及固定 committed SHA/epoch 记录；ARM64
@@ -164,7 +168,7 @@
 
 ## 6. 优先下一步（Prioritized next steps；历史审计快照，非当前待办）
 
-> 以下条目保留审计基线时的原建议；post-M8 处置见本节末尾 addendum 与顶部状态指针。
+> 以下条目保留审计基线时的原建议；post-M9 处置见本节末尾 addendum 与顶部状态指针。
 
 1. **先写架构收敛规格（architecture convergence spec）**
    明确一套 IR 管线如何同时服务解释执行、trace/JIT 与 deopt；定义 XI `LXIR`
@@ -195,10 +199,10 @@
    删除。Selfhost 工作只在能服务核心 VM/官方字节码执行/`dasc` 替换时继续
    扩展；否则应明确它是独立原型，避免与核心统一 IR 路线争抢范围。
 
-### 6.1 Post-M8 status addendum (outside the original audit)
+### 6.1 Post-M9 status addendum (outside the original audit)
 
 - 架构规格已写出并按设计保留：`X64_CONVERGENCE_SPEC.md`（C0–C5 契约/冻结规则）；原 §6 的 M5 提案已实现为前置切片并在规格中标记 resolved/historical，不再是 next step。
-- C1 9-workload 证据/排名、C2 restricted fuzz/strict `lj_xi*` UBSan/checkhook、G2b/G2c 低负载共享主机指示性 timing 已存在；仍无 quiet-host 预注册 C4 对比、无新百分比或 speedup 声明。
-- M5 为前置 branch/PHI 切片（非实测收益证明）；M6 降低 #1 isolated table-store shape；M7 降低 #3 isolated coercion shape；M8 仅降低 #2 isolated effect-free pure-helper shape。剩余 blocker：#2 通用 call-frame/whole-call fallback-deopt、#4 allocations/GC escape、#5 string CAT/LEN；统一 IR/VM/JIT 替换、`dasc` 淘汰、完整 LuaJIT 3.0 均未完成，C4/C5=0。
+- C1 9-workload 证据/排名、C2 restricted fuzz/strict `lj_xi*` UBSan/checkhook、G2b/G2c/G2d 低负载共享主机指示性 timing 已存在；仍无 quiet-host 预注册 C4 对比、无新百分比或 speedup 声明。
+- M5 为前置 branch/PHI 切片（非实测收益证明）；M6 降低 #1 isolated table-store shape；M7 降低 #3 isolated coercion shape；M8 仅降低 #2 isolated effect-free pure-helper shape；M9 仅降低 #4 isolated bounded body-local fresh `TNEW` fixed-array shape（W2 冻结候选 `bddb91d5` + W3 PASS `d1ffb97d`，lead merge `a2b7c0db`，lead remote integration validation PASS）。剩余 blocker：#2 通用 call-frame/whole-call fallback-deopt、#4 通用 alloc/GC-escape、#5 string CAT/LEN；统一 IR/VM/JIT 替换、`dasc` 淘汰、完整 LuaJIT 3.0 均未完成，C4/C5=0，无 default promotion。
 - 验证仍是受限子集/审计/差分/随机构造测试，无形式化 soundness proof；原始日志仍多在仓库外 `coord/`；ARM64 QEMU 仅为基于 `9990ca23` 的 provisional arm64 历史记录（非物理硬件、无 ARM64 ASan/UBSan、非新 baseline 后端），RV64 未实现/未验证；Stage B/C 与 selfhost seed 冻结为独立原型，非 #1092 共识。
-- 当前权威状态/证据以顶部指针、`V3_STATUS.md` 顶部、`XI_SSA_M8_PROOF.md`、`X64_BENCH_BASELINE.md`、`coord/x64/g4_convergence_ledger.md` 为准；G2d W1 M8 final benchmark 已完成并合并（`58c4d6a1`，merge `9c0b8763`；W1 self-run evidence，lead 审阅，W3 不适用于 bench/docs-only follow-up），本文件不重新测量或扩大其无 speedup/C4 声明。
+- 当前权威状态/证据以顶部指针、`V3_STATUS.md` 顶部、`XI_SSA_M9_PROOF.md`（SHA-256 `046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962`）、`coord/x64/m9_verify_track.md`、`coord/x64/m9_verify_logs/`、`coord/x64/lead_logs/m9_*`、`XI_SSA_M8_PROOF.md`、`X64_BENCH_BASELINE.md`、`coord/x64/g4_convergence_ledger.md` 为准；G2d W1 M8 final benchmark 已完成并合并（`58c4d6a1`，merge `9c0b8763`；W1 self-run evidence，lead 审阅，W3 不适用于 bench/docs-only follow-up），本文件不重新测量或扩大其无 speedup/C4 声明。
