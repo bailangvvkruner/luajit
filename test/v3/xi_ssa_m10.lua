@@ -1275,6 +1275,176 @@ return f, g
   eq(got2, 1055, "debug.upvaluejoin closure swap new helper semantics")
 end
 
+
+-- 14b. VM-level callframe entry guard: non-primitive runtime USET targets
+-- (and shared upvalue targets) are rejected before effects with explicit
+-- UPVALUEJOIN token 13, no trace/cf_built, clean stats, no stale trace reuse,
+-- and exact Lua semantics parity in default and -joff lanes.
+local SRC_RTG_BEFORE = [[
+local k = 0
+local function helper(x) return x + 1 end
+local function f(n)
+  local i = 0
+  local sum = 0
+  while i < n do
+    k = 1
+    sum = sum + helper(i)
+    i = i + 1
+  end
+  return sum, k
+end
+local function setk(v) k = v end
+local function getk() return k end
+return f, setk, getk
+]]
+local SRC_RTG_AFTER = [[
+local k = 0
+local function helper(x) return x + 1 end
+local function f(n)
+  local i = 0
+  local sum = 0
+  while i < n do
+    sum = sum + helper(i)
+    k = 1
+    i = i + 1
+  end
+  return sum, k
+end
+local function setk(v) k = v end
+local function getk() return k end
+return f, setk, getk
+]]
+local SRC_RTG_PERSIST = [[
+local k = 0
+local function helper(x) return x + 1 end
+local function f(n)
+  local i = 0
+  local sum = 0
+  while i < n do
+    if n > 1000000 then
+      k = 1
+    end
+    sum = sum + helper(i)
+    i = i + 1
+  end
+  return sum, k
+end
+local function setk(v) k = v end
+local function getk() return k end
+return f, setk, getk
+]]
+
+local function rtg_reject_case(label, src, val, n, warm)
+  reset_jit()
+  local f, setk, getk = fresh(src, "m10_rtg_" .. label)
+  local of, setko, getko = fresh(src, "m10_rtg_" .. label .. "_o")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, label .. " compile identity: " .. tostring(err))
+  if warm then
+    local wr, wk = f(1000)
+    local wor, wok = of(1000)
+    ck(wr == wor and wk == wok, label .. " warm parity")
+    reset_stats()
+  end
+  setk(val); setko(val)
+  local v0 = get_vm()
+  local ok, r, k = pcall(f, n)
+  local ok2, r2, k2 = pcall(of, n)
+  ck(ok == true and ok2 == true and r == r2 and k == k2 and
+     type(k) == type(k2),
+     label .. " default/joff semantics parity")
+  eq(type(getk()), type(getko()), label .. " target type parity")
+  local tr = ju.funcinfo(f).trace
+  local js = xi.jit.stats()
+  local vmd = delta(get_vm(), v0)
+  eq(tr, 0, label .. " no callframe trace")
+  eq(js.callframe_trace_built, 0, label .. " cf_built 0")
+  eq(js.callframe_trace_aborts, 0, label .. " cf_aborts 0")
+  ck(js.callframe_rejects >= 1, label .. " cf_rejects >= 1")
+  eq(js.last_reject_token, 13, label .. " UPVALUEJOIN token 13")
+  ck(vmd.abort == 0 and vmd.black == 0 and vmd.penalty == 0,
+     label .. " clean VM stats")
+end
+
+rtg_reject_case("entry_string_uset_before_call", SRC_RTG_BEFORE,
+                "target_string", 200, false)
+rtg_reject_case("entry_table_uset_before_call", SRC_RTG_BEFORE, {}, 100, false)
+rtg_reject_case("entry_string_call_before_uset", SRC_RTG_AFTER,
+                "target_string", 200, false)
+rtg_reject_case("entry_table_call_before_uset", SRC_RTG_AFTER, {}, 100, false)
+rtg_reject_case("after_warm_string_uset_before_call", SRC_RTG_BEFORE,
+                "target_string", 200, true)
+rtg_reject_case("after_warm_table_uset_before_call", SRC_RTG_BEFORE, {}, 100, true)
+rtg_reject_case("after_warm_string_call_before_uset", SRC_RTG_AFTER,
+                "target_string", 200, true)
+rtg_reject_case("after_warm_table_call_before_uset", SRC_RTG_AFTER, {}, 100, true)
+
+-- Persistent non-primitive target rejection on repeated calls.
+do
+  reset_jit()
+  local f, setk, getk = fresh(SRC_RTG_PERSIST, "m10_rtg_repeat")
+  local of, setko, getko = fresh(SRC_RTG_PERSIST, "m10_rtg_repeat_o")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "persistent target compile identity: " .. tostring(err))
+  setk("target_string"); setko("target_string")
+  for run = 1, 2 do
+    reset_stats()
+    local v0 = get_vm()
+    local ok, r, k = pcall(f, 100 / run)
+    local ok2, r2, k2 = pcall(of, 100 / run)
+    ck(ok and ok2 and r == r2 and k == k2,
+       "persistent target repeat run" .. run .. " parity")
+    eq(type(getk()), type(getko()),
+       "persistent target repeat run" .. run .. " target type parity")
+    local js = xi.jit.stats()
+    local vmd = delta(get_vm(), v0)
+    eq(ju.funcinfo(f).trace, 0,
+       "persistent target repeat run" .. run .. " no trace")
+    eq(js.callframe_trace_built, 0,
+       "persistent target repeat run" .. run .. " cf_built 0")
+    ck(js.callframe_rejects >= 1,
+       "persistent target repeat run" .. run .. " cf_rejects")
+    eq(js.last_reject_token, 13,
+       "persistent target repeat run" .. run .. " token 13")
+    ck(vmd.abort == 0 and vmd.black == 0 and vmd.penalty == 0,
+       "persistent target repeat run" .. run .. " clean stats")
+  end
+end
+
+-- Primitive numeric target remains accepted (trace builds in default lane).
+do
+  reset_jit()
+  local f, setk, getk = fresh(SRC_RTG_BEFORE, "m10_rtg_num_accept")
+  local of, setko, getko = fresh(SRC_RTG_BEFORE, "m10_rtg_num_accept_o")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "numeric target control compile identity: " .. tostring(err))
+  setk(42); setko(42)
+  reset_stats()
+  local v0 = get_vm()
+  local r, k = f(200)
+  local r2, k2 = of(200)
+  ck(r == r2 and k == k2, "numeric target control semantics parity")
+  local js = xi.jit.stats()
+  local vmd = delta(get_vm(), v0)
+  eq(js.last_reject_token, 0, "numeric target control token 0")
+  eq(js.callframe_rejects, 0, "numeric target control cf_rejects 0")
+  if jit_on then
+    ck(ju.funcinfo(f).trace ~= 0, "numeric target control trace built")
+    ck(js.callframe_trace_built >= 1, "numeric target control cf_built")
+  else
+    eq(ju.funcinfo(f).trace, 0, "numeric target control joff no trace")
+    eq(js.callframe_trace_built, 0, "numeric target control joff cf_built 0")
+  end
+  ck(vmd.abort == 0 and vmd.black == 0 and vmd.penalty == 0,
+     "numeric target control clean stats")
+end
+
 if failures == 0 then
   print("PASS xi_ssa_m10")
 else
