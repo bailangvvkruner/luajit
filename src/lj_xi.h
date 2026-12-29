@@ -116,6 +116,7 @@ typedef enum {
   XI_OP_BRFALSE,	/* branch to succ[0] if a is falsey, else succ[1] */
   XI_OP_RET0,
   XI_OP_RET1,		/* return a */
+  XI_OP_SETUPVAL,	/* upvalue[imm] = value a; no def */
   XI_OP__MAX
 } XIOp;
 

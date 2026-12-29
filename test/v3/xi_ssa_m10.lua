@@ -933,6 +933,241 @@ return make_helper, make_caller
   end
 end
 
+-- 13. P6 primitive upvalue stores preserve loop-source PCs and reject strings.
+do
+  reset_jit()
+  local src = [[
+local k = 1
+local function helper(x) return x + k end
+local function f(n)
+  local i = 0
+  local acc = 0
+  while i < n do
+    k = 4.5
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc, k
+end
+return f
+]]
+  local f = fresh(src, "m10_cusetn")
+  local of = fresh(src, "m10_cusetn_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "caller USETN compile identity: " .. tostring(err))
+  local want = of(60)
+  local got = f(60)
+  eq(got, want, "caller USETN loop-head semantics parity")
+  if jit_on then
+    ck(xi.jit.stats().last_reject_token == 0, "caller USETN token")
+  end
+end
+do
+  reset_jit()
+  local src = [[
+local flag = true
+local function helper(x)
+  if flag then return x + 1 else return x + 2 end
+end
+local function f(n)
+  local i = 0
+  local acc = 0
+  while i < n do
+    flag = false
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc, flag
+end
+return f
+]]
+  local f = fresh(src, "m10_cusetp")
+  local of = fresh(src, "m10_cusetp_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "caller USETP compile identity: " .. tostring(err))
+  local want = of(60)
+  local got = f(60)
+  eq(got, want, "caller USETP loop-head semantics parity")
+  if jit_on then
+    ck(xi.jit.stats().last_reject_token == 0, "caller USETP token")
+  end
+end
+do
+  reset_jit()
+  local src = [[
+local s = "a"
+local function helper(x) return x + 1 end
+local function f(n, v)
+  local i = 0
+  local acc = 0
+  while i < n do
+    s = v
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc, s
+end
+local function get() return s end
+return f, get
+]]
+  local f, get = fresh(src, "m10_cusets")
+  local of, geto = fresh(src, "m10_cusets_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == nil and contains(err, "XI_CF_REJ_UPVALUEJOIN"),
+     "caller string upvalue store compile reject")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 13,
+       "caller string upvalue store UPVALUEJOIN token")
+  end
+  local want = { of(40, "b") }
+  local got = { f(40, "b") }
+  eq(tostring(got[1]) .. ":" .. tostring(got[2]) .. ":" .. tostring(get()),
+     tostring(want[1]) .. ":" .. tostring(want[2]) .. ":" .. tostring(geto()),
+     "caller string upvalue reject preserves semantics")
+end
+do
+  reset_jit()
+  local src = [[
+local s = "a"
+local function helper(x, v)
+  s = v
+  return x + 1
+end
+local function f(n, v)
+  local i = 0
+  local acc = 0
+  while i < n do
+    acc = acc + helper(i, v)
+    i = i + 1
+  end
+  return acc
+end
+local function get() return s end
+return f, get
+]]
+  local f, get = fresh(src, "m10_calusets")
+  local of, geto = fresh(src, "m10_calusets_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == nil and contains(err, "XI_CF_REJ_UPVALUEJOIN"),
+     "callee string upvalue store compile reject")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 13,
+       "callee string upvalue store UPVALUEJOIN token")
+  end
+  local want = of(40, "b")
+  local got = f(40, "b")
+  eq(got, want, "callee string upvalue reject parity")
+  eq(get(), geto(), "callee string upvalue reject state parity")
+end
+do
+  reset_jit()
+  local src = [[
+local bias = 0
+local function helper(x)
+  bias = 4.5
+  return x + bias
+end
+local function f(n)
+  local i = 0
+  local acc = 0
+  while i < n do
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc
+end
+local function get() return bias end
+return f, get
+]]
+  local f, get = fresh(src, "m10_calusetn")
+  local of, geto = fresh(src, "m10_calusetn_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "callee USETN compile identity: " .. tostring(err))
+  local want = of(50)
+  local got = f(50)
+  eq(got, want, "callee USETN semantics parity")
+  eq(get(), geto(), "callee USETN state parity")
+  if jit_on then
+    ck(xi.jit.stats().last_reject_token == 0, "callee USETN token")
+  end
+end
+
+do
+  reset_jit()
+  local src = [[
+local k = 2
+local function helper(x) return x + 1 end
+local function f(n)
+  local i = 0
+  local acc = 0
+  while i < n do
+    k = n
+    acc = acc + helper(i) + k
+    i = i + 1
+  end
+  return acc, k
+end
+return f
+]]
+  local f = fresh(src, "m10_cparam")
+  local of = fresh(src, "m10_cparam_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "caller numeric param USETV compile identity: " .. tostring(err))
+  local want = of(60)
+  local got = f(60)
+  eq(got, want, "caller numeric param USETV semantics parity")
+  if jit_on then
+    ck(xi.jit.stats().last_reject_token == 0, "caller param USETV token")
+  end
+end
+do
+  reset_jit()
+  local src = [[
+local k = 0
+local function helper(x) return x + 1 end
+local function f(n, v)
+  local i = 0
+  local acc = 0
+  while i < n do
+    k = v
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc, k
+end
+return f
+]]
+  local f = fresh(src, "m10_cparam_str")
+  local of = fresh(src, "m10_cparam_str_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "caller param string runtime admit sidecar compile identity")
+  reset_stats()
+  local want = { of(100, "b") }
+  local got = { f(100, "b") }
+  eq(tostring(got[1]) .. ":" .. tostring(got[2]),
+     tostring(want[1]) .. ":" .. tostring(want[2]),
+     "caller string param runtime reject semantics parity")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 13,
+       "caller string param runtime UPVALUEJOIN token")
+    eq(ju.funcinfo(f).trace, 0, "caller string param no callframe trace")
+  end
+end
+
 if failures == 0 then
   print("PASS xi_ssa_m10")
 else
