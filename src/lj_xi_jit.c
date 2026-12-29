@@ -159,7 +159,7 @@ static uint64_t xi_cf_uv_hash(lua_State *L, GCfunc *fn, uint32_t uv)
     const char *p = strdata(s);
     uint32_t i;
     for (i = 0; i < s->len; i++)
-      x = (x ^ (uint8_t)p[i]) * U64x(1000000, 1b3);
+      x = (x ^ (uint8_t)p[i]) * U64x(00000100, 000001b3);
   } else {
     x ^= (uint64_t)(uint32_t)itype(tv);
   }
