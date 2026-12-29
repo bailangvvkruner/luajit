@@ -4906,6 +4906,8 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |.if JIT
     |  cmp aword [PC-4+PC2PROTO(xi)], 0
     |  je >1
+    |  test dword [DISPATCH+DISPATCH_J(flags)], 1  // JIT_F_ON
+    |  jz >1
     |  mov L:RB, SAVE_L
     |  mov L:RB->base, BASE
     |  mov CARG1, L:RB

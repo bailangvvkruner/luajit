@@ -1362,8 +1362,14 @@ local function rtg_reject_case(label, src, val, n, warm)
   eq(tr, 0, label .. " no callframe trace")
   eq(js.callframe_trace_built, 0, label .. " cf_built 0")
   eq(js.callframe_trace_aborts, 0, label .. " cf_aborts 0")
-  ck(js.callframe_rejects >= 1, label .. " cf_rejects >= 1")
-  eq(js.last_reject_token, 13, label .. " UPVALUEJOIN token 13")
+  if jit_on then
+    ck(js.callframe_rejects >= 1, label .. " cf_rejects >= 1")
+    eq(js.last_reject_token, 13, label .. " UPVALUEJOIN token 13")
+  else
+    -- Historical no-JIT contract: runtime guard is not active with JIT off.
+    eq(js.callframe_rejects, 0, label .. " joff cf_rejects 0")
+    eq(js.last_reject_token, 0, label .. " joff reject token 0")
+  end
   ck(vmd.abort == 0 and vmd.black == 0 and vmd.penalty == 0,
      label .. " clean VM stats")
 end
@@ -1406,10 +1412,19 @@ do
        "persistent target repeat run" .. run .. " no trace")
     eq(js.callframe_trace_built, 0,
        "persistent target repeat run" .. run .. " cf_built 0")
-    ck(js.callframe_rejects >= 1,
-       "persistent target repeat run" .. run .. " cf_rejects")
-    eq(js.last_reject_token, 13,
-       "persistent target repeat run" .. run .. " token 13")
+    eq(js.callframe_trace_aborts, 0,
+       "persistent target repeat run" .. run .. " cf_aborts 0")
+    if jit_on then
+      ck(js.callframe_rejects >= 1,
+         "persistent target repeat run" .. run .. " cf_rejects >= 1")
+      eq(js.last_reject_token, 13,
+         "persistent target repeat run" .. run .. " token 13")
+    else
+      eq(js.callframe_rejects, 0,
+         "persistent target repeat run" .. run .. " joff cf_rejects 0")
+      eq(js.last_reject_token, 0,
+         "persistent target repeat run" .. run .. " joff token 0")
+    end
     ck(vmd.abort == 0 and vmd.black == 0 and vmd.penalty == 0,
        "persistent target repeat run" .. run .. " clean stats")
   end
@@ -1443,6 +1458,39 @@ do
   end
   ck(vmd.abort == 0 and vmd.black == 0 and vmd.penalty == 0,
      "numeric target control clean stats")
+end
+
+-- Primitive boolean/nil targets remain accepted in both lanes.
+for _, ctl in ipairs({ { "boolean", false }, { "nil", nil } }) do
+  reset_jit()
+  local name, val = ctl[1], ctl[2]
+  local f, setk, getk = fresh(SRC_RTG_BEFORE, "m10_rtg_" .. name .. "_accept")
+  local of, setko, getko = fresh(SRC_RTG_BEFORE, "m10_rtg_" .. name .. "_accept_o")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, name .. " target control compile identity: " .. tostring(err))
+  setk(val); setko(val)
+  reset_stats()
+  local v0 = get_vm()
+  local r, k = f(200)
+  local r2, k2 = of(200)
+  ck(r == r2 and k == k2, name .. " target control semantics parity")
+  eq(type(getk()), type(getko()), name .. " target control target type parity")
+  local js = xi.jit.stats()
+  local vmd = delta(get_vm(), v0)
+  eq(js.last_reject_token, 0, name .. " target control token 0")
+  eq(js.callframe_rejects, 0, name .. " target control cf_rejects 0")
+  eq(js.callframe_trace_aborts, 0, name .. " target control cf_aborts 0")
+  if jit_on then
+    ck(ju.funcinfo(f).trace ~= 0, name .. " target control trace built")
+    ck(js.callframe_trace_built >= 1, name .. " target control cf_built >= 1")
+  else
+    eq(ju.funcinfo(f).trace, 0, name .. " target control joff no trace")
+    eq(js.callframe_trace_built, 0, name .. " target control joff cf_built 0")
+  end
+  ck(vmd.abort == 0 and vmd.black == 0 and vmd.penalty == 0,
+     name .. " target control clean stats")
 end
 
 if failures == 0 then

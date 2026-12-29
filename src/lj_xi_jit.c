@@ -1740,6 +1740,14 @@ void lj_xi_callframe_entry_guard(lua_State *L, TValue *base)
   BCReg callbase;
   uint32_t tok = XI_CF_REJ_NONE;
   if (!L || !base) return;
+#if LJ_HASJIT
+  /* Historical no-JIT contract: with runtime JIT disabled, no guard runs
+  ** and no reject token/counters, PROTO flags or trace flushes are touched.
+  */
+  if (!(G2J(G(L))->flags & JIT_F_ON)) return;
+#else
+  return;
+#endif
   L->base = base;
   fn = curr_func(L);
   if (!fn || !isluafunc(fn)) return;
