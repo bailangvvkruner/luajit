@@ -136,10 +136,11 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The CP5 #2 M10 S1 W3-P1–P12-PASS/merged test set
-(merge `b64647e5` tree `85deabf3`; W2 candidate `5d6701c3`, W3 exact-SHA PASS
-`a4ca5cbf`, base `a7dbb4ca`; tracker independent adversarial gate remains
-`NOT PASS` with open runtime-target overwrite/re-entry residual blocker) has **71 scripts**:
+`pattern_redos.lua`). The CP5 #2 M10 S1 + CP5 S1 rtguard-follow-up test set
+(historical M10 merge `b64647e5` tree `85deabf3`, W2 candidate `5d6701c3`, W3
+exact-SHA PASS `a4ca5cbf`, base `a7dbb4ca`; rtguard follow-up candidate
+`f2e433f6` tree `2346012f`, W3 exact-SHA PASS `5f13e011`, tracker exact-SHA
+`GATE_VERDICT=PASS`, lead merge `cbff66ee` tree `70944a89`) has **71 scripts**:
 (historical post-M9 correctness fix merge `dc189f47` tree `d5c1ba4a`; W2
 candidate `75deb7cc`, W3 PASS `25aad098`, base `4b43a13d` was 70 scripts:
 (the historical M9 merged integration tree `v3-integ` `a2b7c0db` tree `911e5f9e`;

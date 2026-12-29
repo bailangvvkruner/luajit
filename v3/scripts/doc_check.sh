@@ -39,13 +39,85 @@ fail_line() {
 section() { echo; echo "=== $* ==="; }
 
 
+# CP5 S1 runtime-target-guard follow-up manifest identity / supersession
+# authority. This new frozen verifier manifest is pinned by exact SHA-256 and
+# is the ONLY authority that may supersede the four files changed by the
+# bounded entry-guard fix relative to M10 (`5d6701c3`). Historical M10/M8/M9/
+# post-M9 manifest bytes remain immutable; mismatches are fail-closed unless
+# the explicit path list and exact new-manifest hash both match.
+RTGUARD_MANIFEST="$ROOT/v3/verify_m10_rtguard/candidate_manifest.sha256"
+RTGUARD_MANIFEST_SHA=fe4caa80665b243cd1287d526d007e02aecf55f447c5fe061dade76271458251
+RTGUARD_FROZEN_VALID=0
+declare -A RT_NEWHASH=()
+if [ ! -f "$RTGUARD_MANIFEST" ]; then
+  fail_line "missing rtguard verifier manifest: v3/verify_m10_rtguard/candidate_manifest.sha256"
+elif [ ! -s "$RTGUARD_MANIFEST" ]; then
+  fail_line "empty rtguard verifier manifest: v3/verify_m10_rtguard/candidate_manifest.sha256"
+elif [ "$(sha256sum "$RTGUARD_MANIFEST" | awk '{print $1}')" != "$RTGUARD_MANIFEST_SHA" ]; then
+  fail_line "rtguard verifier manifest SHA mismatch (must remain frozen)"
+elif ! grep -qx '# KIND=CANDIDATE' "$RTGUARD_MANIFEST" ||
+     ! grep -qx '# STATUS=FROZEN' "$RTGUARD_MANIFEST" ||
+     ! grep -qx '# COMMIT=f2e433f64534d1d32aca66c25096043310347f22' "$RTGUARD_MANIFEST" ||
+     ! grep -qx '# TREE=2346012fb8ba473fc02f576aefd8159937dd13d9' "$RTGUARD_MANIFEST" ||
+     ! grep -qx '# RELVER=1798554282' "$RTGUARD_MANIFEST" ||
+     ! grep -qx '# BASE_COMMIT=a7dbb4cae7afc914797cf0b51b96f325f33d1493' "$RTGUARD_MANIFEST" ||
+     ! grep -qx '# BASE_TREE=c080ad9cb3fbd5cd381919204eec5d463eff6435' "$RTGUARD_MANIFEST" ||
+     ! grep -qx '# BASE_PIN=a7dbb4cae7afc914797cf0b51b96f325f33d1493' "$RTGUARD_MANIFEST" ||
+     ! grep -qx '# BASE_TREE_PIN=c080ad9cb3fbd5cd381919204eec5d463eff6435' "$RTGUARD_MANIFEST"; then
+  fail_line "rtguard verifier manifest header/pin mismatch"
+else
+  rt_entries=0
+  rt_bad=0
+  declare -A RT_SEEN=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    if [[ ! "$line" =~ ^([0-9a-f]{64})'  '([^[:space:]]+)$ ]]; then
+      fail_line "malformed pinned rtguard manifest line: $line"
+      rt_bad=1
+      continue
+    fi
+    hash="${BASH_REMATCH[1]}"; rel="${BASH_REMATCH[2]}"
+    if [ -n "${RT_SEEN[$rel]:-}" ]; then
+      fail_line "duplicate pinned rtguard manifest path: $rel"
+      rt_bad=1
+    fi
+    RT_SEEN["$rel"]=1
+    RT_NEWHASH["$rel"]="$hash"
+    rt_entries=$((rt_entries + 1))
+    if [ ! -f "$ROOT/$rel" ]; then
+      fail_line "missing rtguard manifest file: $rel"
+      rt_bad=1
+    else
+      case "$rel" in
+        src/*|test/v3/*)
+          actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
+          if [ "$actual" != "$hash" ]; then
+            fail_line "rtguard manifest source/test hash mismatch: $rel (got $actual want $hash)"
+            rt_bad=1
+          fi
+          ;;
+      esac
+    fi
+  done < "$RTGUARD_MANIFEST"
+  if [ "$rt_entries" -ne 652 ]; then
+    fail_line "rtguard pinned manifest entry count=$rt_entries want=652"
+    rt_bad=1
+  fi
+  if [ "$rt_bad" -eq 0 ]; then
+    RTGUARD_FROZEN_VALID=1
+    echo "PASS rtguard verifier manifest frozen identity (entries=$rt_entries, src/test exact, SHA pinned)"
+  fi
+fi
+
 # Final CP5 #2 M10 verifier manifest identity / exact-supersession authority.
 # The verifier manifest is pinned by exact SHA-256 (immutable across lead docs
-# closeout). Source and test entries must still match the frozen candidate
-# tree; documentation entries may be updated by later docs closeout. Historical
+# closeout). Source and test entries must match the frozen candidate tree
+# except ONLY for the four paths changed by the bounded rtguard follow-up,
+# which require RTGUARD_FROZEN_VALID and the exact rtguard manifest hash.
+# Documentation entries may be updated by later docs closeout. Historical
 # M8/M9/post-M9 manifest mismatches are allowed ONLY for explicitly listed
-# paths and ONLY when the actual file exactly matches this frozen M10 manifest
-# hash (or the post-M9 exact-supersession hash for paths unchanged by M10).
+# paths and ONLY when the actual file exactly matches a valid frozen new
+# manifest hash (M10 or rtguard) for that path.
 M10_MANIFEST="$ROOT/v3/verify_m10/candidate_manifest.sha256"
 M10_MANIFEST_SHA=56f5c6e673557e036f30acfaad8e9514ed7c176658559fd0f46d54b0638e4a49
 M10_FROZEN_VALID=0
@@ -91,8 +163,18 @@ else
         else
           actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
           if [ "$actual" != "$hash" ]; then
-            fail_line "M10 manifest source/test hash mismatch: $rel (got $actual want $hash)"
-            m10_bad=1
+            m10_superseded=0
+            case "$rel" in
+              src/lj_xi.h|src/lj_xi_jit.c|src/vm_x64.dasc|test/v3/xi_ssa_m10.lua) m10_superseded=1 ;;
+            esac
+            if [ "$m10_superseded" -eq 1 ] && [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
+               [ -n "${RT_NEWHASH[$rel]:-}" ] &&
+               [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then
+              echo "PASS M10 frozen path superseded by exact rtguard manifest hash: $rel"
+            else
+              fail_line "M10 manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact rtguard supersession required)"
+              m10_bad=1
+            fi
           fi
         fi
         ;;
@@ -184,12 +266,17 @@ else
           src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/lj_xi_ser.c|src/lj_xi_jit.c|src/lj_record.c|src/lj_trace.c|src/lj_jit.h)
             postm9_superseded=1 ;;
         esac
-        if [ "$postm9_superseded" -eq 1 ] && [ "$M10_FROZEN_VALID" -eq 1 ] &&
+        p9_new_ok=0
+        if [ "$M10_FROZEN_VALID" -eq 1 ] &&
            [ -n "${M10_NEWHASH[$rel]:-}" ] &&
-           [ "${M10_NEWHASH[$rel]}" = "$actual" ]; then
-          echo "PASS post-M9 fix path superseded by exact M10 manifest hash: $rel"
+           [ "${M10_NEWHASH[$rel]}" = "$actual" ]; then p9_new_ok=1; fi
+        if [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
+           [ -n "${RT_NEWHASH[$rel]:-}" ] &&
+           [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then p9_new_ok=1; fi
+        if [ "$postm9_superseded" -eq 1 ] && [ "$p9_new_ok" -eq 1 ]; then
+          echo "PASS post-M9 fix path superseded by exact new-manifest hash: $rel"
         else
-          fail_line "post-M9 fix manifest hash mismatch: $rel (got $actual want $hash; explicit exact M10 supersession required)"
+          fail_line "post-M9 fix manifest hash mismatch: $rel (got $actual want $hash; explicit exact new-manifest supersession required)"
           p9_bad=1
         fi
       fi
@@ -340,6 +427,9 @@ else
         if [ "$M10_FROZEN_VALID" -eq 1 ] &&
            [ -n "${M10_NEWHASH[$rel]:-}" ] &&
            [ "${M10_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+        if [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
+           [ -n "${RT_NEWHASH[$rel]:-}" ] &&
+           [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
         if [ "$superseded" -eq 1 ] && [ "$new_ok" -eq 1 ]; then
           echo "PASS M8 frozen path superseded by exact valid new manifest hash: $rel"
         else
@@ -403,6 +493,9 @@ else
     if [ "$M10_FROZEN_VALID" -eq 1 ] &&
        [ -n "${M10_NEWHASH[$rel]:-}" ] &&
        [ "${M10_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+    if [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
+       [ -n "${RT_NEWHASH[$rel]:-}" ] &&
+       [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
     if [ "$m9_superseded" -eq 1 ] && [ "$new_ok" -eq 1 ]; then
       echo "PASS M9 historical path superseded by exact valid new manifest hash: $rel"
     else
@@ -455,6 +548,7 @@ v3/docs/XI_SSA_M9_PROOF.md
 v3/docs/XI_SSA_POSTM9_FIX.md
 v3/docs/XI_SSA_POSTM9_FIX_PROOF.md
 v3/docs/XI_SSA_M10_PROOF.md
+v3/docs/XI_SSA_M10_RTGUARD_PROOF.md
 v3/docs/ARM64_QEMU_VALIDATION.md
 v3/docs/ROUTE_REVIEW.md
 v3/docs/SELFHOST_SEED_M0.md
@@ -694,6 +788,31 @@ if [ -f "$ROOT/v3/verify_m10/driver.sh" ] && [ -f "$ROOT/v3/verify_m10/manifest_
   echo "PASS M10 verifier harness present: v3/verify_m10/driver.sh + manifest_check.sh"
 else
   fail_line "missing M10 verifier harness files under v3/verify_m10/"
+fi
+
+# CP5 S1 runtime-target-guard follow-up proof / harness pins.
+if [ -f "$ROOT/v3/docs/XI_SSA_M10_RTGUARD_PROOF.md" ]; then
+  rtg_proof_sha=$(sha256sum "$ROOT/v3/docs/XI_SSA_M10_RTGUARD_PROOF.md" | awk '{print $1}')
+  if [ "$rtg_proof_sha" = "cfaa4a4f8429e57948b08211926551fd346f26534e8f876c8f4ab595550a453e" ]; then
+    echo "PASS rtguard proof immutable SHA: v3/docs/XI_SSA_M10_RTGUARD_PROOF.md"
+  else
+    fail_line "rtguard proof immutable SHA mismatch: got=$rtg_proof_sha"
+  fi
+  if grep -q '^STATUS=PASS[[:space:]]*$' "$ROOT/v3/docs/XI_SSA_M10_RTGUARD_PROOF.md"; then
+    echo "PASS rtguard proof records STATUS=PASS"
+  else
+    fail_line "rtguard proof does not record STATUS=PASS"
+  fi
+else
+  fail_line "missing required V3 doc: v3/docs/XI_SSA_M10_RTGUARD_PROOF.md"
+fi
+if [ -f "$ROOT/v3/verify_m10_rtguard/driver.sh" ] &&
+   [ -f "$ROOT/v3/verify_m10_rtguard/manifest_check.sh" ] &&
+   [ -f "$ROOT/v3/verify_m10_rtguard/remote_probe.sh" ] &&
+   [ -f "$ROOT/v3/verify_m10_rtguard/probe_rtguard.lua" ]; then
+  echo "PASS rtguard verifier harness present: v3/verify_m10_rtguard/driver.sh + manifest_check.sh + remote_probe.sh + probe_rtguard.lua"
+else
+  fail_line "missing rtguard verifier harness files under v3/verify_m10_rtguard/"
 fi
 
 section "stale claims in V3 markdown docs"

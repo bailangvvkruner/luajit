@@ -9,15 +9,18 @@ self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
 Current integration branch is `v3-integ` at code/merge head
-`b64647e55149bba0c5c29e4371261854b45a9f43` (tree
-`85deabf33e878c66ac4b4ed0b6a4e01f32adc0a3`), after lead accepted W3 CP5 #2 M10
-PASS (`v3/x64-cp5-verify` final `a4ca5cbf41877656b3ba25af793d422c2ba873fb`, proof
-`v3/docs/XI_SSA_M10_PROOF.md` `STATUS=PASS`) and `--no-ff` merged
-`v3/x64-cp5-impl` candidate `5d6701c33ca38d6f28eff6f60314d27b717f1ed6` (tree
-`bf838f5471fce5c4c1fffedf026f4ab080c5800f`) plus the verifier branch, preserving
-candidate/verifier blobs; base `a7dbb4cae7afc914797cf0b51b96f325f33d1493` (tree
-`c080ad9cb3fbd5cd381919204eec5d463eff6435`); docs closeout is on top; org refs in
-`coord/lsremote_org.txt` (no push-state/count claim here). Historical post-M9
+`cbff66eebb76482a6bd74c200e559da6370e41ca` (tree
+`70944a898e189e0e632f6e2b96a8a46e6f4f3ca8`), after lead accepted W3 CP5 S1
+rtguard follow-up PASS (`v3/x64-cp5-verify` `5f13e011`, proof
+`v3/docs/XI_SSA_M10_RTGUARD_PROOF.md` `STATUS=PASS`) + tracker exact-SHA
+`GATE_VERDICT=PASS`, and `--no-ff` merged candidate
+`f2e433f64534d1d32aca66c25096043310347f22` (tree
+`2346012fb8ba473fc02f576aefd8159937dd13d9`, base `5d6701c3`) plus the verifier
+branch, preserving candidate/verifier blobs; earlier merged CP5 #2 M10 S1 is
+historical (`v3/x64-cp5-verify` `a4ca5cbf`, proof
+`v3/docs/XI_SSA_M10_PROOF.md` `STATUS=PASS`, candidate `5d6701c3`, merge
+`b64647e5` tree `85deabf3`; base `a7dbb4ca` tree `c080ad9c`); docs closeout is
+on top; org refs in `coord/lsremote_org.txt` (no push-state/count claim here). Historical post-M9
 fix merge head is `dc189f47d7340bf5aa8f89f91df15afed0b82e92` (tree
 `d5c1ba4a577fc8dbcedbccf73a8dcdf7b505c1ee`, W2 `75deb7cc` + W3 PASS `25aad098`).
 Historical audit2/lead docs
@@ -66,10 +69,35 @@ recover tolerated non-XI 1161/2428 lines `RECOVER_XI_SOURCE_UB_LOCATIONS=0`;
 optional ASan/repeat/determinism/stress/full `run.sh` not run. No hook-aware XI
 mcode/strict-zero-UB/default/speedup/C4/C5/unified/full-3.0 claim.
 
-CP5 #2 M10 S1 W3-P1–P12-PASS/merged bounded scope (candidate `5d6701c3` tree `bf838f54`,
-relver `1798541828`, W3 exact-SHA PASS `a4ca5cbf`, lead merge `b64647e5`; tracker
-independent adversarial gate on the same exact SHA remains
-`GATE_VERDICT=NOT PASS / FINDINGS_BLOCK_S1_PLAN_GATE`):
+CP5 S1 rtguard follow-up (candidate `f2e433f64534d1d32aca66c25096043310347f22`
+tree `2346012fb8ba473fc02f576aefd8159937dd13d9`, relver `1798554282`, base
+`5d6701c3`, commits `99812221`/`03540c23`/`291ac9a1`/`f2e433f6`): VM entry guard at
+`BC_IFUNCF` inspects the sidecar pointer `[PC-4+PC2PROTO(xi)]` only when nonzero and
+runtime JIT is on, calls `lj_xi_callframe_entry_guard(L, base)` in cold path,
+resolves the callee from upvalues, runs entry-scope `xi_cf_scope_reject`, and on
+rejection sets token 13 (`UPVALUEJOIN`), increments `callframe_rejects`, sets
+`PROTO_NOJIT` and flushes the proto trace before any effect; under `-joff` the
+guard is skipped with no token/counter/`PROTO_NOJIT` side effect. W3 independent
+exact-SHA PASS: candidate default 97/97, `-joff` 97/97, three-lane
+`COMPARE_STATUS=PASS probes=7 phases=13`, `CP5_PROBE_GATE=PASS`, proof
+`v3/docs/XI_SSA_M10_RTGUARD_PROOF.md` SHA-256
+`cfaa4a4f8429e57948b08211926551fd346f26534e8f876c8f4ab595550a453e`
+(`STATUS=PASS`), manifest `v3/verify_m10_rtguard/candidate_manifest.sha256`
+652 entries SHA-256 `fe4caa80665b243cd1287d526d007e02aecf55f447c5fe061dade76271458251`;
+tracker independent exact-SHA `GATE_VERDICT=PASS` (p01–p39 38/38 both modes,
+p30/p33-case1/p34 token13/trace0/cf_built0/clean/parity, numeric/primitive
+controls accepted, `-joff` clean, full `run.sh` 142 headers rc0). Earlier candidate
+`291ac9a1` FAIL on `-joff` retained in `coord/x64/cp5_verify_rtguard.md`; its
+fix is the runtime `JIT_F_ON` early skip in `src/lj_xi_jit.c` and
+`src/vm_x64.dasc`. This follow-up closes the historical 5d6701c3 tracker
+p30/p33-case1/p34 runtime-target overwrite/re-entry blocker. No S2/default/
+performance/C4/C5/unified IR/full LuaJIT 3.0 claim.
+
+Historical CP5 #2 M10 S1 W3-P1–P12-PASS/merged bounded scope (candidate
+`5d6701c3` tree `bf838f54`, relver `1798541828`, W3 exact-SHA PASS
+`a4ca5cbf`, lead merge `b64647e5`; tracker independent adversarial gate on the
+same exact SHA was `GATE_VERDICT=NOT PASS / FINDINGS_BLOCK_S1_PLAN_GATE`, later
+closed by the rtguard follow-up above):
 LXIR v5 + XIB1 format 3 sidecar `XICallSite` rows, opt-in
 `xi.jit.compile_callframe(f)` returning original function identity, on-demand
 preload, legacy APIs rejecting v5 callframe sidecars, official-recorder bridge
@@ -264,14 +292,13 @@ for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
 sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 ```
 
-CP5 #2 M10 S1 W3-P1–P12-PASS/merged counts (merge `b64647e5`, tree `85deabf3`; tracker adversarial gate remains NOT PASS; W2
-candidate `5d6701c3`, W3 exact-SHA PASS `a4ca5cbf`, base `a7dbb4ca`) are
+CP5 #2 M10 S1 + CP5 S1 rtguard-follow-up counts (historical M10 merge `b64647e5`, tree `85deabf3`; rtguard follow-up merge `cbff66ee`, tree `70944a89`, W2 candidate `f2e433f6` W3 `5f13e011` + tracker exact-SHA `GATE_VERDICT=PASS`; historical W2 candidate `5d6701c3`, W3 exact-SHA PASS `a4ca5cbf`, base `a7dbb4ca`) remain
 **71 scripts** / xi 25 / quick 69 / default 142 invocations / ASan 72 files
-x2 = 144; the new verifier namespace `v3/verify_m10/`, verifier-owned proof
-`v3/docs/XI_SSA_M10_PROOF.md` (`STATUS=PASS`), candidate test
-`test/v3/xi_ssa_m10.lua`, and verifier harness are merged for W3's bounded P1–P12
-gate; tracker adversarial gate remains `NOT PASS` (open runtime-target overwrite/
-re-entry residual blocker).
+x2 = 144; verifier namespaces `v3/verify_m10/` and `v3/verify_m10_rtguard/`, verifier-owned proofs `v3/docs/XI_SSA_M10_PROOF.md` and `v3/docs/XI_SSA_M10_RTGUARD_PROOF.md` (`STATUS=PASS`), candidate test
+`test/v3/xi_ssa_m10.lua`, and verifier harnesses are merged for W3's bounded P1–P12/P13
+gates; tracker adversarial gate is `PASS` after the rtguard follow-up closed the
+runtime-target overwrite/re-entry residual blocker (historical 5d6701c3 NOT PASS
+is retained in coordinator logs).
 Historical post-M9 correctness fix counts (merge `dc189f47`, tree `d5c1ba4a`;
 W2 candidate `75deb7cc`, W3 exact-SHA PASS `25aad098`, base `4b43a13d`) are
 70 scripts / xi 24 / quick 68 / default 140 invocations / ASan 71 files
