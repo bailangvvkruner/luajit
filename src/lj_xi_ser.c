@@ -822,7 +822,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   }
   if ((format == XI_SER_FORMAT_V4 && version != LXIR_VERSION_V4) ||
       (format == XI_SER_FORMAT_V5 && version != LXIR_VERSION_V5)) {
-    xserr(err, errsz, "XI blob LXIR version mismatch");
+    xserr(err, errsz, "XI blob format/version mismatch");
     return 0;
   }
   if (lxflags != 0) {

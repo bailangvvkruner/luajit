@@ -270,10 +270,12 @@ static int xi_cf_callee_op_ok(BCOp op)
 
 static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
 			     const char **msg, uint32_t *callpc,
-			     uint32_t *nargs, uint32_t *eff_pc)
+			     uint32_t *nargs, uint32_t *eff_pc,
+			     uint64_t *uset_mask)
 {
   uint32_t i, ncalls = 0, nloops = 0, looppc = 0;
   uint8_t owned[256];
+  uint8_t rkind[256];  /* 0 unknown, 1 numeric, 2 primitive bool/nil */
   if (pt->flags & PROTO_VARARG) {
     *tok = XI_CF_REJ_VARARG; *msg = "caller is vararg"; return 0;
   }
@@ -314,16 +316,25 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
     *tok = XI_CF_REJ_NOT_LOOP; *msg = "caller requires exactly one BC_LOOP"; return 0;
   }
   memset(owned, 0, sizeof(owned));
+  memset(rkind, 0, sizeof(rkind));
+  {
+    uint32_t pk;
+    for (pk = 0; pk < pt->numparams && pk < 256u; pk++)
+      rkind[pk] = 4;  /* caller parameter: runtime primitive-checked */
+  }
   *callpc = XI_NODEF;
   *nargs = 0;
   *eff_pc = XI_NO_EFFECT_PC;
+  *uset_mask = 0;
   for (i = 1; i < pt->sizebc; i++) {
     BCIns ins = lj_xi_norm_bc(L, pt, i);
     BCOp op = bc_op(ins);
     uint32_t ra = bc_a(ins);
     int prologue = (i < looppc);
-    if (bcmode_a(op) == BCMdst && ra < 256)
+    if (bcmode_a(op) == BCMdst && ra < 256) {
       owned[ra] = 0;
+      rkind[ra] = 0;
+    }
     switch (op) {
     case BC_CALLM:
     case BC_CALLMT:
@@ -373,7 +384,23 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
 	*eff_pc = i;  /* caller-owned table-store effect commit source PC */
       break;
     }
-    case BC_USETV: case BC_USETN: case BC_USETP:
+    case BC_USETV: {
+      uint32_t vd = bc_d(ins);
+      uint8_t vk = (vd < 256) ? rkind[vd] : 0;
+      if (vd >= 256 || (vk & 7u) == 0 || (vk == 4 && vd >= pt->numparams)) {
+	*tok = XI_CF_REJ_UPVALUEJOIN;
+	*msg = "caller non-primitive upvalue store rejected";
+	return 0;
+      }
+      /* fall through */
+    }
+    case BC_USETN: case BC_USETP:
+      if (ra >= 64u) {
+	*tok = XI_CF_REJ_UPVALUEJOIN;
+	*msg = "caller upvalue store index out of S1 limit";
+	return 0;
+      }
+      *uset_mask |= (uint64_t)1u << ra;
       /* Numeric/primitive upvalue stores are official-recorder effects;
       ** the callframe trace uses per-bytecode pre-instruction hook guards
       ** so post-effect exits resume strictly at the next bytecode. */
@@ -382,10 +409,28 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
       *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "caller string upvalue store rejected"; return 0;
     case BC_LOOP:
       break;
+    case BC_KSHORT: case BC_KNUM:
+    case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN:
+    case BC_MODVN: case BC_ADDNV: case BC_SUBNV: case BC_MULNV:
+    case BC_DIVNV: case BC_MODNV: case BC_ADDVV: case BC_SUBVV:
+    case BC_MULVV: case BC_DIVVV: case BC_MODVV: case BC_UNM:
+      if (ra < 256) rkind[ra] = 1;
+      break;
+    case BC_KPRI: case BC_NOT:
+      if (ra < 256) rkind[ra] = 2;
+      break;
     case BC_FORI: case BC_FORL: case BC_ITERL:
       *tok = XI_CF_REJ_NOT_LOOP; *msg = "numeric/generic loop rejected in S1"; return 0;
     case BC_MOV:
-      if (ra < 256 && bc_d(ins) < 256 && owned[bc_d(ins)]) owned[ra] = 1;
+      if (ra < 256) {
+	uint32_t md = bc_d(ins);
+	if (md < 256) {
+	  if (owned[md]) owned[ra] = 1;
+	  if (md < 256) rkind[ra] = rkind[md];
+	} else {
+	  rkind[ra] = 0;
+	}
+      }
       break;
     default:
       if (!xi_cf_caller_op_ok(op)) {
@@ -402,10 +447,18 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
 
 static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
 			     const char **msg, uint32_t *eff_class,
-			     uint32_t *eff_pc)
+			     uint32_t *eff_pc, uint64_t *uset_mask)
 {
   uint32_t i;
   int retseen = 0;
+  uint8_t rkind[256];
+  memset(rkind, 0, sizeof(rkind));
+  {
+    uint32_t pk;
+    for (pk = 0; pk < pt->numparams && pk < 256u; pk++)
+      rkind[pk] = 4;  /* callee parameter: runtime primitive-checked */
+  }
+  *uset_mask = 0;
   if (pt->flags & PROTO_VARARG) {
     *tok = XI_CF_REJ_VARARG; *msg = "callee is vararg"; return 0;
   }
@@ -435,6 +488,9 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
   for (i = 1; i < pt->sizebc; i++) {
     BCIns ins = lj_xi_norm_bc(L, pt, i);
     BCOp op = bc_op(ins);
+    uint32_t ra = bc_a(ins);
+    if (bcmode_a(op) == BCMdst && ra < 256)
+      rkind[ra] = 0;
     switch (op) {
     case BC_TSETV: case BC_TSETS: case BC_TSETB:
       *tok = XI_CF_REJ_SHAPE;
@@ -455,7 +511,23 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
       *tok = XI_CF_REJ_VARARG; *msg = "callee vararg opcode rejected"; return 0;
     case BC_UGET:
       break;
-    case BC_USETV: case BC_USETN: case BC_USETP:
+    case BC_USETV: {
+      uint32_t vd = bc_d(ins);
+      uint8_t vk = (vd < 256) ? rkind[vd] : 0;
+      if (vd >= 256 || (vk & 7u) == 0 || (vk == 4 && vd >= pt->numparams)) {
+	*tok = XI_CF_REJ_UPVALUEJOIN;
+	*msg = "callee non-primitive upvalue store rejected";
+	return 0;
+      }
+      /* fall through */
+    }
+    case BC_USETN: case BC_USETP:
+      if (ra >= 64u) {
+	*tok = XI_CF_REJ_UPVALUEJOIN;
+	*msg = "callee upvalue store index out of S1 limit";
+	return 0;
+      }
+      *uset_mask |= (uint64_t)1u << ra;
       /* Numeric/primitive callee upvalue mutation (P6) is recorded by the
       ** official recorder with USTORE/OBAR barriers and pre-instruction
       ** guards; string (GC) upvalue stores stay rejected pre-effect. */
@@ -464,6 +536,19 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
       *tok = XI_CF_REJ_UPVALUEJOIN;
       *msg = "callee string upvalue store rejected in S1";
       return 0;
+    case BC_KSHORT: case BC_KNUM:
+    case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN:
+    case BC_MODVN: case BC_ADDNV: case BC_SUBNV: case BC_MULNV:
+    case BC_DIVNV: case BC_MODNV: case BC_ADDVV: case BC_SUBVV:
+    case BC_MULVV: case BC_DIVVV: case BC_MODVV: case BC_UNM:
+      if (ra < 256) rkind[ra] = 1;
+      break;
+    case BC_KPRI: case BC_NOT:
+      if (ra < 256) rkind[ra] = 2;
+      break;
+    case BC_MOV:
+      if (ra < 256 && bc_d(ins) < 256) rkind[ra] = rkind[bc_d(ins)];
+      break;
     case BC_TNEW: case BC_TDUP: case BC_KSTR: case BC_KCDATA:
       *tok = XI_CF_REJ_ALLOC; *msg = "callee allocation/replacement rejected"; return 0;
     case BC_FNEW: case BC_UCLO:
@@ -554,6 +639,52 @@ static int xi_cf_upvalues_reject(lua_State *L, GCfunc *fn, int check_mt,
   return 0;
 }
 
+static int xi_cf_store_upvalues_reject(lua_State *L, GCfunc *fn,
+				       uint64_t mask, uint32_t *tok)
+{
+  uint32_t k;
+  if (!L || !fn || !isluafunc(fn)) return 0;
+  for (k = 0; k < fn->l.nupvalues && k < 64u; k++) {
+    GCupval *uv;
+    cTValue *tv;
+    if (!(mask & ((uint64_t)1u << k))) continue;
+    if (gcref(fn->l.uvptr[k]) == NULL) continue;
+    uv = &gcref(fn->l.uvptr[k])->uv;
+    tv = uvval(uv);
+    if (tvisnumber(tv) || tvisnil(tv) || tvistrue(tv) || tvisfalse(tv))
+      continue;
+    *tok = XI_CF_REJ_UPVALUEJOIN;
+    return 1;
+  }
+  return 0;
+}
+
+static int xi_cf_primitive_tv(cTValue *tv)
+{
+  return tvisnumber(tv) || tvisnil(tv) || tvistrue(tv) || tvisfalse(tv);
+}
+
+static int xi_cf_param_uset_reject(lua_State *L, GCproto *pt,
+				   uint32_t base, uint32_t *tok)
+{
+  uint32_t i;
+  if (!L || !pt) return 0;
+  for (i = 1; i < pt->sizebc; i++) {
+    BCIns ins = lj_xi_norm_bc(L, pt, i);
+    if (bc_op(ins) == BC_USETV) {
+      uint32_t d = bc_d(ins);
+      if (d < pt->numparams) {
+	uint32_t slot = base + d;
+	if (slot >= 256u || !xi_cf_primitive_tv(&L->base[slot])) {
+	  *tok = XI_CF_REJ_UPVALUEJOIN;
+	  return 1;
+	}
+      }
+    }
+  }
+  return 0;
+}
+
 static int xi_cf_meta_reject(const XICallSite *cs, GCproto *cpt, lua_State *L,
 			     BCReg callbase, uint32_t *tok)
 {
@@ -586,6 +717,10 @@ static int xi_cf_scope_reject(lua_State *L, GCproto *pt, GCfunc *fn,
     check_mt = xi_cf_callee_uses_table(L, funcproto(cfn));
     if (xi_cf_upvalues_reject(L, cfn, check_mt, tok)) return 1;
   }
+  if (xi_cf_param_uset_reject(L, pt, 0, tok)) return 1;
+  if (cfn && xi_cf_param_uset_reject(L, funcproto(cfn),
+				     (uint32_t)callbase + 1u + LJ_FR2, tok))
+    return 1;
   if (xi_cf_meta_reject(cs, cfn ? funcproto(cfn) : NULL, L, callbase, tok))
     return 1;
   return 0;
@@ -693,6 +828,7 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
   uint32_t tok = XI_CF_REJ_SHAPE, callpc = 0, nargs = 0;
   uint32_t eff_class = XI_CF_FX_NONE, eff_pc = XI_NO_EFFECT_PC, uv = 0;
   uint32_t caller_eff_pc = XI_NO_EFFECT_PC;
+  uint64_t caller_uset = 0, callee_uset = 0;
   uint64_t fp;
   const char *msg = "rejected";
   char err[192];
@@ -715,15 +851,20 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
   return 2;
 #else
   if (!xi_cf_scan_caller(L, pt, &tok, &msg, &callpc, &nargs,
-			 &caller_eff_pc))
+			 &caller_eff_pc, &caller_uset))
     return xi_cf_reject(L, tok, msg);
   cfn = xi_cf_resolve_fn(L, fn, pt, callpc, &uv);
   if (!cfn)
     return xi_cf_reject(L, XI_CF_REJ_CLOSURE_SWAP,
 			"callee operand is not a stable lexical UGET closure");
   cpt = funcproto(cfn);
-  if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc))
+  if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc,
+			 &callee_uset))
     return xi_cf_reject(L, tok, msg);
+  if (xi_cf_store_upvalues_reject(L, fn, caller_uset, &tok) ||
+      xi_cf_store_upvalues_reject(L, cfn, callee_uset, &tok))
+    return xi_cf_reject(L, tok,
+			"string/GC upvalue store target rejected");
   if (nargs > (uint32_t)cpt->numparams)
     return xi_cf_reject(L, XI_CF_REJ_NARGS_CHANGE,
 			"callee called with more args than fixed parameters");
@@ -854,6 +995,7 @@ static int xi_jit_preload_callframe_lua(lua_State *L)
   uint32_t tok = XI_CF_REJ_SHAPE, callpc = 0, nargs = 0;
   uint32_t eff_class = XI_CF_FX_NONE, eff_pc = XI_NO_EFFECT_PC, uv = 0;
   uint32_t caller_eff_pc = XI_NO_EFFECT_PC;
+  uint64_t caller_uset = 0, callee_uset = 0;
   uint64_t fp;
   const char *msg = "rejected";
   char err[192];
@@ -874,20 +1016,25 @@ static int xi_jit_preload_callframe_lua(lua_State *L)
   UNUSED(fn); UNUSED(pt); UNUSED(data); UNUSED(size); UNUSED(arg);
   UNUSED(xi); UNUSED(tmp); UNUSED(existing); UNUSED(cxi); UNUSED(req);
   UNUSED(tok); UNUSED(callpc); UNUSED(nargs); UNUSED(eff_class);
-  UNUSED(eff_pc); UNUSED(caller_eff_pc); UNUSED(uv); UNUSED(fp);
-  UNUSED(msg); UNUSED(err);
+  UNUSED(eff_pc); UNUSED(caller_eff_pc); UNUSED(caller_uset);
+  UNUSED(callee_uset); UNUSED(uv); UNUSED(fp); UNUSED(msg); UNUSED(err);
   return xi_cf_preload_fail(L, "JIT compiler not available");
 #else
   if (!xi_cf_scan_caller(L, pt, &tok, &msg, &callpc, &nargs,
-			 &caller_eff_pc))
+			 &caller_eff_pc, &caller_uset))
     return xi_cf_preload_fail(L, msg);
   cfn = xi_cf_resolve_fn(L, fn, pt, callpc, &uv);
   if (!cfn)
     return xi_cf_preload_fail(L,
       "callee operand is not a stable lexical UGET closure");
   cpt = funcproto(cfn);
-  if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc))
+  if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc,
+			 &callee_uset))
     return xi_cf_preload_fail(L, msg);
+  if (xi_cf_store_upvalues_reject(L, fn, caller_uset, &tok) ||
+      xi_cf_store_upvalues_reject(L, cfn, callee_uset, &tok))
+    return xi_cf_preload_fail(L,
+      "string/GC upvalue store target rejected");
   if (nargs > (uint32_t)cpt->numparams)
     return xi_cf_preload_fail(L,
       "callee called with more args than fixed parameters");

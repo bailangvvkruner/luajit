@@ -761,11 +761,24 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
 		 df, pc)) return 0;
     xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
-  case BC_USETV: case BC_USETN: case BC_USETP:
-    /* v5 callframe admission marker: numeric/primitive upvalue stores are
-    ** executed and guarded by the official recorder/VM path; the LXIR v5
-    ** sidecar carries admission metadata and does not execute in M2/XI. */
-    return 1;
+  case BC_USETV: case BC_USETN: case BC_USETP: {
+    uint32_t val;
+    if (op == BC_USETV) {
+      val = c->current_def[df];
+    } else if (op == BC_USETN) {
+      if (!xi_knum(c->pt, df, &num, c->err, c->errsz)) {
+	c->failed = 1; return 0;
+      }
+      val = xi_emit_const(c, b, XI_C_NUM, num, pc);
+      if (val == XI_NODEF) return 0;
+    } else {
+      if (df > 2) { xierr(c->err, c->errsz, "bad USETP constant"); return 0; }
+      val = xi_emit_const(c, b, (uint8_t)df, (lua_Number)0, pc);
+      if (val == XI_NODEF) return 0;
+    }
+    return xi_emit(c, b, XI_OP_SETUPVAL, XI_NODEF, val, XI_NODEF,
+		   a, pc);
+  }
   case BC_CALL: {
     uint32_t nb = bc_b(ins), nc = bc_c(ins);
     uint32_t nargs = nc - 1, k, first = c->opargs.n;
@@ -5370,7 +5383,8 @@ static int xi_v_expected_defslot(VerifyCtx *v, const XIInsn *in,
 	(bcop >= BC_ADDNV && bcop <= BC_MODNV) ||
 	bcop == BC_ISEQN || bcop == BC_ISNEN ||
 	bcop == BC_ISEQS || bcop == BC_ISNES ||
-	bcop == BC_ISEQP || bcop == BC_ISNEP) {
+	bcop == BC_ISEQP || bcop == BC_ISNEP ||
+	bcop == BC_USETN || bcop == BC_USETP) {
       *slot = XI_NOSLOT; *nslots = 0;
       return 1;
     }
@@ -5463,6 +5477,12 @@ static int xi_v_expected_defslot(VerifyCtx *v, const XIInsn *in,
       *slot = a; *nslots = 1; return 1;
     }
     *msg = "bad GETUPVAL source opcode"; return 0;
+  case XI_OP_SETUPVAL:
+    if ((bcop == BC_USETV || bcop == BC_USETN || bcop == BC_USETP) &&
+	in->imm < v->pt->sizeuv) {
+      *slot = XI_NOSLOT; *nslots = 0; return 1;
+    }
+    *msg = "bad SETUPVAL source opcode"; return 0;
   case XI_OP_CALL:
     if (bcop == BC_CALL && bc_b(ins) == 2 && a < xi->framesize) {
       *slot = a; *nslots = 1; return 1;
@@ -5768,6 +5788,15 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	  if (in->imm > 0xffu)
 	    do { xi_vfail(&v, "bad table store byte key"); goto done; } while (0);
 	}
+      } else if (op == XI_OP_SETUPVAL) {
+	if (in->def != XI_NODEF)
+	  do { xi_vfail(&v, "SETUPVAL has def"); goto done; } while (0);
+	if (in->a >= ndefs)
+	  do { xi_vfail(&v, "SETUPVAL value operand out of range"); goto done; } while (0);
+	if (in->b != XI_NODEF)
+	  do { xi_vfail(&v, "bad SETUPVAL operand field"); goto done; } while (0);
+	if (in->imm >= v.pt->sizeuv)
+	  do { xi_vfail(&v, "SETUPVAL upvalue index out of range"); goto done; } while (0);
       } else if (op == XI_OP_CALL) {
 	uint32_t ak;
 	if (in->a >= ndefs)
@@ -5998,6 +6027,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	uses[nu++] = in->a; uses[nu++] = in->b; uses[nu++] = in->imm;
       } else if (op == XI_OP_TSETS || op == XI_OP_TSETB) {
 	uses[nu++] = in->a; uses[nu++] = in->b;
+      } else if (op == XI_OP_SETUPVAL) {
+	uses[nu++] = in->a;
       }
       for (k = 0; k < nu; k++) {
 	uint32_t d = uses[k];
@@ -6211,6 +6242,9 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			   op == XI_OP_TSETB) {
 	  if ((dtype[in->a] & XI_T_TAB) == 0)
 	    do { xi_vfail(&v, "bad table store base type"); goto done; } while (0);
+	} else if (op == XI_OP_SETUPVAL) {
+	  if (dtype[in->a] == 0)
+	    do { xi_vfail(&v, "bad SETUPVAL value type"); goto done; } while (0);
 	} else if (op == XI_OP_GETUPVAL ||
 		   (op == XI_OP_CALL && in->def != XI_NODEF)) {
 	  if (dtype[in->def] != XI_T_ANY)
