@@ -865,6 +865,7 @@ static void rec_call_setup(jit_State *J, BCReg func, ptrdiff_t nargs)
 /* Record call. */
 void lj_record_call(jit_State *J, BCReg func, ptrdiff_t nargs)
 {
+  lj_xi_callframe_before_call(J, (uint32_t)func, (int32_t)nargs);
   rec_call_setup(J, func, nargs);
   /* Bump frame. */
   J->framedepth++;

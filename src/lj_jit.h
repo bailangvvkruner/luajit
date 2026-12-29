@@ -433,6 +433,7 @@ typedef struct jit_State {
   PostProc postproc;	/* Required post-processing after execution. */
   uint8_t retryrec;	/* Retry recording. */
   uint8_t xi_trace;	/* Current trace is an XI-built trace. */
+  uint8_t xi_callframe;	/* Current trace is a v5 callframe trace. */
   void *xi_tmp;		/* Scratch allocation for XI trace builder. */
   size_t xi_tmpsz;	/* Size of XI trace builder scratch. */
 

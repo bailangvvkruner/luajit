@@ -22,8 +22,10 @@
 #include "lj_xi.h"
 
 #define XI_SER_MAGIC		0x31424958u	/* "XIB1" */
-#define XI_SER_FORMAT		2u
+#define XI_SER_FORMAT_V4	2u
+#define XI_SER_FORMAT_V5	3u
 #define XI_SER_HEADER_SIZE	48u
+#define XI_CALLSITE_SER_SIZE	68u
 
 static void xserr(char *err, size_t errsz, const char *msg)
 {
@@ -449,7 +451,7 @@ static uint64_t rd_u64(XIRd *r)
 
 static uint32_t xi_ser_payload_size(const LXIR *xi, uint64_t *out)
 {
-  uint64_t pos = 11u * 4u;
+  uint64_t pos = (xi_is_callframe(xi) ? 12u : 11u) * 4u;
   pos += (uint64_t)xi->nblocks * 11u * 4u;
   pos += (uint64_t)xi->ninsns * 7u * 4u;
   pos += (uint64_t)xi->nphis * 4u * 4u;
@@ -460,6 +462,8 @@ static uint32_t xi_ser_payload_size(const LXIR *xi, uint64_t *out)
   pos += (uint64_t)xi->numparams;
   pos += (uint64_t)xi->ndefslots * 8u;
   pos += (uint64_t)xi->nloops * 20u;
+  if (xi_is_callframe(xi))
+    pos += (uint64_t)xi->ncallsites * XI_CALLSITE_SER_SIZE;
   if (pos > (uint64_t)0xffffffffu || pos > (uint64_t)LJ_MAX_MEM)
     return 0;
   *out = pos;
@@ -476,6 +480,7 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   const XIConst *consts;
   const XIDefSlot *defslots;
   const XILoop *loops;
+  const XICallSite *callsites;
   uint64_t payload64, total64;
   uint32_t payload_len, i, j;
   uint8_t *buf = NULL;
@@ -519,6 +524,7 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   opargs = xi_opargs(xi);
   defslots = xi_defslots(xi);
   loops = xi_loops(xi);
+  callsites = xi_is_callframe(xi) ? xi_callsites(xi) : NULL;
   /* Payload: counts, arrays, constants, param guards, v4 metadata. */
   wr_u32(&w, xi->entry);
   wr_u32(&w, xi->nblocks);
@@ -531,6 +537,7 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   wr_u32(&w, xi->nopargs);
   wr_u32(&w, xi->ndefslots);
   wr_u32(&w, xi->nloops);
+  if (xi_is_callframe(xi)) wr_u32(&w, xi->ncallsites);
   for (i = 0; i < xi->nblocks; i++) {
     const XIBlock *b = &blocks[i];
     wr_u32(&w, b->first_insn);
@@ -590,6 +597,26 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
     wr_u32(&w, lp->entry_pc);
     wr_u32(&w, lp->flags);
   }
+  if (xi_is_callframe(xi)) {
+    for (i = 0; i < xi->ncallsites; i++) {
+      const XICallSite *cs = &callsites[i];
+      wr_u32(&w, cs->call_srcpc);
+      wr_u32(&w, cs->ret_srcpc);
+      wr_u32(&w, cs->nresults);
+      wr_u32(&w, cs->nargs);
+      wr_u32(&w, cs->effect_class);
+      wr_u32(&w, cs->effect_commit_pc);
+      wr_u32(&w, cs->reject_token);
+      wr_u32(&w, cs->callee_version);
+      wr_u32(&w, cs->callee_flags);
+      wr_u32(&w, cs->callee_sizebc);
+      wr_u32(&w, cs->callee_sizekgc);
+      wr_u32(&w, cs->callee_numparams);
+      wr_u32(&w, cs->callee_framesize);
+      wr_u64(&w, cs->callee_fp);
+      wr_u64(&w, cs->caller_uv_hash);
+    }
+  }
   if (!w.ok || w.pos != w.len) {
     lj_mem_free(G(L), buf, (size_t)total64);
     xserr(err, errsz, "XI serialization layout overflow");
@@ -604,8 +631,8 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
     hw.pos = 0;
     hw.ok = 1;
     wr_u32(&hw, XI_SER_MAGIC);
-    wr_u32(&hw, XI_SER_FORMAT);
-    wr_u32(&hw, LXIR_VERSION);
+    wr_u32(&hw, xi_is_callframe(xi) ? XI_SER_FORMAT_V5 : XI_SER_FORMAT_V4);
+    wr_u32(&hw, xi->version);
     wr_u32(&hw, payload_len);
     wr_u32(&hw, checksum);
     wr_u32(&hw, xi->proto_sizebc);
@@ -646,7 +673,8 @@ int lj_xi_ir_equal(const LXIR *a, const LXIR *b)
       a->nphis != b->nphis || a->nphiargs != b->nphiargs ||
       a->npreds != b->npreds || a->nconsts != b->nconsts ||
       a->ndefs != b->ndefs || a->nopargs != b->nopargs ||
-      a->ndefslots != b->ndefslots || a->nloops != b->nloops)
+      a->ndefslots != b->ndefslots || a->nloops != b->nloops ||
+      a->ncallsites != b->ncallsites)
     return 0;
   ab = xi_blocks(a); bb = xi_blocks(b);
   for (i = 0; i < a->nblocks; i++) {
@@ -711,7 +739,33 @@ int lj_xi_ir_equal(const LXIR *a, const LXIR *b)
 	return 0;
     }
   }
+  if (a->ncallsites) {
+    const XICallSite *ac = xi_callsites(a), *bc2 = xi_callsites(b);
+    for (i = 0; i < a->ncallsites; i++) {
+      if (ac[i].call_srcpc != bc2[i].call_srcpc ||
+	  ac[i].ret_srcpc != bc2[i].ret_srcpc ||
+	  ac[i].nresults != bc2[i].nresults ||
+	  ac[i].nargs != bc2[i].nargs ||
+	  ac[i].effect_class != bc2[i].effect_class ||
+	  ac[i].effect_commit_pc != bc2[i].effect_commit_pc ||
+	  ac[i].reject_token != bc2[i].reject_token ||
+	  ac[i].callee_version != bc2[i].callee_version ||
+	  ac[i].callee_flags != bc2[i].callee_flags ||
+	  ac[i].callee_sizebc != bc2[i].callee_sizebc ||
+	  ac[i].callee_sizekgc != bc2[i].callee_sizekgc ||
+	  ac[i].callee_numparams != bc2[i].callee_numparams ||
+	  ac[i].callee_framesize != bc2[i].callee_framesize ||
+	  ac[i].callee_fp != bc2[i].callee_fp ||
+	  ac[i].caller_uv_hash != bc2[i].caller_uv_hash)
+	return 0;
+    }
+  }
   return 1;
+}
+
+uint64_t lj_xi_proto_fingerprint(lua_State *L, GCproto *pt)
+{
+  return xi_proto_hash(L, pt);
 }
 
 int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
@@ -723,10 +777,11 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   uint32_t proto_sizebc, proto_sizekgc, numparams, framesize, lxflags;
   uint64_t proto_hash, stored_hash, expected64, total64;
   uint32_t entry, nblocks, ninsns, nphis, nphiargs, npreds;
-  uint32_t nconsts, ndefs, nopargs, ndefslots, nloops, i;
+  uint32_t nconsts, ndefs, nopargs, ndefslots, nloops, ncallsites = 0, i;
   size_t pos;
   uint32_t off_blocks, off_insns, off_phis, off_phiargs, off_preds;
   uint32_t off_consts, off_opargs, off_paramreq, off_defslots, off_loops;
+  uint32_t off_callsites = 0;
   LXIR *xi = NULL;
   XIBlock *xb;
   XIInsn *xins;
@@ -735,6 +790,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   XIConst *xco;
   XIDefSlot *xds;
   XILoop *xlp;
+  XICallSite *xcs = NULL;
   if (out) *out = NULL;
   if (!pt || !data || size < XI_SER_HEADER_SIZE) {
     xserr(err, errsz, "truncated XI serialized blob");
@@ -760,11 +816,12 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     xserr(err, errsz, "bad XI blob magic");
     return 0;
   }
-  if (format != XI_SER_FORMAT) {
+  if (format != XI_SER_FORMAT_V4 && format != XI_SER_FORMAT_V5) {
     xserr(err, errsz, "unsupported XI blob format");
     return 0;
   }
-  if (version != LXIR_VERSION) {
+  if ((format == XI_SER_FORMAT_V4 && version != LXIR_VERSION_V4) ||
+      (format == XI_SER_FORMAT_V5 && version != LXIR_VERSION_V5)) {
     xserr(err, errsz, "XI blob LXIR version mismatch");
     return 0;
   }
@@ -776,7 +833,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     xserr(err, errsz, "XI blob payload length mismatch");
     return 0;
   }
-  if (payload_len < 11u * 4u) {
+  if (payload_len < (format == XI_SER_FORMAT_V5 ? 12u : 11u) * 4u) {
     xserr(err, errsz, "truncated XI blob payload");
     return 0;
   }
@@ -811,6 +868,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   nopargs = rd_u32(&r);
   ndefslots = rd_u32(&r);
   nloops = rd_u32(&r);
+  if (format == XI_SER_FORMAT_V5) ncallsites = rd_u32(&r);
   if (!r.ok ||
       nblocks < 1 || nblocks > LXIR_MAX_BLOCKS ||
       ninsns > LXIR_MAX_INSNS || nphis > LXIR_MAX_PHIS ||
@@ -819,12 +877,14 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
       nopargs > LXIR_MAX_OPARGS ||
       ndefslots != ndefs ||
       nloops > LXIR_MAX_LOOPS || nloops > nblocks * 2u ||
+      (version == LXIR_VERSION_V4 && ncallsites != 0u) ||
+      ncallsites > LXIR_MAX_CALLSITES ||
       npreds > nblocks * 2u ||
       framesize > 255u || numparams > framesize) {
     xserr(err, errsz, "XI blob count/layout out of limits");
     return 0;
   }
-  expected64 = 11u * 4u;
+  expected64 = (format == XI_SER_FORMAT_V5 ? 12u : 11u) * 4u;
   expected64 += (uint64_t)nblocks * 11u * 4u;
   expected64 += (uint64_t)ninsns * 7u * 4u;
   expected64 += (uint64_t)nphis * 4u * 4u;
@@ -835,6 +895,8 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   expected64 += (uint64_t)numparams;
   expected64 += (uint64_t)ndefslots * 8u;
   expected64 += (uint64_t)nloops * 20u;
+  if (version == LXIR_VERSION_V5)
+    expected64 += (uint64_t)ncallsites * XI_CALLSITE_SER_SIZE;
   if (expected64 != (uint64_t)payload_len) {
     xserr(err, errsz, "XI blob payload layout mismatch");
     return 0;
@@ -870,6 +932,11 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   pos = (pos + 7u) & ~(size_t)7u;
   off_loops = (uint32_t)pos;
   pos += (size_t)nloops * sizeof(XILoop);
+  if (version == LXIR_VERSION_V5) {
+    pos = (pos + 7u) & ~(size_t)7u;
+    off_callsites = (uint32_t)pos;
+    pos += (size_t)ncallsites * sizeof(XICallSite);
+  }
   if (pos > (size_t)0xffffffffu || pos > (size_t)LJ_MAX_MEM) {
     xserr(err, errsz, "XI blob allocation too large");
     return 0;
@@ -878,7 +945,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   xi = (LXIR *)lj_mem_new(L, (GCSize)total64);
   memset(xi, 0, (size_t)total64);
   xi->magic = LXIR_MAGIC;
-  xi->version = LXIR_VERSION;
+  xi->version = version;
   xi->flags = 0;
   xi->size = (uint32_t)total64;
   xi->numparams = numparams;
@@ -896,6 +963,8 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   xi->nopargs = nopargs;
   xi->ndefslots = ndefslots;
   xi->nloops = nloops;
+  xi->ncallsites = ncallsites;
+  xi->off_callsites = off_callsites;
   xi->off_blocks = off_blocks;
   xi->off_insns = off_insns;
   xi->off_phis = off_phis;
@@ -915,6 +984,7 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   xoa = (uint32_t *)((char *)xi + off_opargs);
   xds = (XIDefSlot *)((char *)xi + off_defslots);
   xlp = (XILoop *)((char *)xi + off_loops);
+  xcs = (XICallSite *)((char *)xi + off_callsites);
   for (i = 0; i < nblocks; i++) {
     XIBlock *b = &xb[i];
     b->first_insn = rd_u32(&r);
@@ -988,9 +1058,27 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     lp->entry_pc = rd_u32(&r);
     lp->flags = rd_u32(&r);
   }
+  for (i = 0; i < ncallsites; i++) {
+    XICallSite *cs = &xcs[i];
+    cs->call_srcpc = rd_u32(&r);
+    cs->ret_srcpc = rd_u32(&r);
+    cs->nresults = rd_u32(&r);
+    cs->nargs = rd_u32(&r);
+    cs->effect_class = rd_u32(&r);
+    cs->effect_commit_pc = rd_u32(&r);
+    cs->reject_token = rd_u32(&r);
+    cs->callee_version = rd_u32(&r);
+    cs->callee_flags = rd_u32(&r);
+    cs->callee_sizebc = rd_u32(&r);
+    cs->callee_sizekgc = rd_u32(&r);
+    cs->callee_numparams = rd_u32(&r);
+    cs->callee_framesize = rd_u32(&r);
+    cs->callee_fp = rd_u64(&r);
+    cs->caller_uv_hash = rd_u64(&r);
+  }
   if (!r.ok) {
     lj_mem_free(G(L), xi, (size_t)total64);
-    xserr(err, errsz, "truncated XI blob v4 metadata");
+    xserr(err, errsz, "truncated XI blob metadata");
     return 0;
   }
   if (r.pos != payload_len) {

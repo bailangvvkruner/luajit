@@ -233,7 +233,7 @@ int lj_xi_m8_helper_lookup(lua_State *L, GCfunc *orig, const LXIR *xi,
   GCfunc *hfn;
   const LXIR *hxi;
   if (out) *out = NULL;
-  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
+  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION_V4 ||
       xi->size < sizeof(LXIR))
     return 0;
   insns = xi_insns(xi);
@@ -446,6 +446,7 @@ static int xi_m2_call_effect_unsafe(const LXIR *xi)
 
 static int xi_m2_entry_safe(const LXIR *xi)
 {
+  if (xi->flags & XI_F_CALLFRAME) return 0;
   if (xi->flags & XI_F_JIT_ELIGIBLE) return 1;
   if (xi_m2_call_effect_unsafe(xi)) return 0;
   if (xi_m2_has_param_table_store(xi)) return 0;
@@ -475,7 +476,7 @@ static int xi_exec(lua_State *L, GCfunc *orig, GCproto *pt,
   uint32_t bcur, predidx, i;
   if (!xi || !pt || !orig || nargs < 0 || !isluafunc(orig))
     return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
-  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
+  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION_V4 ||
       (xi->flags & ~XI_F_JIT_ELIGIBLE) != 0 || xi->size < sizeof(LXIR) ||
       xi->ndefs > LXIR_MAX_DEFS)
     return allow_fallback ? XI_EXEC_ENTRY_FALLBACK : XI_EXEC_FALLBACK;
@@ -1041,6 +1042,12 @@ static int xi_compile_lua(lua_State *L)
   fn = funcV(L->base);
   pt = funcproto(fn);
   xi = proto_xi(pt);
+  if (xi && xi_is_callframe(xi)) {
+    xi_stats.rejected++;
+    lua_pushnil(L);
+    lua_pushliteral(L, "XI v5 callframe sidecar rejected by legacy compile API");
+    return 2;
+  }
   if (!xi) {
     if (!lj_xi_compile_proto(L, pt, &xi, err, sizeof(err))) {
       xi_stats.rejected++;
@@ -1082,6 +1089,11 @@ static int xi_dump_lua(lua_State *L)
   fn = funcV(L->base);
   pt = funcproto(fn);
   xi = proto_xi(pt);
+  if (xi && xi_is_callframe(xi)) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "XI v5 callframe sidecar rejected by legacy dump API");
+    return 2;
+  }
   if (!xi) {
     if (!lj_xi_compile_proto(L, pt, &tmp, err, sizeof(err))) {
       lua_pushnil(L);
@@ -1134,6 +1146,11 @@ static int xi_preload_lua(lua_State *L)
   pt = funcproto(fn);
   existing = proto_xi(pt);
   if (existing) {
+    if (xi_is_callframe(existing)) {
+      lua_pushnil(L);
+      lua_pushliteral(L, "XI v5 callframe sidecar rejected by legacy preload API");
+      return 2;
+    }
     if (!lj_xi_serialize(L, pt, existing, &buf, &bsz, err, sizeof(err))) {
       lua_pushnil(L);
       lua_pushstring(L, err[0] ? err : "existing XI IR invalid");
@@ -1158,6 +1175,12 @@ static int xi_preload_lua(lua_State *L)
   if (!lj_xi_deserialize(L, pt, data, size, &xi, err, sizeof(err))) {
     lua_pushnil(L);
     lua_pushstring(L, err[0] ? err : "XI deserialize failed");
+    return 2;
+  }
+  if (xi_is_callframe(xi)) {
+    lj_mem_free(G(L), xi, xi->size);
+    lua_pushnil(L);
+    lua_pushliteral(L, "XI v5 callframe sidecar rejected by legacy preload API");
     return 2;
   }
   {

@@ -14,6 +14,8 @@
 #define LUA_CORE
 
 #include <string.h>
+#include <stdio.h>
+#include <stdint.h>
 
 #include "lua.h"
 #include "lauxlib.h"
@@ -51,13 +53,18 @@ typedef struct XIJitStats {
   uint64_t compile_rejections;
   uint64_t trace_built;
   uint64_t trace_aborts;
+  uint64_t callframe_compiled;
+  uint64_t callframe_rejects;
+  uint64_t callframe_trace_built;
+  uint64_t callframe_trace_aborts;
+  uint32_t last_reject_token;
 } XIJitStats;
 
 static XIJitStats xi_jit_stats;
 
 static int xi_jit_stats_lua(lua_State *L)
 {
-  lua_createtable(L, 0, 4);
+  lua_createtable(L, 0, 9);
   lua_pushnumber(L, (lua_Number)xi_jit_stats.compile_attempts);
   lua_setfield(L, -2, "compile_attempts");
   lua_pushnumber(L, (lua_Number)xi_jit_stats.compile_rejections);
@@ -66,6 +73,16 @@ static int xi_jit_stats_lua(lua_State *L)
   lua_setfield(L, -2, "trace_built");
   lua_pushnumber(L, (lua_Number)xi_jit_stats.trace_aborts);
   lua_setfield(L, -2, "trace_aborts");
+  lua_pushnumber(L, (lua_Number)xi_jit_stats.callframe_compiled);
+  lua_setfield(L, -2, "callframe_compiled");
+  lua_pushnumber(L, (lua_Number)xi_jit_stats.callframe_rejects);
+  lua_setfield(L, -2, "callframe_rejects");
+  lua_pushnumber(L, (lua_Number)xi_jit_stats.callframe_trace_built);
+  lua_setfield(L, -2, "callframe_trace_built");
+  lua_pushnumber(L, (lua_Number)xi_jit_stats.callframe_trace_aborts);
+  lua_setfield(L, -2, "callframe_trace_aborts");
+  lua_pushnumber(L, (lua_Number)xi_jit_stats.last_reject_token);
+  lua_setfield(L, -2, "last_reject_token");
   return 1;
 }
 
@@ -80,6 +97,352 @@ static int xi_jit_call(lua_State *L)
   int nargs = (int)(L->top - L->base);
   return lj_xi_call_original(L, nargs);
 }
+
+#if LJ_HASJIT
+/* -- v5 callframe static admission/reject map ---------------------------- */
+
+static const char *xi_cf_token_name(uint32_t tok)
+{
+  switch (tok) {
+  case XI_CF_REJ_NONE: return "NONE";
+  case XI_CF_REJ_PROTO_FLAGS: return "PROTO_FLAGS";
+  case XI_CF_REJ_VARARG: return "VARARG";
+  case XI_CF_REJ_FFI: return "FFI";
+  case XI_CF_REJ_CALLM: return "CALLM";
+  case XI_CF_REJ_CALLT: return "CALLT";
+  case XI_CF_REJ_TAILCALL: return "TAILCALL";
+  case XI_CF_REJ_METAMETHOD: return "METAMETHOD";
+  case XI_CF_REJ_ALLOC: return "ALLOC";
+  case XI_CF_REJ_WEAK_GC: return "WEAK_GC";
+  case XI_CF_REJ_RECURSION: return "RECURSION";
+  case XI_CF_REJ_STACK_OVERFLOW: return "STACK_OVERFLOW";
+  case XI_CF_REJ_CLOSURE_SWAP: return "CLOSURE_SWAP";
+  case XI_CF_REJ_UPVALUEJOIN: return "UPVALUEJOIN";
+  case XI_CF_REJ_NARGS_CHANGE: return "NARGS_CHANGE";
+  case XI_CF_REJ_MULTI_CALL: return "MULTI_CALL";
+  case XI_CF_REJ_SHAPE: return "SHAPE";
+  case XI_CF_REJ_NOT_LOOP: return "NOT_LOOP";
+  case XI_CF_REJ_CALLEE_SIDECAR: return "CALLEE_SIDECAR";
+  case XI_CF_REJ_CALLEE_UNVERIFIED: return "CALLEE_UNVERIFIED";
+  default: return "UNKNOWN";
+  }
+}
+
+static int xi_cf_reject(lua_State *L, uint32_t tok, const char *msg)
+{
+  char buf[256];
+  xi_jit_stats.callframe_rejects++;
+  xi_jit_stats.last_reject_token = tok;
+  snprintf(buf, sizeof(buf), "XI_CF_REJ_%s: %s",
+	   xi_cf_token_name(tok), msg ? msg : "rejected");
+  lua_pushnil(L);
+  lua_pushstring(L, buf);
+  return 2;
+}
+
+static uint64_t xi_cf_uv_hash(GCfunc *fn, uint32_t uv)
+{
+  uint64_t x = (uint64_t)(uintptr_t)gcref(fn->l.uvptr[uv]);
+  x ^= x >> 33;
+  x *= U64x(ff51afd7, eded558c);
+  x ^= x >> 33;
+  return x ? x : 1;
+}
+
+/* Resolve the callee operand of a single BC_CALL to a lexical UGET (with
+** optional simple MOV forwarding). Reject values coming from globals/tables
+** or arbitrary mutable slots as closure-swap shapes.
+*/
+static int xi_cf_find_uget(lua_State *L, GCproto *pt, uint32_t callpc,
+			   uint32_t func, uint32_t *uv_out)
+{
+  uint32_t pc = callpc, want = func, steps = 0;
+  while (pc > 0 && steps < 8) {
+    BCIns ins = lj_xi_norm_bc(L, pt, --pc);
+    BCOp op = bc_op(ins);
+    if (bc_a(ins) != want) continue;
+    if (op == BC_UGET) {
+      if (uv_out) *uv_out = bc_d(ins);
+      return 1;
+    }
+    if (op == BC_MOV) {
+      want = bc_d(ins);
+      steps++;
+      continue;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+static GCfunc *xi_cf_resolve_fn(lua_State *L, GCfunc *fn, GCproto *pt,
+				uint32_t callpc, uint32_t *uv_out)
+{
+  uint32_t uv = 0, cpc;
+  GCfunc *cfn;
+  cTValue *tv;
+  if (!fn || !isluafunc(fn) || callpc >= pt->sizebc) return NULL;
+  cpc = callpc;
+  {
+    BCIns cins = lj_xi_norm_bc(L, pt, cpc);
+    if (bc_op(cins) != BC_CALL) return NULL;
+    if (!xi_cf_find_uget(L, pt, cpc, bc_a(cins), &uv))
+      return NULL;
+  }
+  if (uv >= fn->l.nupvalues) return NULL;
+  if (gcref(fn->l.uvptr[uv]) == NULL) return NULL;
+  tv = uvval(&gcref(fn->l.uvptr[uv])->uv);
+  if (!tvisfunc(tv)) return NULL;
+  cfn = funcV(tv);
+  if (!isluafunc(cfn)) return NULL;
+  if (uv_out) *uv_out = uv;
+  return cfn;
+}
+
+static int xi_cf_caller_op_ok(BCOp op)
+{
+  switch (op) {
+  case BC_MOV: case BC_NOT: case BC_UNM:
+  case BC_KSHORT: case BC_KNUM: case BC_KPRI:
+  case BC_ADDVN: case BC_SUBVN: case BC_MULVN:
+  case BC_DIVVN: case BC_MODVN: case BC_ADDNV: case BC_SUBNV:
+  case BC_MULNV: case BC_DIVNV: case BC_MODNV:
+  case BC_ADDVV: case BC_SUBVV: case BC_MULVV:
+  case BC_DIVVV: case BC_MODVV:
+  case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
+  case BC_ISEQV: case BC_ISNEV: case BC_ISEQS: case BC_ISNES:
+  case BC_ISEQN: case BC_ISNEN: case BC_ISEQP: case BC_ISNEP:
+  case BC_IST: case BC_ISF: case BC_ISTC: case BC_ISFC:
+  case BC_JMP: case BC_LOOP:
+  case BC_RET0: case BC_RET1: case BC_RET:
+  case BC_UGET:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int xi_cf_callee_op_ok(BCOp op)
+{
+  switch (op) {
+  case BC_MOV: case BC_NOT: case BC_UNM:
+  case BC_KSHORT: case BC_KNUM: case BC_KPRI:
+  case BC_ADDVN: case BC_SUBVN: case BC_MULVN:
+  case BC_DIVVN: case BC_MODVN: case BC_ADDNV: case BC_SUBNV:
+  case BC_MULNV: case BC_DIVNV: case BC_MODNV:
+  case BC_ADDVV: case BC_SUBVV: case BC_MULVV:
+  case BC_DIVVV: case BC_MODVV:
+  case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
+  case BC_ISEQV: case BC_ISNEV: case BC_ISEQS: case BC_ISNES:
+  case BC_ISEQN: case BC_ISNEN: case BC_ISEQP: case BC_ISNEP:
+  case BC_IST: case BC_ISF: case BC_ISTC: case BC_ISFC:
+  case BC_JMP: case BC_TSETV: case BC_TSETS: case BC_TSETB:
+  case BC_TGETV: case BC_TGETS: case BC_TGETB:
+  case BC_RET0: case BC_RET1: case BC_RET:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
+			     const char **msg, uint32_t *callpc,
+			     uint32_t *nargs)
+{
+  uint32_t i, ncalls = 0, nloops = 0;
+  if (pt->flags & PROTO_VARARG) {
+    *tok = XI_CF_REJ_VARARG; *msg = "caller is vararg"; return 0;
+  }
+  if (pt->flags & PROTO_FFI) {
+    *tok = XI_CF_REJ_FFI; *msg = "caller has FFI flag"; return 0;
+  }
+  if (pt->flags & (PROTO_CHILD|PROTO_NOJIT|PROTO_ILOOP)) {
+    *tok = XI_CF_REJ_PROTO_FLAGS; *msg = "caller has unsupported flags"; return 0;
+  }
+  if (pt->sizebc < 2 || pt->sizebc > LXIR_MAX_BCINS+1) {
+    *tok = XI_CF_REJ_SHAPE; *msg = "caller bytecode size out of limits"; return 0;
+  }
+  if (bc_op(lj_xi_norm_bc(L, pt, 0)) != BC_FUNCF) {
+    *tok = XI_CF_REJ_PROTO_FLAGS; *msg = "caller is not a fixed-arg Lua function"; return 0;
+  }
+  *callpc = XI_NODEF;
+  *nargs = 0;
+  for (i = 1; i < pt->sizebc; i++) {
+    BCIns ins = lj_xi_norm_bc(L, pt, i);
+    BCOp op = bc_op(ins);
+    switch (op) {
+    case BC_CALLM:
+    case BC_CALLMT:
+      *tok = XI_CF_REJ_CALLM; *msg = "multi-result CALLM/CALLMT rejected"; return 0;
+    case BC_CALLT:
+      *tok = XI_CF_REJ_CALLT; *msg = "tail call CALLT rejected"; return 0;
+    case BC_CALL:
+      ncalls++;
+      if (ncalls > 1) {
+	*tok = XI_CF_REJ_MULTI_CALL; *msg = "S1 accepts one BC_CALL site"; return 0;
+      }
+      if (bc_b(ins) != 2 || bc_c(ins) == 0) {
+	*tok = XI_CF_REJ_NARGS_CHANGE; *msg = "CALL must have fixed one result and fixed nargs"; return 0;
+      }
+      *callpc = i;
+      *nargs = (uint32_t)bc_c(ins) - 1u;
+      break;
+    case BC_ITERC: case BC_ITERN:
+      *tok = XI_CF_REJ_RECURSION; *msg = "iterator call rejected"; return 0;
+    case BC_VARG:
+      *tok = XI_CF_REJ_VARARG; *msg = "caller vararg opcode rejected"; return 0;
+    case BC_TNEW: case BC_TDUP: case BC_KSTR: case BC_KCDATA:
+      *tok = XI_CF_REJ_ALLOC; *msg = "caller allocation/string/GC operation rejected"; return 0;
+    case BC_FNEW: case BC_UCLO:
+      *tok = XI_CF_REJ_CLOSURE_SWAP; *msg = "caller closure creation rejected"; return 0;
+    case BC_GGET: case BC_GSET:
+      *tok = XI_CF_REJ_CLOSURE_SWAP; *msg = "non-lexical callee lookup rejected"; return 0;
+    case BC_TGETV: case BC_TGETS: case BC_TGETB:
+      *tok = XI_CF_REJ_METAMETHOD; *msg = "caller table read rejected"; return 0;
+    case BC_TSETV: case BC_TSETS: case BC_TSETB:
+      *tok = XI_CF_REJ_SHAPE; *msg = "caller effect before call rejected"; return 0;
+    case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
+      *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "caller upvalue store rejected"; return 0;
+    case BC_LOOP:
+      nloops++;
+      if (nloops > 1) {
+	*tok = XI_CF_REJ_NOT_LOOP; *msg = "caller must have one BC_LOOP"; return 0;
+      }
+      break;
+    case BC_FORI: case BC_FORL: case BC_ITERL:
+      *tok = XI_CF_REJ_NOT_LOOP; *msg = "numeric/generic loop rejected in S1"; return 0;
+    default:
+      if (!xi_cf_caller_op_ok(op)) {
+	*tok = XI_CF_REJ_SHAPE; *msg = "caller opcode outside S1 pure shape"; return 0;
+      }
+      break;
+    }
+  }
+  if (ncalls != 1) {
+    *tok = XI_CF_REJ_MULTI_CALL; *msg = "caller requires exactly one BC_CALL"; return 0;
+  }
+  if (nloops != 1) {
+    *tok = XI_CF_REJ_NOT_LOOP; *msg = "caller requires exactly one BC_LOOP"; return 0;
+  }
+  return 1;
+}
+
+static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
+			     const char **msg, uint32_t *eff_class,
+			     uint32_t *eff_pc)
+{
+  uint32_t i, neff = 0;
+  int retseen = 0;
+  if (pt->flags & PROTO_VARARG) {
+    *tok = XI_CF_REJ_VARARG; *msg = "callee is vararg"; return 0;
+  }
+  if (pt->flags & PROTO_FFI) {
+    *tok = XI_CF_REJ_FFI; *msg = "callee has FFI flag"; return 0;
+  }
+  if (pt->flags & (PROTO_CHILD|PROTO_NOJIT|PROTO_ILOOP)) {
+    *tok = XI_CF_REJ_PROTO_FLAGS; *msg = "callee has unsupported flags"; return 0;
+  }
+  if (pt->sizeuv != 0) {
+    *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "callee upvalues rejected in S1"; return 0;
+  }
+  if (pt->sizebc < 2 || pt->sizebc > LXIR_MAX_BCINS+1) {
+    *tok = XI_CF_REJ_SHAPE; *msg = "callee bytecode size out of limits"; return 0;
+  }
+  if (bc_op(lj_xi_norm_bc(L, pt, 0)) != BC_FUNCF) {
+    *tok = XI_CF_REJ_PROTO_FLAGS; *msg = "callee is not a fixed-arg Lua function"; return 0;
+  }
+  *eff_class = XI_CF_FX_NONE;
+  *eff_pc = XI_NO_EFFECT_PC;
+  for (i = 1; i < pt->sizebc; i++) {
+    BCIns ins = lj_xi_norm_bc(L, pt, i);
+    BCOp op = bc_op(ins);
+    switch (op) {
+    case BC_TSETV: case BC_TSETS: case BC_TSETB:
+      neff++;
+      if (neff > 1) {
+	*tok = XI_CF_REJ_SHAPE; *msg = "callee accepts one commit effect in S1"; return 0;
+      }
+      *eff_class = XI_CF_FX_TABLE_STORE;
+      *eff_pc = i;
+      break;
+    case BC_TGETV: case BC_TGETS: case BC_TGETB:
+      break;
+    case BC_CALL: 
+      *tok = XI_CF_REJ_RECURSION; *msg = "nested callee call rejected"; return 0;
+    case BC_CALLM: case BC_CALLMT:
+      *tok = XI_CF_REJ_CALLM; *msg = "callee CALLM rejected"; return 0;
+    case BC_CALLT:
+      *tok = XI_CF_REJ_TAILCALL; *msg = "callee tailcall rejected"; return 0;
+    case BC_ITERC: case BC_ITERN: case BC_ITERL:
+    case BC_FORI: case BC_FORL: case BC_LOOP:
+      *tok = XI_CF_REJ_RECURSION; *msg = "callee loop/iterator rejected"; return 0;
+    case BC_VARG:
+      *tok = XI_CF_REJ_VARARG; *msg = "callee vararg opcode rejected"; return 0;
+    case BC_UGET: case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
+      *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "callee upvalue access rejected"; return 0;
+    case BC_TNEW: case BC_TDUP: case BC_KSTR: case BC_KCDATA:
+      *tok = XI_CF_REJ_ALLOC; *msg = "callee allocation/replacement rejected"; return 0;
+    case BC_FNEW: case BC_UCLO:
+      *tok = XI_CF_REJ_CLOSURE_SWAP; *msg = "callee closure creation rejected"; return 0;
+    case BC_GGET: case BC_GSET:
+      *tok = XI_CF_REJ_METAMETHOD; *msg = "callee global access rejected"; return 0;
+    case BC_RET0: case BC_RET1: case BC_RET:
+      retseen = 1;
+      break;
+    default:
+      if (!xi_cf_callee_op_ok(op)) {
+	*tok = XI_CF_REJ_SHAPE; *msg = "callee opcode outside S1 profile"; return 0;
+      }
+      break;
+    }
+  }
+  if (!retseen) {
+    *tok = XI_CF_REJ_SHAPE; *msg = "callee has no return"; return 0;
+  }
+  return 1;
+}
+
+static int xi_cf_callee_uses_table(lua_State *L, GCproto *cpt)
+{
+  uint32_t i;
+  for (i = 1; i < cpt->sizebc; i++) {
+    BCOp op = bc_op(lj_xi_norm_bc(L, cpt, i));
+    switch (op) {
+    case BC_TSETV: case BC_TSETS: case BC_TSETB:
+    case BC_TGETV: case BC_TGETS: case BC_TGETB:
+      return 1;
+    default:
+      break;
+    }
+  }
+  return 0;
+}
+
+static int xi_cf_meta_reject(const XICallSite *cs, GCproto *cpt, lua_State *L,
+			     BCReg callbase, uint32_t *tok)
+{
+  uint32_t k;
+  if (!cs || !cpt || !L) return 0;
+  if (!xi_cf_callee_uses_table(L, cpt)) return 0;
+  for (k = 0; k < cs->nargs; k++) {
+    uint32_t slot = (uint32_t)callbase + 1u + LJ_FR2 + k;
+    cTValue *tv;
+    if (slot >= 256u) continue;
+    tv = &L->base[slot];
+    if (tvistab(tv) && tabref(tabV(tv)->metatable) != NULL) {
+      *tok = XI_CF_REJ_METAMETHOD;
+      return 1;
+    }
+    if (tvisudata(tv) && gcref(udataV(tv)->metatable) != NULL) {
+      *tok = XI_CF_REJ_METAMETHOD;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+#endif /* LJ_HASJIT */
+
 
 static int xi_jit_compile_lua(lua_State *L)
 {
@@ -128,6 +491,14 @@ static int xi_jit_compile_lua(lua_State *L)
     } else {
       attached = 1;
     }
+    if (xi->magic == LXIR_MAGIC && xi->size >= sizeof(LXIR) &&
+	xi_is_callframe(xi)) {
+      if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+      xi_jit_stats.compile_rejections++;
+      lua_pushnil(L);
+      lua_pushliteral(L, "XI v5 callframe sidecar rejected by legacy compile API");
+      return 2;
+    }
     if (!lj_xi_verify(L, pt, xi, err, sizeof(err))) {
       if (tmp) lj_mem_free(G(L), tmp, tmp->size);
       xi_jit_stats.compile_rejections++;
@@ -162,11 +533,143 @@ static int xi_jit_compile_lua(lua_State *L)
 #endif
 }
 
+static int xi_jit_compile_callframe_lua(lua_State *L)
+{
+  GCfunc *fn, *cfn;
+  GCproto *pt, *cpt;
+  LXIR *existing, *cxi;
+  LXIR *tmp = NULL;
+  XICallFrameReq req;
+  uint32_t tok = XI_CF_REJ_SHAPE, callpc = 0, nargs = 0;
+  uint32_t eff_class = XI_CF_FX_NONE, eff_pc = XI_NO_EFFECT_PC, uv = 0;
+  uint64_t fp;
+  const char *msg = "rejected";
+  char err[192];
+  xi_jit_stats.compile_attempts++;
+  if (L->base >= L->top || !tvisfunc(L->base) ||
+      !isluafunc(funcV(L->base))) {
+    return xi_cf_reject(L, XI_CF_REJ_SHAPE, "expected a Lua function");
+  }
+  fn = funcV(L->base);
+  pt = funcproto(fn);
+#if !LJ_HASJIT
+  xi_jit_stats.callframe_rejects++;
+  xi_jit_stats.last_reject_token = XI_CF_REJ_PROTO_FLAGS;
+  lua_pushnil(L);
+  lua_pushliteral(L, "JIT compiler not available");
+  return 2;
+#else
+  if (!xi_cf_scan_caller(L, pt, &tok, &msg, &callpc, &nargs))
+    return xi_cf_reject(L, tok, msg);
+  cfn = xi_cf_resolve_fn(L, fn, pt, callpc, &uv);
+  if (!cfn)
+    return xi_cf_reject(L, XI_CF_REJ_CLOSURE_SWAP,
+			"callee operand is not a stable lexical UGET closure");
+  cpt = funcproto(cfn);
+  if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc))
+    return xi_cf_reject(L, tok, msg);
+  if (1u + pt->framesize + 1u + LJ_FR2 + cpt->framesize >= LJ_MAX_JSLOTS)
+    return xi_cf_reject(L, XI_CF_REJ_STACK_OVERFLOW,
+			"inline caller+callee frame exceeds Lua stack slots");
+  fp = lj_xi_proto_fingerprint(L, cpt);
+  memset(&req, 0, sizeof(req));
+  req.has_callsite = 1;
+  req.call_srcpc = callpc;
+  req.ret_srcpc = callpc + 1u;
+  req.nresults = 1;
+  req.nargs = nargs;
+  req.effect_class = eff_class;
+  req.effect_commit_pc = eff_pc;
+  req.reject_token = 0;
+  req.callee_version = LXIR_VERSION_V5;
+  req.callee_flags = 0;
+  req.callee_sizebc = cpt->sizebc;
+  req.callee_sizekgc = cpt->sizekgc;
+  req.callee_numparams = cpt->numparams;
+  req.callee_framesize = cpt->framesize;
+  req.callee_fp = fp;
+  req.caller_uv_hash = xi_cf_uv_hash(fn, uv);
+  existing = proto_xi(pt);
+  if (existing) {
+    if (existing->magic == LXIR_MAGIC &&
+	existing->size >= sizeof(LXIR) &&
+	existing->version == LXIR_VERSION_V5 &&
+	existing->flags == XI_F_CALLFRAME &&
+	existing->ncallsites == 1u &&
+	existing->off_callsites < existing->size &&
+	existing->nloops == 1u) {
+      const XICallSite *row = xi_callsites(existing);
+      if (row->call_srcpc == req.call_srcpc &&
+	  row->ret_srcpc == req.ret_srcpc &&
+	  row->nresults == req.nresults &&
+	  row->nargs == req.nargs &&
+	  row->effect_class == req.effect_class &&
+	  row->effect_commit_pc == req.effect_commit_pc &&
+	  row->callee_fp == req.callee_fp &&
+	  row->caller_uv_hash == req.caller_uv_hash &&
+	  lj_xi_verify(L, pt, existing, err, sizeof(err))) {
+	xi_jit_stats.last_reject_token = XI_CF_REJ_NONE;
+	lua_pushvalue(L, 1);
+	return 1;
+      }
+    }
+    return xi_cf_reject(L, XI_CF_REJ_CALLEE_SIDECAR,
+			"caller already has an incompatible sidecar");
+  }
+  cxi = proto_xi(cpt);
+  if (cxi) {
+    if (cxi->magic != LXIR_MAGIC || cxi->size < sizeof(LXIR) ||
+	cxi->version != LXIR_VERSION_V5 ||
+	cxi->flags != XI_F_CALLFRAME || cxi->ncallsites != 0u ||
+	!lj_xi_verify(L, cpt, cxi, err, sizeof(err)))
+      return xi_cf_reject(L, XI_CF_REJ_CALLEE_SIDECAR,
+			  "callee has an incompatible sidecar");
+  } else {
+    XICallFrameReq creq;
+    memset(&creq, 0, sizeof(creq));
+    creq.has_callsite = 0;
+    if (!lj_xi_compile_callframe(L, cpt, &creq, &tmp,
+				 err, sizeof(err))) {
+      return xi_cf_reject(L, XI_CF_REJ_CALLEE_UNVERIFIED,
+			  err[0] ? err : "callee v5 sidecar compile failed");
+    }
+    if (!tmp || !lj_xi_verify(L, cpt, tmp, err, sizeof(err))) {
+      if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+      return xi_cf_reject(L, XI_CF_REJ_CALLEE_UNVERIFIED,
+			  err[0] ? err : "callee v5 sidecar verify failed");
+    }
+    setmref(cpt->xi, tmp);
+    lj_trace_flushproto(G(L), cpt);
+    cxi = tmp;
+    tmp = NULL;
+  }
+  (void)cxi;
+  if (!lj_xi_compile_callframe(L, pt, &req, &tmp, err, sizeof(err))) {
+    if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+    return xi_cf_reject(L, XI_CF_REJ_SHAPE,
+			err[0] ? err : "caller v5 sidecar compile failed");
+  }
+  if (!tmp || !lj_xi_verify(L, pt, tmp, err, sizeof(err))) {
+    if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+    return xi_cf_reject(L, XI_CF_REJ_SHAPE,
+			err[0] ? err : "caller v5 sidecar verify failed");
+  }
+  setmref(pt->xi, tmp);
+  lj_trace_flushproto(G(L), pt);
+  xi_jit_stats.callframe_compiled++;
+  xi_jit_stats.last_reject_token = XI_CF_REJ_NONE;
+  lua_pushvalue(L, 1);
+  return 1;
+#endif
+}
+
 void lj_xi_jit_reg(lua_State *L)
 {
-  lua_createtable(L, 0, 3);
+  lua_createtable(L, 0, 4);
   lua_pushcfunction(L, xi_jit_compile_lua);
   lua_setfield(L, -2, "compile");
+  lua_pushcfunction(L, xi_jit_compile_callframe_lua);
+  lua_setfield(L, -2, "compile_callframe");
   lua_pushcfunction(L, xi_jit_stats_lua);
   lua_setfield(L, -2, "stats");
   lua_pushcfunction(L, xi_jit_statsreset_lua);
@@ -473,12 +976,172 @@ static void xi_jit_free_scratch(jit_State *J)
   }
 }
 
+static int xi_cf_runtime_match(jit_State *J, const XICallSite *cs,
+			       uint32_t *tok)
+{
+  lua_State *L = J->L;
+  GCfunc *fn = J->fn;
+  GCfunc *cfn;
+  GCproto *cpt;
+  LXIR *cxi;
+  uint32_t uv = 0;
+  uint64_t fp;
+  if (!cs || !L || !fn || !J->pt || cs->call_srcpc >= J->pt->sizebc) {
+    *tok = XI_CF_REJ_SHAPE;
+    return 0;
+  }
+  cfn = xi_cf_resolve_fn(L, fn, J->pt, cs->call_srcpc, &uv);
+  if (!cfn) {
+    *tok = XI_CF_REJ_CLOSURE_SWAP;
+    return 0;
+  }
+  if (xi_cf_uv_hash(fn, uv) != cs->caller_uv_hash) {
+    *tok = XI_CF_REJ_UPVALUEJOIN;
+    return 0;
+  }
+  cpt = funcproto(cfn);
+  if (cpt->sizebc != cs->callee_sizebc ||
+      cpt->sizekgc != cs->callee_sizekgc ||
+      cpt->numparams != cs->callee_numparams ||
+      cpt->framesize != cs->callee_framesize) {
+    *tok = XI_CF_REJ_CLOSURE_SWAP;
+    return 0;
+  }
+  fp = lj_xi_proto_fingerprint(L, cpt);
+  if (fp != cs->callee_fp) {
+    *tok = XI_CF_REJ_CLOSURE_SWAP;
+    return 0;
+  }
+  cxi = proto_xi(cpt);
+  if (!cxi || cxi->magic != LXIR_MAGIC || cxi->size < sizeof(LXIR) ||
+      cxi->version != LXIR_VERSION_V5 ||
+      cxi->flags != XI_F_CALLFRAME || cxi->ncallsites != 0u ||
+      cxi->proto_sizebc != cs->callee_sizebc ||
+      cxi->proto_sizekgc != cs->callee_sizekgc ||
+      cxi->numparams != cs->callee_numparams ||
+      cxi->framesize != cs->callee_framesize) {
+    *tok = XI_CF_REJ_CALLEE_UNVERIFIED;
+    return 0;
+  }
+  return 1;
+}
+
+static int xi_cf_root_blocked(jit_State *J, LXIR *xi)
+{
+  uint32_t tok = XI_CF_REJ_SHAPE;
+  const XICallSite *cs;
+  const XILoop *lp;
+  GCfunc *fn;
+  GCproto *cpt;
+  uint32_t callbase, dummy;
+  if (!xi || xi->size < sizeof(LXIR) ||
+      xi->flags != XI_F_CALLFRAME || xi->ncallsites != 1u ||
+      xi->nloops != 1u || xi->off_callsites >= xi->size ||
+      xi->off_callsites > (uint32_t)xi->size - sizeof(XICallSite) ||
+      xi->off_loops > xi->size) {
+    xi_jit_stats.callframe_rejects++;
+    xi_jit_stats.last_reject_token = tok;
+    return 1;
+  }
+  lp = &xi_loops(xi)[0];
+  if (!J->pc || bc_op(*J->pc) != BC_LOOP ||
+      proto_bcpos(J->pt, J->pc) != lp->loop_pc) {
+    tok = XI_CF_REJ_NOT_LOOP;
+    xi_jit_stats.callframe_rejects++;
+    xi_jit_stats.last_reject_token = tok;
+    return 1;
+  }
+  cs = xi_callsites(xi);
+  if (cs->reject_token != 0 || cs->effect_class > XI_CF_FX_TABLE_STORE ||
+      cs->callee_version != LXIR_VERSION_V5 || cs->callee_flags != 0 ||
+      cs->caller_uv_hash == 0 ||
+      (cs->effect_class == XI_CF_FX_NONE &&
+       cs->effect_commit_pc != XI_NO_EFFECT_PC) ||
+      (cs->effect_class != XI_CF_FX_NONE &&
+       cs->effect_commit_pc >= cs->callee_sizebc)) {
+    tok = XI_CF_REJ_CALLEE_UNVERIFIED;
+    xi_jit_stats.callframe_rejects++;
+    xi_jit_stats.last_reject_token = tok;
+    return 1;
+  }
+  if (!xi_cf_runtime_match(J, cs, &tok)) {
+    xi_jit_stats.callframe_rejects++;
+    xi_jit_stats.last_reject_token = tok;
+    return 1;
+  }
+  fn = J->fn;
+  cpt = funcproto(xi_cf_resolve_fn(J->L, fn, J->pt, cs->call_srcpc, &dummy));
+  callbase = (uint32_t)bc_a(lj_xi_norm_bc(J->L, J->pt, cs->call_srcpc));
+  if (xi_cf_meta_reject(cs, cpt, J->L, callbase, &tok)) {
+    xi_jit_stats.callframe_rejects++;
+    xi_jit_stats.last_reject_token = tok;
+    return 1;
+  }
+  return 0;
+}
+
+void lj_xi_callframe_before_call(jit_State *J, uint32_t func, int32_t nargs)
+{
+  LXIR *xi;
+  const XICallSite *cs;
+  uint32_t tok = 0, uv = 0;
+  GCfunc *cfn;
+  GCproto *cpt;
+  cTValue *ftv;
+  uint64_t fp;
+  if (!J || !J->pt || !J->L) return;
+  xi = proto_xi(J->pt);
+  if (!xi || xi->magic != LXIR_MAGIC || !xi_is_callframe(xi) ||
+      xi->flags != XI_F_CALLFRAME || xi->ncallsites != 1u ||
+      xi->off_callsites >= xi->size ||
+      xi->off_callsites > (uint32_t)xi->size - sizeof(XICallSite))
+    return;
+  cs = xi_callsites(xi);
+  if ((uint32_t)nargs != cs->nargs) {
+    tok = XI_CF_REJ_NARGS_CHANGE;
+  } else if (!J->fn || !xi_cf_find_uget(J->L, J->pt, cs->call_srcpc,
+					func, &uv) ||
+	     uv >= J->fn->l.nupvalues ||
+	     xi_cf_uv_hash(J->fn, uv) != cs->caller_uv_hash) {
+    tok = XI_CF_REJ_UPVALUEJOIN;
+  } else if (func >= J->pt->framesize ||
+	     !tvisfunc(&J->L->base[func]) ||
+	     !isluafunc((cfn = funcV(&J->L->base[func])))) {
+    tok = XI_CF_REJ_CLOSURE_SWAP;
+  } else {
+    ftv = &J->L->base[func];
+    cfn = funcV(ftv);
+    cpt = funcproto(cfn);
+    fp = lj_xi_proto_fingerprint(J->L, cpt);
+    if (cpt->sizebc != cs->callee_sizebc || fp != cs->callee_fp) {
+      tok = XI_CF_REJ_CLOSURE_SWAP;
+    } else {
+      LXIR *cxi = proto_xi(cpt);
+      if (!cxi || cxi->magic != LXIR_MAGIC ||
+	  cxi->size < sizeof(LXIR) ||
+	  cxi->version != LXIR_VERSION_V5 ||
+	  cxi->flags != XI_F_CALLFRAME || cxi->ncallsites != 0u) {
+	tok = XI_CF_REJ_CALLEE_UNVERIFIED;
+      } else if (xi_cf_meta_reject(cs, cpt, J->L, func, &tok)) {
+	/* tok set */
+      }
+    }
+  }
+  if (tok != XI_CF_REJ_NONE) {
+    xi_jit_stats.last_reject_token = tok;
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+  }
+}
+
 void lj_xi_jit_trace_stopped(jit_State *J)
 {
   xi_jit_free_scratch(J);
   if (J->xi_trace) {
     xi_jit_stats.trace_built++;
+    if (J->xi_callframe)
+      xi_jit_stats.callframe_trace_built++;
     J->xi_trace = 0;
+    J->xi_callframe = 0;
   }
 }
 
@@ -487,7 +1150,10 @@ void lj_xi_jit_trace_aborted(jit_State *J)
   xi_jit_free_scratch(J);
   if (J->xi_trace) {
     xi_jit_stats.trace_aborts++;
+    if (J->xi_callframe)
+      xi_jit_stats.callframe_trace_aborts++;
     J->xi_trace = 0;
+    J->xi_callframe = 0;
   }
 }
 
@@ -496,8 +1162,13 @@ int lj_xi_jit_root_blocked(jit_State *J)
   LXIR *xi;
   if (!J->pt || !J->pc) return 0;
   xi = proto_xi(J->pt);
-  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION)
+  if (!xi || xi->magic != LXIR_MAGIC ||
+      (xi->version != LXIR_VERSION_V4 && xi->version != LXIR_VERSION_V5))
     return 0;
+  if (xi_is_callframe(xi))
+    return xi_cf_root_blocked(J, xi);
+  if (xi->version != LXIR_VERSION_V4)
+    return 1;
   if (!(xi->flags & XI_F_JIT_ELIGIBLE)) {
     /* Pure helper sidecars have no loops; block default-JIT root traces at
     ** their function entry so an oracle/warmup call cannot create an
@@ -516,8 +1187,10 @@ int lj_xi_jit_side_blocked(jit_State *J)
   LXIR *xi;
   if (J->pt) {
     xi = proto_xi(J->pt);
-    if (xi && xi->magic == LXIR_MAGIC && xi->version == LXIR_VERSION &&
-	(xi->flags & XI_F_JIT_ELIGIBLE))
+    if (xi && xi->magic == LXIR_MAGIC &&
+	((xi->version == LXIR_VERSION_V4 &&
+	  (xi->flags & XI_F_JIT_ELIGIBLE)) ||
+	 xi_is_callframe(xi)))
       return 1;
   }
   if (J->parent > 0 && (MSize)J->parent < J->sizetrace &&
@@ -526,8 +1199,10 @@ int lj_xi_jit_side_blocked(jit_State *J)
     GCproto *pt = &gcref(T->startpt)->pt;
     if (pt) {
       xi = proto_xi(pt);
-      if (xi && xi->magic == LXIR_MAGIC && xi->version == LXIR_VERSION &&
-	  (xi->flags & XI_F_JIT_ELIGIBLE))
+      if (xi && xi->magic == LXIR_MAGIC &&
+	  ((xi->version == LXIR_VERSION_V4 &&
+	    (xi->flags & XI_F_JIT_ELIGIBLE)) ||
+	   xi_is_callframe(xi)))
 	return 1;
     }
   }
@@ -1733,8 +2408,17 @@ int lj_xi_jit_record_loop(jit_State *J)
 
   if (!pt || !J->startpc || J->parent != 0 || J->exitno != 0) return 0;
   xi = proto_xi(pt);
-  if (!xi || xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
-      xi->size < sizeof(LXIR) || !(xi->flags & XI_F_JIT_ELIGIBLE))
+  if (!xi || xi->magic != LXIR_MAGIC || xi->size < sizeof(LXIR))
+    return 0;
+  if (xi_is_callframe(xi)) {
+    if (xi->flags != XI_F_CALLFRAME || xi->ncallsites != 1u ||
+	xi->nloops != 1u)
+      return 0;
+    J->xi_trace = 1;
+    J->xi_callframe = 1;
+    return 0;
+  }
+  if (xi->version != LXIR_VERSION_V4 || !(xi->flags & XI_F_JIT_ELIGIBLE))
     return 0;
   /* From here on this trace is an XI trace attempt. */
   J->xi_trace = 1;
