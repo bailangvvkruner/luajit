@@ -1498,8 +1498,14 @@ int lj_xi_jit_root_blocked(jit_State *J)
   if (!xi || xi->magic != LXIR_MAGIC ||
       (xi->version != LXIR_VERSION_V4 && xi->version != LXIR_VERSION_V5))
     return 0;
-  if (xi_is_callframe(xi))
+  if (xi_is_callframe(xi)) {
+    /* A pure callee-only sidecar attached to the helper proto must block
+    ** a separate default-JIT root trace at helper entry, but must not
+    ** overwrite caller-facing callframe reject token/stats. */
+    if (xi->size >= sizeof(LXIR) && xi->ncallsites == 0u)
+      return 1;
     return xi_cf_root_blocked(J, xi);
+  }
   if (xi->version != LXIR_VERSION_V4)
     return 1;
   if (!(xi->flags & XI_F_JIT_ELIGIBLE)) {
