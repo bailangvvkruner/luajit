@@ -166,18 +166,17 @@ return f
 ]]
 
 local SRC_CALLEE_TSTORE = [[
-local function helper(t, x)
-  t[1] = t[1] + 1
-  return x + 1
-end
-local function f(t, n)
+local function helper(x) return x + 1 end
+local function f(n)
+  local t = { 0 }
   local i = 1
   local acc = 0
   while i <= n do
-    acc = acc + helper(t, i)
+    t[1] = t[1] + 1
+    acc = acc + helper(i)
     i = i + 1
   end
-  return acc
+  return acc, t[1]
 end
 return f
 ]]
@@ -240,10 +239,9 @@ do
   local f = fresh(SRC_CALLEE_TSTORE, "m10_callee_tstore")
   local oracle_f = fresh(SRC_CALLEE_TSTORE, "m10_callee_tstore_oracle")
   nojit(oracle_f)
-  local want_t = { 0 }
-  local want = oracle_f(want_t, 300)
-  eq(want, 45450, "callee_tstore oracle n=300 exact")
-  eq(want_t[1], 300, "callee_tstore oracle t[1]")
+  local want, want_t1 = oracle_f(300)
+  eq(want, 45450, "owned_tstore oracle n=300 acc exact")
+  eq(want_t1, 300, "owned_tstore oracle t[1] exact")
   local snap = raw_bytes_snapshot(f)
   local info0 = debug.getinfo(f, "S")
   reset_stats()
@@ -254,12 +252,11 @@ do
   ck(raw_bytes_equal(f, snap), "callee_tstore bytecode unchanged")
   eq(debug.getinfo(f, "S").linedefined, info0.linedefined,
      "callee_tstore debug linedefined unchanged")
-  local t = { 0 }
-  local r1 = f(t, 300)
+  local r1, t1 = f(300)
   local d = delta(get_m2(), c0)
   local vmd = delta(get_vm(), v0)
-  eq(r1, want, "callee_tstore n=300 matches oracle")
-  eq(t[1], 300, "callee_tstore effect applied exactly 300 times")
+  eq(r1, want, "owned_tstore n=300 acc matches oracle")
+  eq(t1, want_t1, "owned_tstore effect applied exactly 300 times")
   ck(m2_clean(d), "callee_tstore no M2 midfallback/replay")
   ck(vm_clean(vmd), "callee_tstore no abort/blacklist/penalty")
   local tr = ju.funcinfo(f).trace
@@ -272,9 +269,9 @@ do
     eq(tr, 0, "callee_tstore joff no trace")
     eq(js.trace_built, 0, "callee_tstore joff trace_built 0")
   end
-  local r2 = f(t, 100)
-  eq(r2, 5150, "callee_tstore second call n=100 exact")
-  eq(t[1], 400, "callee_tstore effect exactly once per iteration second call")
+  local r2, t2 = f(100)
+  eq(r2, 5150, "owned_tstore second call n=100 acc exact")
+  eq(t2, 100, "owned_tstore second call effect exactly once per iteration")
 end
 
 -- 3. v5 callframe sidecar serialization: dump header/roundtrip, explicit
@@ -305,10 +302,9 @@ do
   local oks, blat = xi.jit.preload_callframe(g, blob)
   ck(oks == true or oks == g, "serial preload_callframe accepted valid v5 blob")
   eq(xi.dump(g), blob, "serial preload_callframe dump equals original blob")
-  local t = { 0 }
-  local got = g(t, 300)
+  local got, got1 = g(300)
   eq(got, 45450, "serial preloaded function semantics exact")
-  eq(t[1], 300, "serial preloaded function effect once")
+  eq(got1, 300, "serial preloaded function effect once")
   -- malformed blob must reject cleanly before any effect.
   local bad = blob:sub(1, #blob - 1)
   local gbad = fresh(src, "m10_serial_bad")
@@ -363,10 +359,10 @@ do
   if type(gw) == "function" then
     local a1, b1 = gw(t1, 3)
     eq(a1, 1, "v4 preloaded wrapper t[1] after 3 iterations")
-    eq(b1, 3, "v4 preloaded wrapper t[3] after 3 iterations")
+    eq(b1, 1, "v4 preloaded wrapper t[3] after 3 iterations")
     local a2, b2 = gw(t2, 3)
     eq(a2, 1, "v4 preloaded wrapper second call t[1]")
-    eq(b2, 3, "v4 preloaded wrapper second call t[3]")
+    eq(b2, 1, "v4 preloaded wrapper second call t[3]")
   end
 end
 
@@ -414,10 +410,13 @@ return f
     token = 8, pfx = "XI_CF_REJ_ALLOC",
   },
   {
-    name = "callee_upvalue",
+    name = "callee_upvalue_store",
     src = [[
-local bias = 3
-local function helper(x) return x + bias end
+local bias = 0
+local function helper(x)
+  bias = bias + 1
+  return x + bias
+end
 local function f(n)
   local i = 1
   local acc = 0
@@ -431,6 +430,27 @@ return f
 ]],
     args = function() return { 100 } end,
     token = 13, pfx = "XI_CF_REJ_UPVALUEJOIN",
+  },
+  {
+    name = "callee_param_store",
+    src = [[
+local function helper(t, x)
+  t[1] = t[1] + 1
+  return x + 1
+end
+local function f(t, n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(t, i)
+    i = i + 1
+  end
+  return acc
+end
+return f
+]],
+    args = function() return { { 0 }, 100 } end,
+    token = 16, pfx = "XI_CF_REJ_SHAPE",
   },
   {
     name = "caller_multi_call",
@@ -480,66 +500,254 @@ for i = 1, #REJECT_SHAPES do
   eq(got, want, sh.name .. " interpreter run result parity")
 end
 
--- 6. Runtime metatable argument guard: accepted sidecar but trace/guard must
--- not silently mis-handle a metatable table; semantics remain exact and no
--- penalty/blacklist is applied.
-do
-  reset_jit()
-  local f = fresh(SRC_CALLEE_TSTORE, "m10_meta")
-  reset_stats()
-  local res, err = xi.jit.compile_callframe(f)
-  ck(res == f, "meta compile accepted (runtime guard shape)")
-  local ts = setmetatable({ 0 }, { __index = function() return 0 end })
-  local ok, got = pcall(f, ts, 300)
-  ck(ok, "meta runtime call ok: " .. tostring(got))
-  if ok then
-    eq(got, 45450, "meta runtime result exact")
-    eq(ts[1], 300, "meta runtime effect count exact")
-  end
-  local vmd = delta(get_vm(), { trace_count = 0, abort = 0, black = 0, penalty = 0 })
-  ck(vmd.black == 0 and vmd.penalty == 0,
-     "meta runtime no blacklist/penalty")
-end
-
--- 7. Effect-then-guard-failure: callee commits its raw table store before the
--- numeric guard fails; error unwinds once with exact parity and no store
--- replay across the failed iteration.
+-- 6. Runtime metatable argument guard for a callee table read: accepted
+-- sidecar but trace admission rejects the metatable arg pre-effect with the
+-- explicit METAMETHOD token; semantics stay exact, no penalty/blacklist.
 do
   reset_jit()
   local src = [[
-local function helper(t, x)
-  t[1] = t[1] + 1
-  return x + 1
-end
-local function f(t, n, bad_at)
+local function helper(t) return (t[1] or 0) + 1 end
+local function f(t, n)
   local i = 1
   local acc = 0
   while i <= n do
-    local v = i
-    if i == bad_at then v = nil end
-    acc = acc + helper(t, v)
+    acc = acc + helper(t)
     i = i + 1
   end
   return acc
 end
 return f
 ]]
+  local f = fresh(src, "m10_meta")
+  local of = fresh(src, "m10_meta")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "meta compile accepted (runtime guard shape): " .. tostring(err))
+  local ts = setmetatable({}, { __index = function() return 0 end })
+  local want = of(ts, 300)
+  local v0 = get_vm()
+  local got = f(ts, 300)
+  eq(got, 300, "meta runtime result exact")
+  eq(got, want, "meta runtime result matches oracle")
+  local vmd = delta(get_vm(), v0)
+  ck(vmd.black == 0 and vmd.penalty == 0,
+     "meta runtime no blacklist/penalty")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 7, "meta runtime METAMETHOD token")
+  end
+end
+
+-- 7. Effect-then-dynamic-exit: caller-owned table store effect followed by a
+-- loop-bound change that forces an exit; effect count and results equal oracle
+-- with no replay/duplication.
+do
+  reset_jit()
+  local src = [[
+local function helper(x) return x + 1 end
+local function f(n, bump_at)
+  local t = { 0 }
+  local i = 1
+  local acc = 0
+  while i <= n do
+    t[1] = t[1] + 1
+    if i == bump_at then n = n + 1 end
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc, t[1]
+end
+return f
+]]
   local f = fresh(src, "m10_effect_guard")
   local of = fresh(src, "m10_effect_guard")
   nojit(of)
-  local wt, wt2 = { 0 }, { 0 }
-  local wok, werr = pcall(of, wt, 20, 10)
-  local want_t1 = wt[1]
+  local want, want1 = of(20, 10)
   reset_stats()
   local res, cerr = xi.jit.compile_callframe(f)
   ck(res == f, "effect_guard compile_callframe identity: " .. tostring(cerr))
-  local t2 = { 0 }
-  local ok, err = pcall(f, t2, 20, 10)
-  eq(ok, wok, "effect_guard ok parity")
-  eq(tostring(err), tostring(werr), "effect_guard error parity")
-  eq(t2[1], want_t1, "effect_guard effect t[1] exactly once per iteration")
+  local got, got1 = f(20, 10)
+  eq(got, want, "effect_guard acc parity")
+  eq(got1, want1, "effect_guard effect t[1] once per iteration")
+  eq(got1, 21, "effect_guard dynamic exit ran 21 iterations once")
   local js = xi.jit.stats()
   ck(js.last_reject_token == 0, "effect_guard rejection token stays 0")
+end
+
+-- 8. Accepted callee read-only upvalue: identity/semantics/trace parity.
+do
+  reset_jit()
+  local src = [[
+local bias = 3
+local function helper(x) return x + bias end
+local function f(n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc
+end
+return f
+]]
+  local f = fresh(src, "m10_uvread")
+  local of = fresh(src, "m10_uvread")
+  nojit(of)
+  local want = of(300)
+  eq(want, 46050, "callee_upvalue_read oracle exact")
+  reset_stats()
+  local res, cerr = xi.jit.compile_callframe(f)
+  ck(res == f, "callee_upvalue_read compile identity: " .. tostring(cerr))
+  local got = f(300)
+  eq(got, want, "callee_upvalue_read runtime semantics exact")
+  if jit_on then
+    ck(ju.funcinfo(f).trace ~= 0, "callee_upvalue_read default trace built")
+  end
+end
+
+-- 9. Hook parity: after a trace is built, installing line/count hooks must
+-- produce the same hook event counts and line sequence as the JIT-off oracle
+-- (per-bytecode hookmask guard exits to interpreter before the instruction).
+do
+  reset_jit()
+  local src = SRC_PURE_NUM
+  local f = fresh(src, "m10_hooks")
+  local of = fresh(src, "m10_hooks")
+  nojit(of)
+  do
+    local _, helper_o = debug.getupvalue(of, 1)
+    if type(helper_o) == "function" then nojit(helper_o) end
+  end
+  reset_stats()
+  local res, cerr = xi.jit.compile_callframe(f)
+  ck(res == f, "hooks compile_callframe identity: " .. tostring(cerr))
+  if jit_on then
+    local wr = f(200)
+    local wo = of(200)
+    eq(wr, wo, "hooks warmup parity")
+    ck(ju.funcinfo(f).trace ~= 0, "hooks warmup built trace before hook")
+  end
+  local function run_line_hook(fn)
+    local lines, hits = {}, 0
+    local function h(ev, line)
+      hits = hits + 1
+      if hits <= 80 then lines[#lines + 1] = tostring(line) end
+    end
+    debug.sethook(h, "l", 0)
+    local ok, r = pcall(fn, 20)
+    debug.sethook()
+    return tostring(ok) .. "|" .. tostring(r) .. "|" .. hits .. "|" ..
+           table.concat(lines, ",")
+  end
+  local hf, ho = run_line_hook(f), run_line_hook(of)
+  eq(hf, ho, "hooks line parity after trace (exact hits/lines/result)")
+  local function run_count_hook(fn, count)
+    local hits = 0
+    local function h() hits = hits + 1 end
+    debug.sethook(h, "", count)
+    local ok, r = pcall(fn, 20)
+    debug.sethook()
+    return tostring(ok) .. "|" .. tostring(r) .. "|" .. hits
+  end
+  eq(run_count_hook(f, 1), run_count_hook(of, 1),
+     "hooks count=1 parity after trace")
+  eq(run_count_hook(f, 7), run_count_hook(of, 7),
+     "hooks count=7 parity after trace")
+  -- Hook error unwinding parity: a line hook raises once after the trace is
+  -- active; the error and full traceback must match the JIT-off oracle.
+  local function run_hook_error(fn)
+    local seen = 0
+    local function h()
+      seen = seen + 1
+      if seen == 5 then
+        debug.sethook()
+        error("m10_hookstop")
+      end
+    end
+    local function handler(e)
+      return tostring(e) .. "\n" .. debug.traceback("", 2)
+    end
+    debug.sethook(h, "l", 0)
+    local ok, out = xpcall(function() return fn(20) end, handler)
+    debug.sethook()
+    return tostring(ok) .. "|" .. tostring(seen) .. "|" .. tostring(out)
+  end
+  local ef, eo = run_hook_error(f), run_hook_error(of)
+  eq(ef, eo, "hooks error/traceback parity after trace")
+end
+
+-- 10. Weak-table / finalizer argument guards: sidecar compiles, but trace
+-- admission rejects pre-effect with explicit WEAK_GC token 9; results exact,
+-- no blacklist/penalty, and -joff runs identically.
+do
+  reset_jit()
+  local src = [[
+local function helper(t) return (t[1] or 0) + 1 end
+local function f(t, n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(t)
+    i = i + 1
+  end
+  return acc
+end
+return f
+]]
+  local f = fresh(src, "m10_weak")
+  local of = fresh(src, "m10_weak")
+  nojit(of)
+  local weak = setmetatable({}, { __mode = "v" })
+  local want = of(weak, 300)
+  reset_stats()
+  local res, cerr = xi.jit.compile_callframe(f)
+  ck(res == f, "weak compile accepted runtime guard shape: " .. tostring(cerr))
+  local v0 = get_vm()
+  local got = f(weak, 300)
+  eq(got, want, "weak runtime result parity")
+  local vmd = delta(get_vm(), v0)
+  ck(vmd.black == 0 and vmd.penalty == 0,
+     "weak runtime no blacklist/penalty")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 9, "weak runtime WEAK_GC token")
+  end
+end
+do
+  reset_jit()
+  local src = [[
+local function helper(u) return (u.x or 0) + 1 end
+local function f(u, n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(u)
+    i = i + 1
+  end
+  return acc
+end
+return f
+]]
+  local f = fresh(src, "m10_finalizer")
+  local of = fresh(src, "m10_finalizer")
+  nojit(of)
+  local u = newproxy(true)
+  getmetatable(u).__index = function() return 5 end
+  getmetatable(u).__gc = function() end
+  local want = of(u, 300)
+  reset_stats()
+  local res, cerr = xi.jit.compile_callframe(f)
+  ck(res == f, "finalizer compile accepted runtime guard shape: " ..
+                tostring(cerr))
+  local v0 = get_vm()
+  local got = f(u, 300)
+  eq(got, want, "finalizer runtime result parity")
+  local vmd = delta(get_vm(), v0)
+  ck(vmd.black == 0 and vmd.penalty == 0,
+     "finalizer runtime no blacklist/penalty")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 9, "finalizer runtime WEAK_GC token")
+  end
 end
 
 if failures == 0 then

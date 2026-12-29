@@ -37,6 +37,7 @@
 #include "lj_record.h"
 #include "lj_vm.h"
 #include "lj_tab.h"
+#include "lj_meta.h"
 #include "lj_strscan.h"
 #endif
 
@@ -269,7 +270,8 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
 			     const char **msg, uint32_t *callpc,
 			     uint32_t *nargs)
 {
-  uint32_t i, ncalls = 0, nloops = 0;
+  uint32_t i, ncalls = 0, nloops = 0, looppc = 0;
+  uint8_t owned[256];
   if (pt->flags & PROTO_VARARG) {
     *tok = XI_CF_REJ_VARARG; *msg = "caller is vararg"; return 0;
   }
@@ -285,24 +287,53 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
   if (bc_op(lj_xi_norm_bc(L, pt, 0)) != BC_FUNCF) {
     *tok = XI_CF_REJ_PROTO_FLAGS; *msg = "caller is not a fixed-arg Lua function"; return 0;
   }
+  /* Locate the single natural loop header first, so pre-loop allocation
+  ** and closure prologue region is distinguished from the traced body.
+  ** Also pre-scan multi-result/tailcall opcodes so their explicit tokens are
+  ** not shadowed by an inner fixed-result BC_CALL.
+  */
+  for (i = 1; i < pt->sizebc; i++) {
+    BCOp op = bc_op(lj_xi_norm_bc(L, pt, i));
+    if (op == BC_CALLM || op == BC_CALLMT) {
+      *tok = XI_CF_REJ_CALLM; *msg = "multi-result CALLM/CALLMT rejected"; return 0;
+    }
+    if (op == BC_CALLT) {
+      *tok = XI_CF_REJ_CALLT; *msg = "tail call CALLT rejected"; return 0;
+    }
+    if (op == BC_LOOP) {
+      nloops++;
+      if (nloops == 1) looppc = i;
+      else {
+	*tok = XI_CF_REJ_NOT_LOOP; *msg = "caller must have one BC_LOOP"; return 0;
+      }
+    }
+  }
+  if (nloops != 1) {
+    *tok = XI_CF_REJ_NOT_LOOP; *msg = "caller requires exactly one BC_LOOP"; return 0;
+  }
+  memset(owned, 0, sizeof(owned));
   *callpc = XI_NODEF;
   *nargs = 0;
   for (i = 1; i < pt->sizebc; i++) {
     BCIns ins = lj_xi_norm_bc(L, pt, i);
     BCOp op = bc_op(ins);
+    uint32_t ra = bc_a(ins);
+    int prologue = (i < looppc);
+    if (bcmode_a(op) == BCMdst && ra < 256)
+      owned[ra] = 0;
     switch (op) {
     case BC_CALLM:
     case BC_CALLMT:
-      *tok = XI_CF_REJ_CALLM; *msg = "multi-result CALLM/CALLMT rejected"; return 0;
     case BC_CALLT:
-      *tok = XI_CF_REJ_CALLT; *msg = "tail call CALLT rejected"; return 0;
+      /* Handled by the pre-scan above. */
+      break;
     case BC_CALL:
       ncalls++;
       if (ncalls > 1) {
 	*tok = XI_CF_REJ_MULTI_CALL; *msg = "S1 accepts one BC_CALL site"; return 0;
       }
-      if (bc_b(ins) != 2 || bc_c(ins) == 0) {
-	*tok = XI_CF_REJ_NARGS_CHANGE; *msg = "CALL must have fixed one result and fixed nargs"; return 0;
+      if (bc_b(ins) == 0 || bc_c(ins) == 0) {
+	*tok = XI_CF_REJ_NARGS_CHANGE; *msg = "CALL must have fixed result count and fixed nargs"; return 0;
       }
       *callpc = i;
       *nargs = (uint32_t)bc_c(ins) - 1u;
@@ -311,38 +342,50 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
       *tok = XI_CF_REJ_RECURSION; *msg = "iterator call rejected"; return 0;
     case BC_VARG:
       *tok = XI_CF_REJ_VARARG; *msg = "caller vararg opcode rejected"; return 0;
-    case BC_TNEW: case BC_TDUP: case BC_KSTR: case BC_KCDATA:
-      *tok = XI_CF_REJ_ALLOC; *msg = "caller allocation/string/GC operation rejected"; return 0;
+    case BC_TNEW: case BC_TDUP:
+      if (!prologue) {
+	*tok = XI_CF_REJ_ALLOC; *msg = "caller allocation inside loop rejected"; return 0;
+      }
+      if (ra < 256) owned[ra] = 1;
+      break;
+    case BC_KSTR: case BC_KCDATA:
+      *tok = XI_CF_REJ_ALLOC; *msg = "caller string/GC constant rejected"; return 0;
     case BC_FNEW: case BC_UCLO:
       *tok = XI_CF_REJ_CLOSURE_SWAP; *msg = "caller closure creation rejected"; return 0;
     case BC_GGET: case BC_GSET:
       *tok = XI_CF_REJ_CLOSURE_SWAP; *msg = "non-lexical callee lookup rejected"; return 0;
-    case BC_TGETV: case BC_TGETS: case BC_TGETB:
-      *tok = XI_CF_REJ_METAMETHOD; *msg = "caller table read rejected"; return 0;
-    case BC_TSETV: case BC_TSETS: case BC_TSETB:
-      *tok = XI_CF_REJ_SHAPE; *msg = "caller effect before call rejected"; return 0;
+    case BC_TGETV: case BC_TGETS: case BC_TGETB: {
+      uint32_t base = bc_b(ins);
+      if (base >= 256 || !owned[base]) {
+	*tok = XI_CF_REJ_METAMETHOD; *msg = "caller table read on non-owned base rejected"; return 0;
+      }
+      break;
+    }
+    case BC_TSETV: case BC_TSETS: case BC_TSETB: {
+      uint32_t base = bc_b(ins);
+      if (base >= 256 || !owned[base]) {
+	*tok = XI_CF_REJ_SHAPE; *msg = "caller parameter/aliased table store rejected"; return 0;
+      }
+      break;
+    }
     case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
       *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "caller upvalue store rejected"; return 0;
     case BC_LOOP:
-      nloops++;
-      if (nloops > 1) {
-	*tok = XI_CF_REJ_NOT_LOOP; *msg = "caller must have one BC_LOOP"; return 0;
-      }
       break;
     case BC_FORI: case BC_FORL: case BC_ITERL:
       *tok = XI_CF_REJ_NOT_LOOP; *msg = "numeric/generic loop rejected in S1"; return 0;
+    case BC_MOV:
+      if (ra < 256 && bc_d(ins) < 256 && owned[bc_d(ins)]) owned[ra] = 1;
+      break;
     default:
       if (!xi_cf_caller_op_ok(op)) {
-	*tok = XI_CF_REJ_SHAPE; *msg = "caller opcode outside S1 pure shape"; return 0;
+	*tok = XI_CF_REJ_SHAPE; *msg = "caller opcode outside S1 shape"; return 0;
       }
       break;
     }
   }
   if (ncalls != 1) {
     *tok = XI_CF_REJ_MULTI_CALL; *msg = "caller requires exactly one BC_CALL"; return 0;
-  }
-  if (nloops != 1) {
-    *tok = XI_CF_REJ_NOT_LOOP; *msg = "caller requires exactly one BC_LOOP"; return 0;
   }
   return 1;
 }
@@ -351,7 +394,7 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
 			     const char **msg, uint32_t *eff_class,
 			     uint32_t *eff_pc)
 {
-  uint32_t i, neff = 0;
+  uint32_t i;
   int retseen = 0;
   if (pt->flags & PROTO_VARARG) {
     *tok = XI_CF_REJ_VARARG; *msg = "callee is vararg"; return 0;
@@ -362,9 +405,6 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
   if (pt->flags & (PROTO_CHILD|PROTO_NOJIT|PROTO_ILOOP)) {
     *tok = XI_CF_REJ_PROTO_FLAGS; *msg = "callee has unsupported flags"; return 0;
   }
-  if (pt->sizeuv != 0) {
-    *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "callee upvalues rejected in S1"; return 0;
-  }
   if (pt->sizebc < 2 || pt->sizebc > LXIR_MAX_BCINS+1) {
     *tok = XI_CF_REJ_SHAPE; *msg = "callee bytecode size out of limits"; return 0;
   }
@@ -374,32 +414,41 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
   *eff_class = XI_CF_FX_NONE;
   *eff_pc = XI_NO_EFFECT_PC;
   for (i = 1; i < pt->sizebc; i++) {
+    BCOp op = bc_op(lj_xi_norm_bc(L, pt, i));
+    if (op == BC_CALLM || op == BC_CALLMT) {
+      *tok = XI_CF_REJ_CALLM; *msg = "callee CALLM rejected"; return 0;
+    }
+    if (op == BC_CALLT) {
+      *tok = XI_CF_REJ_TAILCALL; *msg = "callee tailcall rejected"; return 0;
+    }
+  }
+  for (i = 1; i < pt->sizebc; i++) {
     BCIns ins = lj_xi_norm_bc(L, pt, i);
     BCOp op = bc_op(ins);
     switch (op) {
     case BC_TSETV: case BC_TSETS: case BC_TSETB:
-      neff++;
-      if (neff > 1) {
-	*tok = XI_CF_REJ_SHAPE; *msg = "callee accepts one commit effect in S1"; return 0;
-      }
-      *eff_class = XI_CF_FX_TABLE_STORE;
-      *eff_pc = i;
-      break;
+      *tok = XI_CF_REJ_SHAPE;
+      *msg = "callee parameter/aliased table store rejected";
+      return 0;
     case BC_TGETV: case BC_TGETS: case BC_TGETB:
       break;
-    case BC_CALL: 
+    case BC_CALL:
       *tok = XI_CF_REJ_RECURSION; *msg = "nested callee call rejected"; return 0;
     case BC_CALLM: case BC_CALLMT:
-      *tok = XI_CF_REJ_CALLM; *msg = "callee CALLM rejected"; return 0;
     case BC_CALLT:
-      *tok = XI_CF_REJ_TAILCALL; *msg = "callee tailcall rejected"; return 0;
+      /* Handled by the pre-scan above. */
+      break;
     case BC_ITERC: case BC_ITERN: case BC_ITERL:
     case BC_FORI: case BC_FORL: case BC_LOOP:
       *tok = XI_CF_REJ_RECURSION; *msg = "callee loop/iterator rejected"; return 0;
     case BC_VARG:
       *tok = XI_CF_REJ_VARARG; *msg = "callee vararg opcode rejected"; return 0;
-    case BC_UGET: case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
-      *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "callee upvalue access rejected"; return 0;
+    case BC_UGET:
+      break;
+    case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
+      *tok = XI_CF_REJ_UPVALUEJOIN;
+      *msg = "callee upvalue store rejected in S1";
+      return 0;
     case BC_TNEW: case BC_TDUP: case BC_KSTR: case BC_KCDATA:
       *tok = XI_CF_REJ_ALLOC; *msg = "callee allocation/replacement rejected"; return 0;
     case BC_FNEW: case BC_UCLO:
@@ -449,13 +498,33 @@ static int xi_cf_meta_reject(const XICallSite *cs, GCproto *cpt, lua_State *L,
     cTValue *tv;
     if (slot >= 256u) continue;
     tv = &L->base[slot];
-    if (tvistab(tv) && tabref(tabV(tv)->metatable) != NULL) {
-      *tok = XI_CF_REJ_METAMETHOD;
-      return 1;
+    if (tvistab(tv)) {
+      GCtab *mt = tabref(tabV(tv)->metatable);
+      if (mt != NULL) {
+	const TValue *mode = lj_meta_fastg(G(L), mt, MM_mode);
+	if (mode && tvisstr(mode)) {
+	  const char *p = strVdata(mode);
+	  while (*p) {
+	    if (*p == 'k' || *p == 'v') {
+	      *tok = XI_CF_REJ_WEAK_GC;
+	      return 1;
+	    }
+	    p++;
+	  }
+	}
+	*tok = XI_CF_REJ_METAMETHOD;
+	return 1;
+      }
     }
-    if (tvisudata(tv) && gcref(udataV(tv)->metatable) != NULL) {
-      *tok = XI_CF_REJ_METAMETHOD;
-      return 1;
+    if (tvisudata(tv)) {
+      GCtab *mt = tabref(udataV(tv)->metatable);
+      if (mt != NULL) {
+	if (lj_meta_fastg(G(L), mt, MM_gc) != NULL)
+	  *tok = XI_CF_REJ_WEAK_GC;
+	else
+	  *tok = XI_CF_REJ_METAMETHOD;
+	return 1;
+      }
     }
   }
   return 0;

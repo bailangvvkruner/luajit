@@ -2368,6 +2368,17 @@ void lj_record_ins(jit_State *J)
      (MSize)((char *)pc - (char *)J->bc_min) >= J->bc_extent)
     lj_trace_err(J, LJ_TRERR_LLEAVE);
 
+  /* Per-bytecode volatile hookmask guard for XI callframe traces. Bind the
+  ** guard to an exact pre-instruction exit snapshot so a hook becoming active
+  ** (or erroring) exits to the interpreter at this bytecode, which runs the
+  ** hook and then the instruction once. Non-XI traces are unchanged.
+  */
+  if (J->xi_callframe) {
+    J->mergesnap = 0;
+    lj_snap_add(J);
+    lj_record_emit_checkhook_guard(J);
+  }
+
 #ifdef LUA_USE_ASSERT
   rec_check_slots(J);
   rec_check_ir(J);
@@ -3029,7 +3040,6 @@ static const BCIns *rec_setup_root(jit_State *J)
 ** standard recorder and the XI loop builder so their hook masks never diverge.
 ** Callers must ensure a valid guard exit snapshot already exists.
 */
-#ifdef LUAJIT_ENABLE_CHECKHOOK
 void lj_record_emit_checkhook_guard(jit_State *J)
 {
   TRef tr = emitir(IRT(IR_XLOAD, IRT_U8),
@@ -3037,9 +3047,6 @@ void lj_record_emit_checkhook_guard(jit_State *J)
   tr = emitir(IRTI(IR_BAND), tr, lj_ir_kint(J, (LUA_MASKLINE|LUA_MASKCOUNT)));
   emitir(IRTGI(IR_EQ), tr, lj_ir_kint(J, 0));
 }
-#else
-void lj_record_emit_checkhook_guard(jit_State *J) { UNUSED(J); }
-#endif
 
 /* Setup for recording a new trace. */
 void lj_record_setup(jit_State *J)

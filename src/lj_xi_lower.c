@@ -6031,7 +6031,7 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			  dop[i] == XI_OP_MOV))
       local[i] = 1;
     else if (dkind[i] == 2 && dop[i] == XI_OP_PARAM &&
-		     (xi->nloops == 1 || xi->version == LXIR_VERSION_V5) &&
+		     xi->nloops == 1 &&
 		     dimm[i] < xi->numparams &&
 		     (preq_calc[dimm[i]] & XI_PREQ_TAB) != 0)
       local[i] = 1;
