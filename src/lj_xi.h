@@ -282,9 +282,22 @@ typedef struct XICallFrameReq {
 ** byte-identical re-dump. It never activates M11 entry execution.
 */
 #define XI_F_M11_VERIFIED	16u
+/* M11-S2 runtime-only whole-function entry opt-in marker. Distinct from the
+** M11-S1 marker/registry mode; never serialized and never trusted from a
+** blob; only set together with a live M11-S2 metadata registry entry.
+*/
+#define XI_F_M11S2_ENTRY	32u
+/* M11-S2 verifier-only sidecar provenance allowance. Set in memory only after
+** a successful S2 compile/opt-in, never serialized and never trusted from a
+** blob. Successful preload clears XI_F_M11S2_ENTRY (and S1 entry if present)
+** and its registry; this bit may remain solely so an in-memory S2 sidecar can
+** still be re-dumped byte-identically. It never activates entry execution.
+*/
+#define XI_F_M11S2_VERIFIED	64u
 
-/* -- M11-S1 verifier-derived per-frame execution metadata (runtime only). -- */
+/* -- M11-S1 / M11-S2 verifier-derived per-frame metadata (runtime only). -- */
 #define XI_M11_META_MAGIC	0x4d31314du	/* "M11M" */
+#define XI_M11S2_META_MAGIC	0x4d53324du	/* "MS2M" */
 #define XI_M11_MAX_DEFS		1024u
 #define XI_M11_MAX_PHIS		256u
 
@@ -295,6 +308,11 @@ typedef struct XICallFrameReq {
 #define XI_M11_G_META		0x0008u	/* table must have no metatable */
 #define XI_M11_G_EXIST		0x0010u	/* store target slot must already exist */
 #define XI_M11_G_PRIM		0x0020u	/* equality operands must be primitives */
+#define XI_M11_G_STR		0x0040u	/* validated string constant/key index */
+#define XI_M11_G_STRKEY		0x0080u	/* dynamic key guard admits strings */
+#define XI_M11_G_STRCMP		0x0100u	/* ordered operands: both numbers or both strings */
+#define XI_M11_G_SCALARVAL	0x0200u	/* table store value: numeric/boolean/nil scalar */
+#define XI_M11_G_UPVAL		0x0400u	/* validated read-only upvalue index */
 
 #define XI_M11_FX_NONE		0u
 #define XI_M11_FX_TABLE_STORE	1u	/* existing-slot raw write */
@@ -391,8 +409,12 @@ LJ_FUNC int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
 				    char *err, size_t errsz);
 LJ_FUNC int lj_xi_compile_m11_proto(lua_State *L, GCproto *pt, LXIR **out,
 				    char *err, size_t errsz);
+LJ_FUNC int lj_xi_compile_m11s2_proto(lua_State *L, GCproto *pt, LXIR **out,
+				     char *err, size_t errsz);
 LJ_FUNC int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 			     XIM11Meta *meta, char *err, size_t errsz);
+LJ_FUNC int lj_xi_m11s2_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+			      XIM11Meta *meta, char *err, size_t errsz);
 LJ_FUNC uint64_t lj_xi_proto_fingerprint(lua_State *L, GCproto *pt);
 LJ_FUNC int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			 char *err, size_t errsz);
