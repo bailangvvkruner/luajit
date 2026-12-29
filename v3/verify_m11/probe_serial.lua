@@ -86,6 +86,33 @@ local function pcall_capture(f, ...)
   return "ERR:" .. L.norm_addr(r[2])
 end
 
+local ENTRY_KEYS = {
+  "compiled", "rejected", "executed", "deopts",
+  "guard_failures", "replays", "declined",
+}
+
+local function entry_zero_all(d)
+  for _, k in ipairs(ENTRY_KEYS) do
+    if (d[k] or 0) ~= 0 then return false end
+  end
+  return true
+end
+
+local function entry_exact(d, want)
+  for _, k in ipairs(ENTRY_KEYS) do
+    if (d[k] or 0) ~= (want[k] or 0) then return false end
+  end
+  return true
+end
+
+local function entry_fields(d)
+  local parts = {}
+  for _, k in ipairs(ENTRY_KEYS) do
+    parts[#parts + 1] = k .. "=" .. tostring(d[k] or 0)
+  end
+  return table.concat(parts, ",")
+end
+
 local function mutate_byte(s, pos, x)
   if type(s) ~= "string" or pos < 1 or pos > #s then return s end
   local b = s:byte(pos)
@@ -255,6 +282,12 @@ L.guard(probe, "same_blob_preload_boundary", function()
       meta.okp = okp; meta.rp = rp; meta.perr = perr
       local blob2, derr2 = L.xi.dump(f)
       meta.blob2 = blob2; meta.derr2 = derr2
+      meta.hdr2 = blob_header(blob2)
+      -- Immediately verify legacy original bytecode runs with zero entry deltas.
+      local e2 = L.entry_stats()
+      meta.post_sem = pcall_capture(f, { 5 }, 2)
+      local e3 = L.entry_stats()
+      meta.post_d = L.stats_delta(e3, e2)
       -- Fresh function preload must not activate entry.
       local g = fresh_fn("p10_same_blob_fresh", SRC_V4)
       meta.g = g
@@ -265,6 +298,7 @@ L.guard(probe, "same_blob_preload_boundary", function()
       meta.fresh_sem = pcall_capture(g, tg, 4)
       local eg1 = L.entry_stats()
       local deg = L.stats_delta(eg1, eg0)
+      meta.fresh_d = deg
       meta.fresh_exec = deg.executed or 0
       meta.fresh_compiled = deg.compiled or 0
       return nil
@@ -278,17 +312,24 @@ L.guard(probe, "same_blob_preload_boundary", function()
   local h = meta.hdr
   local hdr_ok = h ~= nil and h.magic == "XIB1" and h.format == 2 and
                  h.version == 4 and h.lxflags == 0
+  local h2 = meta.hdr2
+  local hdr2_ok = h2 ~= nil and h2.magic == "XIB1" and h2.format == 2 and
+                  h2.version == 4 and h2.lxflags == 0
   local preload_ok = meta.okp == true and meta.rp == true
   local blob_unchanged = type(meta.blob) == "string" and
                          meta.blob2 == meta.blob
+  local post_sem_ok = meta.post_sem == "OK:3,7,3"
+  local post_zero = entry_zero_all(meta.post_d or {})
   local fresh_ok = meta.okgp == true and meta.rgp == true and
-                   meta.fresh_exec == 0 and meta.fresh_compiled == 0 and
+                   entry_zero_all(meta.fresh_d or {}) and
                    meta.fresh_sem == "OK:10,11,5"
   local d = dm.d_run.entry
-  local marker_retained = (d.executed or 0) > 0
-  local marker_cleared = (d.executed or 0) == 0
+  local d_zero = entry_zero_all(d)
+  local marker_retained = not d_zero or (d.executed or 0) > 0
+  local marker_cleared = d_zero
   local core_ok = dm.okc == true and dm.res == dm.f and sem_ok and hdr_ok and
-                  preload_ok and blob_unchanged and fresh_ok and
+                  hdr2_ok and preload_ok and blob_unchanged and fresh_ok and
+                  post_sem_ok and post_zero and
                   meta.pre_exec == 1 and meta.pre_sem == "OK:6,8,4"
   L.crit(probe, "P9", "same_blob_preload_fresh_no_activation", core_ok,
     "okc=" .. tostring(dm.okc) .. ";sem=" .. tostring(sem_ok) ..
@@ -298,6 +339,7 @@ L.guard(probe, "same_blob_preload_boundary", function()
     ";pre_exec=" .. tostring(meta.pre_exec) ..
     ";fresh_exec=" .. tostring(meta.fresh_exec) ..
     ";fresh_compiled=" .. tostring(meta.fresh_compiled) ..
+    ";fresh_d=" .. entry_fields(meta.fresh_d or {}) ..
     ";perr=" .. tostring(meta.perr) .. ";gperr=" .. tostring(meta.gperr))
   L.crit(probe, "P9", "same_blob_preload_clears_existing_marker",
     core_ok and marker_cleared,
@@ -306,6 +348,10 @@ L.guard(probe, "same_blob_preload_boundary", function()
     ";marker_retained=" .. tostring(marker_retained) ..
     ";pre_exec=" .. tostring(meta.pre_exec) ..
     ";post_preload_exec=" .. tostring(d.executed or 0) ..
+    ";post_d_run=" .. entry_fields(d) ..
+    ";post_sem=" .. tostring(meta.post_sem) ..
+    ";post_sem_zero=" .. tostring(post_zero) ..
+    ";hdr2=" .. L.enc(hdr_str(h2)) ..
     ";post_blob_eq=" .. tostring(blob_unchanged) ..
     ";fresh_exec=" .. tostring(meta.fresh_exec) ..
     ";preload_ok=" .. tostring(preload_ok) .. ";sem=" .. tostring(sem_ok))
@@ -313,12 +359,286 @@ L.guard(probe, "same_blob_preload_boundary", function()
     "preload_ok=" .. tostring(preload_ok) ..
     "|rp=" .. tostring(meta.rp) ..
     "|blob_eq=" .. tostring(blob_unchanged) ..
+    "|hdr2=" .. L.enc(hdr_str(h2)) ..
     "|pre_exec=" .. tostring(meta.pre_exec) ..
     "|post_exec=" .. tostring(d.executed or 0) ..
+    "|post_zero=" .. tostring(d_zero) ..
+    "|post_sem=" .. L.enc(tostring(meta.post_sem)) ..
     "|marker_retained=" .. tostring(marker_retained) ..
     "|fresh_preload=" .. tostring(meta.rgp) ..
     "|fresh_exec=" .. tostring(meta.fresh_exec) ..
     "|fresh_compiled=" .. tostring(meta.fresh_compiled))
+end)
+
+-- Adversarial M11 verifier-provenance bit checks:
+-- * serialized lxflags stays zero; mutated flags 8/16/24 cannot set bits;
+-- * VERIFIED alone never activates entry through direct/pcall/xpcall/coroutine
+--   or legacy compile/dump/selftest paths;
+-- * failed/truncated/mutated/v5 preloads preserve an existing active marker
+--   and registry (next call still executes exactly once, no declines);
+-- * re-opt-in after clear works once, is idempotent while active, and repeated
+--   clear/re-opt-in cycles do not expose stale markers or counter drift.
+L.guard(probe, "verified_bit_adversarial", function()
+  local meta = {}
+  local prepare = nil
+  if not L.is_oracle then
+    prepare = function(vals, _o1, dmeta)
+      local f = vals[1]
+      meta.f = f
+      local okc, res, cerr = L.compile_entry(f)
+      meta.okc = okc; meta.res = res; meta.cerr = cerr
+      L.record_compile(dmeta, f, okc, res, cerr)
+      local blob, derr = L.xi.dump(f)
+      meta.blob = blob; meta.derr = derr
+      meta.hdr = blob_header(blob)
+      if L.jit and type(L.jit.flush) == "function" then pcall(L.jit.flush) end
+      -- Confirm initial active marker and idempotent repeat opt-in.
+      local s0 = L.entry_stats()
+      local okci0, resci0, cerci0 = L.compile_entry(f)
+      local s1 = L.entry_stats()
+      meta.init_idem = okci0 and resci0 == f and
+                       entry_zero_all(L.stats_delta(s1, s0))
+      local c0 = L.entry_stats()
+      local init_sem = pcall_capture(f, { 5 }, 2)
+      local c1 = L.entry_stats()
+      local init_d = L.stats_delta(c1, c0)
+      meta.init_sem = init_sem
+      meta.init_active = entry_exact(init_d, { executed = 1 }) and
+                         init_sem == "OK:3,7,3"
+      -- Header mutations on a fresh target: lxflags 8, 16, 24 must reject,
+      -- leave bytecode/semantics untouched, and never activate M11 counters.
+      local hdr8 = blob:sub(1, 36) .. string.char(8, 0, 0, 0) .. blob:sub(41)
+      local hdr16 = blob:sub(1, 36) .. string.char(16, 0, 0, 0) .. blob:sub(41)
+      local hdr24 = blob:sub(1, 36) .. string.char(24, 0, 0, 0) .. blob:sub(41)
+      local hdr_muts = {
+        { "flags8", hdr8 },
+        { "flags16", hdr16 },
+        { "flags24", hdr24 },
+      }
+      local flags_fresh_ok = true
+      local flags_results = {}
+      for i = 1, #hdr_muts do
+        local name, bad = hdr_muts[i][1], hdr_muts[i][2]
+        local g = fresh_fn("p9_verified_flags_" .. name, SRC_V4)
+        local gd0 = string.dump(g)
+        local f0 = L.entry_stats()
+        local okp, rp, perr = pcall(L.xi.preload, g, bad)
+        local f1 = L.entry_stats()
+        local rejected = okp and (rp == nil or rp == false) and
+                         type(perr) == "string" and #perr > 0
+        local gd1 = string.dump(g)
+        local sem_bad = pcall_capture(g, { 5 }, 2)
+        local f2 = L.entry_stats()
+        local no_act = entry_zero_all(L.stats_delta(f1, f0)) and
+                       entry_zero_all(L.stats_delta(f2, f1))
+        local vok, vrp = pcall(L.xi.preload, g, blob)
+        local gd2 = string.dump(g)
+        local sem_valid = pcall_capture(g, { 5 }, 2)
+        local f3 = L.entry_stats()
+        local valid_ok = vok and vrp == true and gd2 == gd0 and
+                         entry_zero_all(L.stats_delta(f3, f2)) and
+                         sem_valid == "OK:3,7,3"
+        local ok_case = rejected and gd1 == gd0 and no_act and
+                        sem_bad == "OK:3,7,3" and valid_ok
+        if not ok_case then flags_fresh_ok = false end
+        flags_results[#flags_results + 1] = name .. "=" .. tostring(ok_case) ..
+          "(" .. L.safe(L.norm_addr(tostring(perr or rp or ""))) .. ")"
+      end
+      meta.flags_fresh_ok = flags_fresh_ok
+      meta.flags_results = table.concat(flags_results, ";")
+      -- Failed/truncated/mutated/v5 preload onto active f must reject and
+      -- preserve the existing marker + registry: the next call executes M11
+      -- exactly once with no decline/deopt/reject/replay counters.
+      local v5f = fresh_fn("p9_verified_v5", SRC_V5)
+      local v5ok = false
+      local v5blob = nil
+      if L.xi_jit and type(L.xi_jit.compile_callframe) == "function" then
+        local oka, ra, ea = pcall(L.xi_jit.compile_callframe, v5f)
+        v5ok = oka and (ra == v5f or ra == true)
+        v5blob = select(1, L.xi.dump(v5f))
+      end
+      local failed = {
+        { "trunc", blob:sub(1, #blob - 1) },
+        { "mutbyte", mutate_byte(blob, 49, 0xFF) },
+        { "flags8", hdr8 },
+        { "flags16", hdr16 },
+        { "flags24", hdr24 },
+        { "zeros", string.rep("\0", 64) },
+      }
+      if v5ok and type(v5blob) == "string" then
+        failed[#failed + 1] = { "v5", v5blob }
+      end
+      local preserve_ok = v5ok and type(v5blob) == "string"
+      local preserve_results = {}
+      for i = 1, #failed do
+        local name, bad = failed[i][1], failed[i][2]
+        local b0 = L.entry_stats()
+        local okp, rp, perr = pcall(L.xi.preload, f, bad)
+        local b1 = L.entry_stats()
+        local rejected = okp and (rp == nil or rp == false) and
+                         type(perr) == "string" and #perr > 0
+        local preload_zero = entry_zero_all(L.stats_delta(b1, b0))
+        local c0 = L.entry_stats()
+        local sem = pcall_capture(f, { 5 }, 2)
+        local c1 = L.entry_stats()
+        local de = L.stats_delta(c1, c0)
+        local still_active = entry_exact(de, { executed = 1 }) and
+                             sem == "OK:3,7,3"
+        local ok_case = rejected and preload_zero and still_active
+        if not ok_case then preserve_ok = false end
+        preserve_results[#preserve_results + 1] = name .. "=" ..
+          tostring(ok_case) ..
+          "(" .. L.safe(L.norm_addr(tostring(perr or rp or ""))) .. ")"
+      end
+      meta.preserve_ok = preserve_ok
+      meta.preserve_results = table.concat(preserve_results, ";")
+      -- Same-blob preload now clears active marker/registry; re-dump stays
+      -- byte-identical with serialized flags zero.
+      local sb0 = L.entry_stats()
+      local oksb, rsb, esb = pcall(L.xi.preload, f, blob)
+      local sb1 = L.entry_stats()
+      local sem_after = pcall_capture(f, { 5 }, 2)
+      local sb2 = L.entry_stats()
+      local after_blob = select(1, L.xi.dump(f))
+      local after_h = blob_header(after_blob)
+      meta.clear_ok = oksb and rsb == true and
+        entry_zero_all(L.stats_delta(sb1, sb0)) and
+        entry_zero_all(L.stats_delta(sb2, sb1)) and
+        sem_after == "OK:3,7,3" and after_blob == blob and
+        after_h ~= nil and after_h.lxflags == 0
+      meta.clear_err = esb
+      meta.after_hdr = after_h
+      -- Repeated clear/re-opt-in cycles. f starts cleared here.
+      local cycles = 4
+      local cycles_ok = true
+      local cycle_detail = {}
+      for cyc = 1, cycles do
+        local o0 = L.entry_stats()
+        local okco, resco, cerco = L.compile_entry(f)
+        local o1 = L.entry_stats()
+        local opt_once = okco and resco == f and
+                         entry_exact(L.stats_delta(o1, o0), { compiled = 1 })
+        local r0 = L.entry_stats()
+        local sem_act = pcall_capture(f, { 5 }, 2)
+        local r1 = L.entry_stats()
+        local act_ok = entry_exact(L.stats_delta(r1, r0), { executed = 1 }) and
+                       sem_act == "OK:3,7,3"
+        local i0 = L.entry_stats()
+        local okci, resci, cerci = L.compile_entry(f)
+        local i1 = L.entry_stats()
+        local idem_ok = okci and resci == f and
+                        entry_zero_all(L.stats_delta(i1, i0))
+        local blob_pre, derr_pre = L.xi.dump(f)
+        local hpre = blob_header(blob_pre)
+        local p0 = L.entry_stats()
+        local okp, rp, perr = pcall(L.xi.preload, f, blob)
+        local p1 = L.entry_stats()
+        local blob_post, derr_post = L.xi.dump(f)
+        local hpost = blob_header(blob_post)
+        -- VERIFIED alone retained in memory: direct/pcall/xpcall/coroutine
+        -- must execute legacy original bytecode with zero entry deltas.
+        local z0 = L.entry_stats()
+        local sd = pcall_capture(f, { 5 }, 2)
+        local sp = pcall_capture(f, { 5 }, 4)
+        local sx_ok, sx_a, sx_b, sx_c = xpcall(function()
+          return f({ 5 }, 2)
+        end, function(e) return e end)
+        local co = coroutine.create(f)
+        local cok, ca, cb, cc = coroutine.resume(co, { 5 }, 2)
+        local z1 = L.entry_stats()
+        local clear_ok = okp and rp == true and
+          entry_zero_all(L.stats_delta(p1, p0)) and
+          blob_post == blob and hpre ~= nil and hpre.lxflags == 0 and
+          hpost ~= nil and hpost.lxflags == 0 and
+          sd == "OK:3,7,3" and sp == "OK:10,9,5" and
+          sx_ok and sx_a == 3 and sx_b == 7 and sx_c == 3 and
+          cok and ca == 3 and cb == 7 and cc == 3 and
+          entry_zero_all(L.stats_delta(z1, z0))
+        local cyc_ok = opt_once and act_ok and idem_ok and clear_ok
+        if not cyc_ok then cycles_ok = false end
+        cycle_detail[#cycle_detail + 1] = "c" .. cyc .. "=" ..
+          tostring(cyc_ok) .. "(o=" .. tostring(opt_once) ..
+          ",a=" .. tostring(act_ok) .. ",i=" .. tostring(idem_ok) ..
+          ",cl=" .. tostring(clear_ok) .. ")"
+        if L.jit and type(L.jit.flush) == "function" then pcall(L.jit.flush) end
+      end
+      meta.cycles_ok = cycles_ok
+      meta.cycle_detail = table.concat(cycle_detail, ";")
+      -- f is left cleared after the last cycle. Legacy compile/dump/selftest
+      -- paths must still work without activating M11 entry counters.
+      local l0 = L.entry_stats()
+      local okw, wrap, werr = pcall(L.xi.compile, f)
+      local wrap_sem = "NOWRAP"
+      if okw and type(wrap) == "function" then
+        local wt = { 5 }
+        local wa, wb, wc = wrap(wt, 2)
+        wrap_sem = tostring(wa) .. "," .. tostring(wb) .. "," ..
+                   tostring(wc) .. "/" .. tostring(wt[1])
+      end
+      local okdump, d2, derr3 = pcall(L.xi.dump, f)
+      local sel = false
+      if type(L.xi._verify_selftest) == "function" then
+        local oks, sv = pcall(L.xi._verify_selftest)
+        sel = oks and sv == true
+      end
+      local l1 = L.entry_stats()
+      local legacy_ok = okw and type(wrap) == "function" and
+                         wrap_sem == "3,7,3/7" and okdump and d2 == blob and
+                         sel and entry_zero_all(L.stats_delta(l1, l0))
+      meta.legacy_ok = legacy_ok
+      meta.legacy_sem = wrap_sem
+      meta.legacy_selftest = sel
+      meta.legacy_err = werr or derr3
+      return nil
+    end
+  end
+  local o1, o2, dm = L.dual_run(probe, "p9_verified_bit_adversarial", SRC_V4,
+                                v4_runner, prepare)
+  L.sem(probe, "verified_bit_runner", o2)
+  if L.is_oracle then return end
+  local sem_ok = (o1 == o2)
+  local h = meta.hdr
+  local hdr_ok = h ~= nil and h.magic == "XIB1" and h.format == 2 and
+                 h.version == 4 and h.lxflags == 0
+  local d = dm.d_run.entry
+  local d_zero = entry_zero_all(d)
+  local base_ok = dm.okc == true and dm.res == dm.f and dm.cerr == "identity" and
+                  sem_ok and hdr_ok and meta.init_idem and meta.init_active
+  L.crit(probe, "P9", "verified_bit_blob_flags_rejected",
+    base_ok and meta.flags_fresh_ok,
+    "base_ok=" .. tostring(base_ok) .. ";flags_fresh=" ..
+    tostring(meta.flags_fresh_ok) .. ";hdr=" .. L.enc(hdr_str(h)) ..
+    ";flags_results=" .. L.safe(tostring(meta.flags_results)) ..
+    ";err=" .. tostring(meta.cerr))
+  L.crit(probe, "P9", "verified_bit_failed_preload_preserves_marker",
+    base_ok and meta.preserve_ok,
+    "base_ok=" .. tostring(base_ok) .. ";preserve=" ..
+    tostring(meta.preserve_ok) .. ";results=" ..
+    L.safe(tostring(meta.preserve_results)) ..
+    ";init_sem=" .. tostring(meta.init_sem))
+  L.crit(probe, "P9", "verified_bit_cycles_legacy_no_entry",
+    base_ok and meta.clear_ok and meta.cycles_ok and meta.legacy_ok and
+    d_zero and sem_ok,
+    "base_ok=" .. tostring(base_ok) ..
+    ";clear=" .. tostring(meta.clear_ok) ..
+    ";cycles=" .. tostring(meta.cycles_ok) ..
+    ";legacy=" .. tostring(meta.legacy_ok) ..
+    ";d_run_zero=" .. tostring(d_zero) ..
+    ";d_run=" .. entry_fields(d) ..
+    ";after_hdr=" .. L.enc(hdr_str(meta.after_hdr)) ..
+    ";cycle_detail=" .. L.safe(tostring(meta.cycle_detail)) ..
+    ";legacy_sem=" .. L.safe(tostring(meta.legacy_sem)) ..
+    ";legacy_selftest=" .. tostring(meta.legacy_selftest) ..
+    ";clear_err=" .. tostring(meta.clear_err) ..
+    ";legacy_err=" .. tostring(meta.legacy_err))
+  L.sem(probe, "candonly_verified_bit",
+    "flags_fresh=" .. tostring(meta.flags_fresh_ok) ..
+    "|preserve=" .. tostring(meta.preserve_ok) ..
+    "|clear=" .. tostring(meta.clear_ok) ..
+    "|cycles=" .. tostring(meta.cycles_ok) ..
+    "|legacy=" .. tostring(meta.legacy_ok) ..
+    "|d_run_zero=" .. tostring(d_zero) ..
+    "|hdr=" .. L.enc(hdr_str(meta.after_hdr)))
 end)
 
 -- Legacy v5 callframe blob (M10) remains byte-compatible format-3/version-5
