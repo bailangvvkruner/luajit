@@ -856,7 +856,7 @@ static int xi_cf_meta_reject(const XICallSite *cs, GCproto *cpt, lua_State *L,
 
 static int xi_cf_scope_reject(lua_State *L, GCproto *pt, GCfunc *fn,
 			      GCfunc *cfn, const XICallSite *cs,
-			      BCReg callbase, uint32_t *tok)
+			      BCReg callbase, uint32_t *tok, int at_entry)
 {
   uint32_t k;
   int check_mt;
@@ -875,11 +875,16 @@ static int xi_cf_scope_reject(lua_State *L, GCproto *pt, GCfunc *fn,
 					 xi_cf_uset_mask_proto(L, funcproto(cfn)), tok))
     return 1;
   if (xi_cf_param_uset_reject(L, pt, 0, tok)) return 1;
-  if (cfn && xi_cf_param_uset_reject(L, funcproto(cfn),
-				     (uint32_t)callbase + 1u + LJ_FR2, tok))
-    return 1;
-  if (xi_cf_meta_reject(cs, cfn ? funcproto(cfn) : NULL, L, callbase, tok))
-    return 1;
+  /* At function entry the call-site argument slots in this frame have not
+  ** been evaluated yet. Only checks over parameters, upvalues and store
+  ** targets are meaningful until the call executes. */
+  if (!at_entry) {
+    if (cfn && xi_cf_param_uset_reject(L, funcproto(cfn),
+				       (uint32_t)callbase + 1u + LJ_FR2, tok))
+      return 1;
+    if (xi_cf_meta_reject(cs, cfn ? funcproto(cfn) : NULL, L, callbase, tok))
+      return 1;
+  }
   return 0;
 }
 
@@ -1718,12 +1723,51 @@ static int xi_cf_root_blocked(jit_State *J, LXIR *xi)
   fn = J->fn;
   cfn = xi_cf_resolve_fn(J->L, fn, J->pt, cs->call_srcpc, &dummy);
   callbase = (uint32_t)bc_a(lj_xi_norm_bc(J->L, J->pt, cs->call_srcpc));
-  if (xi_cf_scope_reject(J->L, J->pt, fn, cfn, cs, callbase, &tok)) {
+  if (xi_cf_scope_reject(J->L, J->pt, fn, cfn, cs, callbase, &tok, 0)) {
     xi_jit_stats.callframe_rejects++;
     xi_jit_stats.last_reject_token = tok;
     return 1;
   }
   return 0;
+}
+
+void lj_xi_callframe_entry_guard(lua_State *L, TValue *base)
+{
+  GCfunc *fn, *cfn;
+  GCproto *pt;
+  LXIR *xi;
+  const XICallSite *cs;
+  BCReg callbase;
+  uint32_t tok = XI_CF_REJ_NONE, dummy, uv;
+  if (!L || !base) return;
+  L->base = base;
+  fn = curr_func(L);
+  if (!fn || !isluafunc(fn)) return;
+  pt = funcproto(fn);
+  xi = proto_xi(pt);
+  if (!xi || xi->magic != LXIR_MAGIC || xi->size < sizeof(LXIR) ||
+      !xi_is_callframe(xi) || xi->flags != XI_F_CALLFRAME ||
+      xi->ncallsites != 1u || xi->off_callsites >= xi->size ||
+      xi->off_callsites > (uint32_t)xi->size - sizeof(XICallSite))
+    return;
+  cs = xi_callsites(xi);
+  if (cs->call_srcpc >= pt->sizebc) return;
+  {
+    BCIns cins = lj_xi_norm_bc(L, pt, cs->call_srcpc);
+    if (bc_op(cins) != BC_CALL) return;
+    callbase = (BCReg)bc_a(cins);
+  }
+  cfn = xi_cf_resolve_fn(L, fn, pt, cs->call_srcpc, &uv);
+  (void)dummy;
+  if (xi_cf_scope_reject(L, pt, fn, cfn, cs, callbase, &tok, 1)) {
+    xi_jit_stats.callframe_rejects++;
+    xi_jit_stats.last_reject_token = tok;
+    pt->flags |= PROTO_NOJIT;
+#if LJ_HASJIT
+    if (pt->trace)
+      lj_trace_flushproto(G(L), pt);
+#endif
+  }
 }
 
 void lj_xi_callframe_before_call(jit_State *J, uint32_t func, int32_t nargs)
@@ -1769,7 +1813,7 @@ void lj_xi_callframe_before_call(jit_State *J, uint32_t func, int32_t nargs)
 	  cxi->flags != XI_F_CALLFRAME || cxi->ncallsites != 0u) {
 	tok = XI_CF_REJ_CALLEE_UNVERIFIED;
       } else if (xi_cf_scope_reject(J->L, J->pt, J->fn, cfn, cs,
-				     (BCReg)func, &tok)) {
+				     (BCReg)func, &tok, 0)) {
 	/* tok set */
       }
     }
@@ -3945,6 +3989,11 @@ int lj_xi_jit_record_loop(jit_State *J)
 
 #else  /* !LJ_HASJIT */
 
+void lj_xi_callframe_entry_guard(lua_State *L, TValue *base)
+{
+  UNUSED(L);
+  UNUSED(base);
+}
 void lj_xi_jit_trace_stopped(struct jit_State *J) { UNUSED(J); }
 void lj_xi_jit_trace_aborted(struct jit_State *J) { UNUSED(J); }
 int lj_xi_jit_side_blocked(struct jit_State *J) { UNUSED(J); return 0; }
