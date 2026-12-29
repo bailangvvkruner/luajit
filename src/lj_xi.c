@@ -1500,14 +1500,21 @@ static int xi_m11_meta_preflight(const LXIR *xi, const XIM11Meta *meta,
   }
   for (i = 0; i < xi->nblocks; i++) {
     const XIBlock *bl = &blocks[i];
+    uint32_t e;
     if (bl->first_insn > xi->ninsns ||
 	bl->ninsns > xi->ninsns - bl->first_insn ||
+	bl->first_pred > xi->npreds ||
+	bl->npreds > xi->npreds - bl->first_pred ||
 	bl->nphis > XI_M11_MAX_PHIS ||
-	(uint64_t)bl->first_phi + bl->nphis > xi->nphis)
+	(uint64_t)bl->first_phi + bl->nphis > xi->nphis ||
+	bl->nsucc > 2)
       return 0;
+    for (e = 0; e < bl->nsucc; e++)
+      if (bl->succ[e] >= xi->nblocks) return 0;
     for (j = 0; j < bl->nphis; j++) {
       const XIPhi *p = &phis[bl->first_phi + j];
       if (p->def >= xi->ndefs || p->slot >= xi->framesize ||
+	  ds[p->def].slot != p->slot || ds[p->def].nslots != 1 ||
 	  p->nargs != bl->npreds ||
 	  p->arg_first > xi->nphiargs ||
 	  (uint64_t)p->nargs > xi->nphiargs - p->arg_first)
@@ -1600,6 +1607,12 @@ static int xi_m11_meta_preflight(const LXIR *xi, const XIM11Meta *meta,
       }
       if (om->commit_pc != commit) return 0;
     }
+  }
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t e;
+    for (e = 0; e < bl->nsucc; e++)
+      if (bl->succ_pred[e] >= blocks[bl->succ[e]].npreds) return 0;
   }
   if (meta->neffects != neffects ||
       meta->first_effect_commit_pc != first_commit)
