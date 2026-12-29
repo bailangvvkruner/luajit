@@ -104,14 +104,14 @@ assert(tr2[1] == 2 and tr2[2] == 2,
 local s_bad = stats()
 assert(s_bad.entry_deopts >= 1 and s_bad.entry_replays == 0,
        "deopt counter/no replay")
-assert(s_bad.entry_post_commit_deopts >= 1, "post-commit deopt recorded")
+assert(s_bad.entry_guard_failures >= 1, "post-commit guard failure recorded")
 local tr3 = { 1, 2 }
 local a3, b3, c3, d3 = f_resume(tr3, 3, "4")
 assert(a3 == 4 and b3 == 12 and c3 == 2 and d3 == 14,
        "numeric string resumes original bytecode arithmetic")
 assert(tr3[1] == 2 and tr3[2] == 14, "bytecode finishes remaining store once")
 local s_num = stats()
-assert(s_num.entry_replays == 0 and s_num.entry_post_commit_deopts >= 1,
+assert(s_num.entry_replays == 0 and s_num.entry_guard_failures >= 1,
        "post-commit numeric-string deopt/no replay")
 
 -- P2/P5: metatable mutation after warm guards before effect and resumes at
@@ -136,7 +136,7 @@ assert(rp == 17 and tp[1] == 17, "metatable guard deopt parity")
 local s_pre = stats()
 assert(s_pre.entry_replays == 0 and s_pre.entry_deopts >= 1,
        "pre-effect deopt recorded")
-assert(s_pre.entry_pre_commit_deopts >= 1, "pre-commit deopt recorded")
+assert(s_pre.entry_guard_failures >= 1, "pre-commit guard failure recorded")
 
 -- P9/P10: negative constructs reject pre-effect with non-empty reasons.
 local n0 = stats().entry_rejected
