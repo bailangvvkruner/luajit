@@ -434,6 +434,9 @@ typedef struct jit_State {
   uint8_t retryrec;	/* Retry recording. */
   uint8_t xi_trace;	/* Current trace is an XI-built trace. */
   uint8_t xi_callframe;	/* Current trace is a v5 callframe trace. */
+  uint32_t xi_effect_epoch;	/* XI effect commit epoch (transient). */
+  GCproto *xi_effect_proto;	/* Proto of last committed XI effect. */
+  uint32_t xi_effect_pc;	/* Source PC of last committed XI effect. */
   void *xi_tmp;		/* Scratch allocation for XI trace builder. */
   size_t xi_tmpsz;	/* Size of XI trace builder scratch. */
 

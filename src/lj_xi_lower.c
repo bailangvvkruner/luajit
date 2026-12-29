@@ -5537,7 +5537,7 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
       if (cs->effect_class == XI_CF_FX_NONE) {
 	if (cs->effect_commit_pc != XI_NO_EFFECT_PC)
 	  return xi_vfail(&v, "bad v5 call-site effect pc");
-      } else if (cs->effect_commit_pc >= cs->callee_sizebc) {
+      } else if (cs->effect_commit_pc >= pt->sizebc) {
 	return xi_vfail(&v, "bad v5 call-site effect pc");
       }
     }
