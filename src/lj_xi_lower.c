@@ -6292,8 +6292,11 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   /* Transient flags are never serialized: lj_xi_ser.c verifies with flags
   ** cleared, then recomputes them via lj_xi_update_flags(). Nonzero flags
   ** must exactly match freshly derived eligibility and parameter-store bit. */
-  if ((xi->flags & ~XI_F_M11_ENTRY) != xi_expected_flags(L, pt, xi))
-    do { xi_vfail(&v, "bad JIT eligibility flag"); goto done; } while (0);
+  {
+    uint32_t flags = xi->flags & ~XI_F_M11_ENTRY;
+    if (flags != 0 && flags != xi_expected_flags(L, pt, xi))
+      do { xi_vfail(&v, "bad JIT eligibility flag"); goto done; } while (0);
+  }
   ok = 1;
 done:
   if (owner) lj_mem_freevec(G(L), owner, ndefs ? ndefs : 1, int32_t);

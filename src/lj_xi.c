@@ -1413,6 +1413,68 @@ static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
   return 1;
 }
 
+/* Fail-closed metadata preflight. Check the complete per-op effect/commit
+** ledger and PHI ranges against the verified IR before executing any op, so a
+** metadata mismatch can never occur after a committed effect. */
+static int xi_m11_meta_preflight(const LXIR *xi, const XIM11Meta *meta,
+				 const XIBlock *blocks, const XIInsn *insns,
+				 const XIPhi *phis, const uint32_t *phiargs,
+				 const XIM11OpMeta *ops)
+{
+  uint32_t i, j, k, neffects = 0, first_commit = XI_NO_EFFECT_PC;
+  if (xi->entry >= xi->nblocks || xi->ndefs > XI_M11_MAX_DEFS ||
+      xi->framesize > 255)
+    return 0;
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    if (bl->first_insn > xi->ninsns ||
+	bl->ninsns > xi->ninsns - bl->first_insn ||
+	bl->nphis > XI_M11_MAX_PHIS ||
+	(uint64_t)bl->first_phi + bl->nphis > xi->nphis)
+      return 0;
+    for (j = 0; j < bl->nphis; j++) {
+      const XIPhi *p = &phis[bl->first_phi + j];
+      if (p->def >= xi->ndefs || p->slot >= xi->framesize ||
+	  p->nargs != bl->npreds ||
+	  p->arg_first > xi->nphiargs ||
+	  (uint64_t)p->nargs > xi->nphiargs - p->arg_first)
+	return 0;
+      for (k = 0; k < p->nargs; k++)
+	if (phiargs[p->arg_first + k] >= xi->ndefs) return 0;
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      uint32_t idx = bl->first_insn + j;
+      const XIInsn *in = &insns[idx];
+      const XIM11OpMeta *om = &ops[idx];
+      uint32_t commit = XI_NO_EFFECT_PC;
+      if (om->op != in->op || om->srcpc != in->srcpc ||
+	  om->resume_pc != in->srcpc ||
+	  in->srcpc >= xi->proto_sizebc)
+	return 0;
+      if (in->op == XI_OP_TSETV || in->op == XI_OP_TSETB) {
+	if (om->effect_class != XI_M11_FX_TABLE_STORE ||
+	    in->srcpc + 1 >= xi->proto_sizebc)
+	  return 0;
+	commit = in->srcpc + 1;
+	if (neffects == 0 || commit < first_commit) first_commit = commit;
+	neffects++;
+      } else if (in->op == XI_OP_RET0 || in->op == XI_OP_RET1 ||
+		 in->op == XI_OP_RETN) {
+	if (om->effect_class != XI_M11_FX_RETURN ||
+	    om->resume_pc == 0 || om->resume_pc >= xi->proto_sizebc)
+	  return 0;
+      } else if (om->effect_class != XI_M11_FX_NONE) {
+	return 0;
+      }
+      if (om->commit_pc != commit) return 0;
+    }
+  }
+  if (meta->neffects != neffects ||
+      meta->first_effect_commit_pc != first_commit)
+    return 0;
+  return 1;
+}
+
 /* Core M11 interpreter over the real Lua frame. Returns -1 to decline before
 ** any XI effect (execute original bytecode from PC 1), or a positive exact
 ** source bytecode PC (1..sizebc-1) to resume in the current Lua frame:
@@ -1482,6 +1544,10 @@ int lj_xi_m11_entry(lua_State *L, TValue *base)
   ops = xi_m11_ops(meta);
   ndefs = xi->ndefs;
   framesize = xi->framesize;
+  if (!xi_m11_meta_preflight(xi, meta, blocks, insns, phis, phiargs, ops)) {
+    xi_m11_stats.declined++;
+    return XI_EXEC_ENTRY_FALLBACK;
+  }
   for (i = 0; i < ndefs; i++) setnilV(&vals[i]);
   for (i = 0; i < framesize; i++) setnilV(&slots[i]);
   for (i = 0; i < xi->numparams && i < framesize; i++)
@@ -1877,6 +1943,16 @@ static int xi_m11_optin_lua(lua_State *L)
       return 1;
     }
     err[0] = '\0';
+    {
+      char verr[160];
+      verr[0] = '\0';
+      if (!lj_xi_verify(L, pt, xi, verr, sizeof(verr))) {
+        char msg[200];
+        snprintf(msg, sizeof(msg), "M11 requires verified v4 LXIR: %s",
+                 verr[0] ? verr : "verification failed");
+        return xi_m11_reject_lua(L, msg);
+      }
+    }
     if (!xi_m11_attach_meta(L, pt, xi, err, sizeof(err))) {
       xi_m11_stats.rejected++;
       lua_pushnil(L);
