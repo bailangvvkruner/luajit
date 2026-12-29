@@ -36,15 +36,18 @@ historical candidate, which is tracked separately and fixed in the candidate.
 ## Baseline source invariance verification
 
 Verified from `/workspace/luajit3/wt_x64_m11` (read-only) against base commit
-`293fd6999b246aa85f3e309ac99ffcb38d109565`:
-`git diff --name-only 293fd699... e016b456... -- src/lj_parse.c src/lj_func.c`
-is empty. Both files are unchanged between base and candidate, and worktree
-hashes match both commits:
+`293fd6999b246aa85f3e309ac99ffcb38d109565`: for historical candidate
+`e016b456a754d34b3bf9334c4ace240d82555672` and replacement candidate
+`dcf692a200fa3dd1f01c529fa09c912f03152a9a` (tree
+`e00cf014a971d2074153f6ad27168f0dd4eac0e5`), `git diff --name-only 293fd699...
+<commit> -- src/lj_parse.c src/lj_func.c` is empty. Both files are unchanged
+between base and each candidate, and worktree hashes match all commits:
 
 - `src/lj_parse.c`: `963ff8e35187224735ba0d424cfdeb08c01e51d8fd0a9279b2748ca56c61378d`
 - `src/lj_func.c`: `5296cf5eae9fcb6ee5b78dbbb790bf6c43d26096cc6a7c75bd046d8de1ac31e9`
 
-Recorded in `coord/x64/m11_verify_logs/043_old_history_and_baseline_source_verify.log`.
+Recorded in `coord/x64/m11_verify_logs/043_old_history_and_baseline_source_verify.log`
+and `coord/x64/m11_verify_logs/048_new_candidate_baseline_source_hashes.log`.
 These files are outside M11 `ALLOWED_SOURCE_FILES`; verifier did not modify
 them, did not suppress candidate/runtime diagnostics, and does not claim
 combined ASan+UBSan PASS.
