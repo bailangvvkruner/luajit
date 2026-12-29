@@ -357,6 +357,7 @@ LJ_FUNC void lj_xi_jit_trace_stopped(struct jit_State *J);
 LJ_FUNC void lj_xi_jit_trace_aborted(struct jit_State *J);
 LJ_FUNC void lj_xi_callframe_before_call(struct jit_State *J,
 					 uint32_t func, int32_t nargs);
+LJ_FUNC void lj_xi_callframe_entry_guard(lua_State *L, TValue *base);
 LUALIB_API int luaopen_jit_xi(lua_State *L);
 
 #endif
