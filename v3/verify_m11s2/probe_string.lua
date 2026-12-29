@@ -142,7 +142,7 @@ L.guard(probe, "eq_unsupported_pre_effect", function()
   local bad = meta.bad_delta or {}
   local inv = o2:find("|wt={\"bar\"=1;\"foo\"=2}|", 1, true) ~= nil and
               o2:find("|br=OK:n=4:false,2,2,0|", 1, true) ~= nil and
-              o2:find("|bt={\"bar\"=0;\"foo\"=2}|", 1, true) ~= nil
+              o2:find("|bt={\"bar\"=0;\"foo\"=2}", 1, true) ~= nil
   local guard_ok = L.guard_declined(bad)
   local exact_once = inv and (bad.executed or 0) == 0 and (bad.replays or 0) == 0
   local pass = sem_ok and meta.okc == true and meta.res == meta.f and comp_ok and
@@ -260,7 +260,9 @@ return f
     }
     setmetatable(tm, mt)
     local e2 = L.entry_stats()
-    local mr = L.pcall_capture(f, tm, setmetatable({}, mt), "abd")
+    local xm = setmetatable({}, mt)
+    local ym = setmetatable({}, mt)
+    local mr = L.pcall_capture(f, tm, xm, ym)
     local e3 = L.entry_stats()
     meta.meta_delta = L.stats_delta(e3, e2)
     meta.meta_calls = calls

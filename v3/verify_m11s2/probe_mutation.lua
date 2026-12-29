@@ -211,7 +211,8 @@ L.guard(probe, "runtime_key_mutation", function()
   local guard_ok = L.guard_declined(md)
   local accounted = (d.executed or 0) + (d.deopts or 0) + (d.declined or 0)
   local pass = sem_ok and inv and meta.okc == true and meta.res == meta.f and comp_ok and
-               guard_ok and (d.executed or 0) >= 2 and accounted >= 4 and
+               guard_ok and (d.executed or 0) >= 2 and
+               (d.executed or 0) + (d.deopts or 0) + (d.declined or 0) >= 4 and
                (d.replays or 0) == 0 and (nd.replays or 0) == 0 and
                (md.replays or 0) == 0
   L.crit(probe, "S5", "runtime_key_mutation_guards_no_stale_key", pass,

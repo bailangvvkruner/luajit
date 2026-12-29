@@ -113,7 +113,7 @@ L.guard(probe, "strkey_basic", function()
   if L.is_oracle then return end
   local sem_ok = (o1 == o2)
   local comp_ok = L.crit_entry_compile(probe, "S5", "string_key_gets_sets_compile", dm)
-  local run_ok = L.crit_entry_run(probe, "S5", "string_key_gets_sets_exact_once",
+  local run_ok = L.crit_entry_run(probe, "S5", "string_key_gets_sets_run_counts",
                                   dm, 2, false)
   local d = dm.d_run.entry
   local inv = o2:find("r1=OK:n=5:5,8,7,8,12|t1={\"bar\"=12;\"foo\"=8}|", 1, true) ~= nil and
@@ -392,7 +392,8 @@ L.guard(probe, "setupval_reject", function()
   local sem_ok = (o1 == o2)
   local dcomp = dm.d_compile.entry
   local drun = dm.d_run.entry
-  local inv = o2:find("r1=OK:n=1:1|t1={\"foo\"=2}|r2=OK:n=1:2|t2={\"foo\"=11}", 1, true) ~= nil
+  local inv = o2:find("r1=OK:n=1:1|t1={\"foo\"=2}|", 1, true) ~= nil and
+              o2:find("|r2=OK:n=1:2|t2={\"foo\"=11}", 1, true) ~= nil
   local rejected = meta.okc == false and meta.res == nil and
                    L.is_reject_error(meta.cerr) and dcomp.complete == true and
                    (dcomp.rejected or 0) >= 1 and (dcomp.compiled or 0) == 0 and

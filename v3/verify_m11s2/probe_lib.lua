@@ -386,11 +386,25 @@ function M.entry_stats()
 end
 
 function M.stats_delta(a, b)
+  a = a or {}
+  b = b or {}
   local r = {}
+  local gaps = {}
   for _, k in ipairs({ "compiled", "rejected", "executed", "deopts",
                        "guard_failures", "replays", "declined" }) do
-    r[k] = (a[k] or 0) - (b[k] or 0)
+    if type(a[k]) == "number" and type(b[k]) == "number" then
+      r[k] = a[k] - b[k]
+    else
+      r[k] = 0
+      gaps[#gaps + 1] = "delta_" .. k
+    end
   end
+  r.available = (a.available == true) and (b.available == true)
+  r.complete = (a.complete == true) and (b.complete == true) and (#gaps == 0)
+  if not r.available then gaps[#gaps + 1] = "snapshot_unavailable" end
+  if not (a.complete == true) then gaps[#gaps + 1] = "snapshot_a_incomplete" end
+  if not (b.complete == true) then gaps[#gaps + 1] = "snapshot_b_incomplete" end
+  r.gaps = gaps
   return r
 end
 

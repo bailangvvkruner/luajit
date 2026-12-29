@@ -125,6 +125,8 @@ return f
       if K2 == K1 then K2 = K2 .. "2" end
       local N = 2 + rnd(3)
       local X = rnd(7) + 1
+      local Extra = pick_word()
+      local ExtraVal = 99
       src = string.format([[
 local function f(t, n, x)
   local i = 1
@@ -146,7 +148,7 @@ return f
         local t1 = { [K1] = 1, [K2] = 10 }
         local r1 = L.pcall_capture(f, t1, N, X)
         local s1 = L.stable(t1, {}, 0)
-        local t2 = { [K1] = N, [K2] = -X, [pick_word()] = 99 }
+        local t2 = { [K1] = N, [K2] = -X, [Extra] = ExtraVal }
         local r2 = L.pcall_capture(f, t2, 2, X + 1)
         local s2 = L.stable(t2, {}, 0)
         return "r1=" .. r1 .. "|s1=" .. s1 .. "|r2=" .. r2 .. "|s2=" .. s2
@@ -187,6 +189,7 @@ return f
       local U = 2 + rnd(8)
       local M = 2 + rnd(5)
       local T = pick_word()
+      local NewTag = pick_word() .. "X"
       src = string.format([[
 local up = %d
 local tag = "%s"
@@ -210,7 +213,7 @@ return f
         local idx2 = find_upvalue(f, "tag")
         local set2 = false
         if idx2 then
-          set2 = debug.setupvalue(f, idx2, pick_word() .. "X") ~= nil
+          set2 = debug.setupvalue(f, idx2, NewTag) ~= nil
         end
         local r3 = L.pcall_capture(f, 5)
         return "r1=" .. r1 .. "|set=" .. tostring(set_ok) .. "|r2=" .. r2 ..

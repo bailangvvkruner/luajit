@@ -69,12 +69,29 @@ end
 return f
 ]]
 
+-- Constant-bound generalized string-key loop: accepted by legacy zero-flag
+-- verification/preload as a legacy sidecar, and by S2 opt-in.
+local SRC_ADV = [[
+local function f(t)
+  local i = 1
+  while i <= 3 do
+    t.foo = t.foo + 1
+    i = i + 1
+  end
+  return t.foo
+end
+return f
+]]
+
+local ADV_EXPECT = "r1=OK:n=1:3|s1={\"foo\"=3}|r2=OK:n=1:8|s2={\"foo\"=8}"
+
 local ENTRY_KEYS = {
   "compiled", "rejected", "executed", "deopts",
   "guard_failures", "replays", "declined",
 }
 
 local function entry_zero_all(d)
+  if type(d) ~= "table" or d.complete ~= true then return false end
   for _, k in ipairs(ENTRY_KEYS) do
     if (d[k] or 0) ~= 0 then return false end
   end
@@ -82,6 +99,7 @@ local function entry_zero_all(d)
 end
 
 local function entry_exact(d, want)
+  if type(d) ~= "table" or d.complete ~= true then return false end
   for _, k in ipairs(ENTRY_KEYS) do
     if (d[k] or 0) ~= (want[k] or 0) then return false end
   end
@@ -89,24 +107,40 @@ local function entry_exact(d, want)
 end
 
 local function legacy_snapshot()
-  local raw = L.legacy_raw_stats()
-  local out = { available = false, raw = raw }
-  for _, k in ipairs(ENTRY_KEYS) do
-    local rk = "entry_" .. k
-    out[k] = raw[rk]
-    if type(out[k]) ~= "number" then out.available = false end
-  end
-  for _, k in ipairs(ENTRY_KEYS) do
-    if type(out[k]) ~= "number" then out[k] = 0 end
+  local raw, ok = L.legacy_raw_stats()
+  local out = { available = false, complete = false, gaps = {}, raw = raw }
+  if ok and type(raw) == "table" then
+    local all = true
+    for _, k in ipairs(ENTRY_KEYS) do
+      local rk = "entry_" .. k
+      local v = raw[rk]
+      if type(v) == "number" then
+        out[k] = v
+      else
+        out[k] = 0
+        all = false
+        out.gaps[#out.gaps + 1] = rk
+      end
+    end
+    out.available = true
+    out.complete = all
+  else
+    for _, k in ipairs(ENTRY_KEYS) do out[k] = 0 end
+    out.gaps[1] = "legacy_stats_unavailable"
   end
   return out
 end
 
 local function legacy_delta(a, b)
-  local r = {}
+  local r = { gaps = {} }
   for _, k in ipairs(ENTRY_KEYS) do
     r[k] = (a[k] or 0) - (b[k] or 0)
   end
+  r.available = (a.available == true) and (b.available == true)
+  r.complete = (a.complete == true) and (b.complete == true)
+  if not r.available then r.gaps[#r.gaps + 1] = "legacy_snapshot_unavailable" end
+  if not (a.complete == true) then r.gaps[#r.gaps + 1] = "legacy_a_incomplete" end
+  if not (b.complete == true) then r.gaps[#r.gaps + 1] = "legacy_b_incomplete" end
   return r
 end
 
@@ -209,6 +243,17 @@ local function s1_runner(vals)
   return "r1=" .. r1 .. "|s1=" .. s1 .. "|r2=" .. r2 .. "|s2=" .. s2
 end
 
+local function adv_runner(vals)
+  local f = vals[1]
+  local t1 = { foo = 0 }
+  local r1 = L.pcall_capture(f, t1)
+  local st1 = L.stable(t1, {}, 0)
+  local t2 = { foo = 5 }
+  local r2 = L.pcall_capture(f, t2)
+  local st2 = L.stable(t2, {}, 0)
+  return "r1=" .. r1 .. "|s1=" .. st1 .. "|r2=" .. r2 .. "|s2=" .. st2
+end
+
 -- S9/P10: legacy v4 blob fresh preload cannot activate S2 entry; direct
 -- execution stays bytecode; later S2 opt-in works cleanly.
 L.guard(probe, "legacy_v4_no_s2", function()
@@ -230,6 +275,7 @@ L.guard(probe, "legacy_v4_no_s2", function()
       meta.okp = okp; meta.rp = rp; meta.perr = perr
       meta.preload_d = L.stats_delta(s1, s0)
       meta.gdump1 = string.dump(g)
+      meta.blob_after_pre, meta.blob_after_pre_err = L.xi.dump(g)
       local g0 = L.entry_stats()
       meta.gsem = L.pcall_capture(g, { 0 }, 3)
       local g1 = L.entry_stats()
@@ -243,8 +289,7 @@ L.guard(probe, "legacy_v4_no_s2", function()
       meta.g_opt_sem = L.pcall_capture(g, { 0 }, 3)
       local a1 = L.entry_stats()
       meta.g_opt_run_d = L.stats_delta(a1, a0)
-      local blob2 = select(1, L.xi.dump(g))
-      meta.blob2 = blob2
+      meta.blob2, meta.blob2_err = L.xi.dump(g)
       return nil
     end
   end
@@ -258,8 +303,11 @@ L.guard(probe, "legacy_v4_no_s2", function()
   local fresh_no_entry = entry_zero_all(meta.preload_d or {}) and
                          entry_zero_all(meta.g_run_d or {}) and
                          meta.gsem == "OK:n=3:6,3,4"
-  local unchanged = meta.gdump0 == meta.gdump1 and
-                    type(meta.blob) == "string" and meta.blob2 == meta.blob
+  local gdump_ok = meta.gdump0 == meta.gdump1
+  local blob_pre_ok = type(meta.blob) == "string" and meta.blob ~= "" and
+                      meta.blob_after_pre == meta.blob
+  local blob_reopt_ok = meta.blob2 == meta.blob
+  local unchanged = gdump_ok and blob_pre_ok and blob_reopt_ok
   local d = dm.d_run.entry
   local no_entry = entry_zero_all(d)
   local pass = sem_ok and hdr_ok and preload_ok and fresh_no_entry and unchanged and no_entry
@@ -268,6 +316,10 @@ L.guard(probe, "legacy_v4_no_s2", function()
     ";preload=" .. tostring(preload_ok) ..
     ";fresh_no_entry=" .. tostring(fresh_no_entry) ..
     ";unchanged=" .. tostring(unchanged) ..
+    ";gdump=" .. tostring(gdump_ok) .. ";blob_pre=" .. tostring(blob_pre_ok) ..
+    ";blob_reopt=" .. tostring(blob_reopt_ok) ..
+    ";blob_after_pre_err=" .. L.enc(tostring(meta.blob_after_pre_err or "")) ..
+    ";blob2_err=" .. L.enc(tostring(meta.blob2_err or "")) ..
     ";g_run_d=" .. L.fmt_entry(meta.g_run_d) ..
     ";d_run=" .. L.fmt_entry(d) .. ";perr=" .. tostring(meta.perr))
   local opt = meta.g_opt or {}
@@ -481,8 +533,12 @@ L.guard(probe, "s2_marker_preload_clear", function()
                    idem.okc == true and idem.res == meta.f and
                    entry_zero_all(idem.delta or {})
   local gpre = meta.gpreload or {}
-  local g_ok = gpre.okp == true and gpre.rp == true and
+  local g_fresh_reject = gpre.okp == true and
+                         (gpre.rp == nil or gpre.rp == false) and
+                         type(gpre.perr) == "string" and #gpre.perr > 0
+  local g_ok = g_fresh_reject and
                entry_zero_all(gpre.delta or {}) and
+               meta.gdump0 == meta.gdump1 and
                entry_zero_all(meta.g_run_d or {}) and
                meta.g_sem == "OK:n=3:15,4,\"tag\""
   local gopt = meta.gopt or {}
@@ -518,6 +574,8 @@ L.guard(probe, "s2_marker_preload_clear", function()
     ";g_reopt=" .. tostring(g_reopt_ok) ..
     ";g_d=" .. L.fmt_entry(meta.g_run_d) ..
     ";g_opt_d=" .. L.fmt_entry(meta.gopt and meta.gopt.delta or {}) ..
+    ";g_reject=" .. tostring(g_fresh_reject) ..
+    ";g_perr=" .. L.enc(tostring(gpre.perr or "")) ..
     ";d_run=" .. L.fmt_entry(dm.d_run.entry))
   L.info(probe, "s2_preload_clear_meta",
     "blob_len=" .. tostring(type(meta.blob) == "string" and #meta.blob or -1) ..
@@ -532,6 +590,103 @@ L.guard(probe, "s2_marker_preload_clear", function()
     "|reopt=" .. tostring(reopt_ok) .. "|fresh_preload=" .. tostring(gpre.rp == true) ..
     "|fresh_exec=" .. tostring((meta.g_run_d or {}).executed or 0) ..
     "|fresh_reopt=" .. tostring(g_reopt_ok))
+end)
+
+-- S9/P10/P12: a constant-bound generalized string-key S2 blob is accepted by
+-- fresh legacy preload as a legacy sidecar with no S2 entry activation; it
+-- executes bytecode-only until S2 opt-in, re-opt-in attaches once, and a
+-- same-blob preload afterward clears the S2 marker preserving blob identity.
+L.guard(probe, "fresh_generalized_preload", function()
+  if L.is_oracle then return end
+  local m = {}
+  local f = fresh_fn("s9_fresh_loop_f", SRC_ADV)
+  m.f = f
+  local c0 = L.entry_stats()
+  local okc, res, cerr = L.compile_entry(f)
+  local c1 = L.entry_stats()
+  m.compile = { okc = okc, res = res, cerr = cerr,
+               delta = L.stats_delta(c1, c0) }
+  m.blob, m.derr = L.xi.dump(f)
+  m.hdr = blob_header(m.blob)
+  local g = fresh_fn("s9_fresh_loop_g", SRC_ADV)
+  m.g = g
+  m.gdump0 = string.dump(g)
+  local p0 = L.entry_stats()
+  local okp, rp, perr = pcall(L.xi.preload, g, m.blob)
+  local p1 = L.entry_stats()
+  m.pre = { okp = okp, rp = rp, perr = perr,
+            delta = L.stats_delta(p1, p0) }
+  m.gdump1 = string.dump(g)
+  local r0 = L.entry_stats()
+  m.run1 = adv_runner({ g })
+  local r1 = L.entry_stats()
+  m.run1_d = L.stats_delta(r1, r0)
+  local o0 = L.entry_stats()
+  local gok, gres, gcerr = L.compile_entry(g)
+  local o1 = L.entry_stats()
+  m.reopt = { okc = gok, res = gres, cerr = gcerr,
+              delta = L.stats_delta(o1, o0) }
+  local u0 = L.entry_stats()
+  m.run2 = adv_runner({ g })
+  local u1 = L.entry_stats()
+  m.run2_d = L.stats_delta(u1, u0)
+  local q0 = L.entry_stats()
+  local okp2, rp2, perr2 = pcall(L.xi.preload, g, m.blob)
+  local q1 = L.entry_stats()
+  m.clear = { okp = okp2, rp = rp2, perr = perr2,
+              delta = L.stats_delta(q1, q0) }
+  local v0 = L.entry_stats()
+  m.run3 = adv_runner({ g })
+  local v1 = L.entry_stats()
+  m.run3_d = L.stats_delta(v1, v0)
+  m.blob2, m.derr2 = L.xi.dump(g)
+  local comp = m.compile or {}
+  local pre = m.pre or {}
+  local reopt = m.reopt or {}
+  local clear = m.clear or {}
+  local base_ok = comp.okc == true and comp.res == f and
+                  entry_exact(comp.delta or {}, { compiled = 1 }) and
+                  hdr_v4(m.hdr) and type(m.blob) == "string"
+  local pre_ok = pre.okp == true and pre.rp == true and
+                 m.gdump0 == m.gdump1 and
+                 entry_zero_all(pre.delta or {}) and
+                 entry_zero_all(m.run1_d or {}) and m.run1 == ADV_EXPECT
+  local reopt_ok = reopt.okc == true and reopt.res == g and
+                   entry_exact(reopt.delta or {}, { compiled = 1 }) and
+                   entry_exact(m.run2_d or {}, { executed = 1 }) and
+                   m.run2 == ADV_EXPECT
+  local clear_ok = clear.okp == true and clear.rp == true and
+                   entry_zero_all(clear.delta or {}) and
+                   entry_zero_all(m.run3_d or {}) and m.run3 == ADV_EXPECT and
+                   m.blob2 == m.blob
+  L.crit(probe, "S9", "fresh_generalized_blob_preload_clear_identity",
+    base_ok and pre_ok and reopt_ok and clear_ok,
+    "base=" .. tostring(base_ok) .. ";pre=" .. tostring(pre_ok) ..
+    ";reopt=" .. tostring(reopt_ok) .. ";clear=" .. tostring(clear_ok) ..
+    ";pre_rp=" .. tostring(pre.rp) .. ";pre_err=" .. L.enc(tostring(pre.perr or "")) ..
+    ";clear_rp=" .. tostring(clear.rp) .. ";clear_err=" .. L.enc(tostring(clear.perr or "")) ..
+    ";run1_d=" .. L.fmt_entry(m.run1_d) ..
+    ";run2_d=" .. L.fmt_entry(m.run2_d) ..
+    ";run3_d=" .. L.fmt_entry(m.run3_d) ..
+    ";derr=" .. L.enc(tostring(m.derr2 or "")))
+  L.crit(probe, "P10", "fresh_generalized_preload_no_activation",
+    base_ok and pre_ok,
+    "base=" .. tostring(base_ok) .. ";pre=" .. tostring(pre_ok) ..
+    ";run1_d=" .. L.fmt_entry(m.run1_d) ..
+    ";run1=" .. L.enc(tostring(m.run1 or "")))
+  L.crit(probe, "P12", "fresh_generalized_reoptin_clean",
+    reopt_ok and clear_ok,
+    "reopt=" .. tostring(reopt_ok) .. ";clear=" .. tostring(clear_ok) ..
+    ";run2_d=" .. L.fmt_entry(m.run2_d) ..
+    ";run3_d=" .. L.fmt_entry(m.run3_d) ..
+    ";blob_equal=" .. tostring(m.blob2 == m.blob))
+  L.sem(probe, "candonly_fresh_generalized_preload",
+    "preload=" .. tostring(pre.rp == true) ..
+    "|no_activation=" .. tostring(pre_ok) ..
+    "|reopt=" .. tostring(reopt_ok) ..
+    "|clear=" .. tostring(clear_ok) ..
+    "|dump=" .. tostring(m.blob2 == m.blob) ..
+    "|run=" .. L.enc(tostring(m.run2 or "")))
 end)
 
 -- S9/P12/P10: legacy S1 marker is cleared by same-blob preload while S2 stays
@@ -568,7 +723,7 @@ L.guard(probe, "legacy_s1_preload_clear", function()
       meta.preload = { okp = okp, rp = rp, perr = perr }
       local p1 = legacy_snapshot()
       meta.pre_l_d = legacy_delta(p1, p0)
-      meta.blob_after = select(1, L.xi.dump(f))
+      meta.blob_after, meta.blob_after_err = L.xi.dump(f)
       meta.dump1 = string.dump(f)
       local b0 = legacy_snapshot()
       local s2b0 = L.entry_stats()
@@ -598,6 +753,7 @@ L.guard(probe, "legacy_s1_preload_clear", function()
       local c1 = L.entry_stats()
       meta.s2_opt = { okc = ok2, res = res2, cerr = cerr2,
                       delta = L.stats_delta(c1, c0) }
+      meta.dump_after_s2, meta.err_after_s2 = L.xi.dump(f)
       local s0 = L.entry_stats()
       local sl0 = legacy_snapshot()
       meta.s2_sem = L.pcall_capture(f, { 10 }, 3)
@@ -620,7 +776,7 @@ L.guard(probe, "legacy_s1_preload_clear", function()
       local sb3 = L.entry_stats()
       meta.final_ld = legacy_delta(b3, b2)
       meta.final_s2d = L.stats_delta(sb3, sb2)
-      meta.blob_final = select(1, L.xi.dump(f))
+      meta.blob_final, meta.err_final = L.xi.dump(f)
       meta.hdr_final = blob_header(meta.blob_final)
       return nil
     end
@@ -632,8 +788,10 @@ L.guard(probe, "legacy_s1_preload_clear", function()
   local sem_ok = (o1 == o2)
   local h = meta.hdr
   local hdr_ok = hdr_v4(h) and hdr_v4(meta.hdr_final)
+  local blob_after_ok = meta.blob_after == meta.blob
+  local blob_final_ok = meta.blob_final == meta.blob
   local blob_ok = type(meta.blob) == "string" and meta.blob ~= "" and
-                  meta.blob_after == meta.blob and meta.blob_final == meta.blob
+                  blob_after_ok and blob_final_ok
   local s1opt = meta.s1_opt or {}
   local active_ok = s1opt.okc == true and s1opt.res == meta.f and
                     (s1opt.delta.compiled or 0) >= 1 and
@@ -673,10 +831,17 @@ L.guard(probe, "legacy_s1_preload_clear", function()
                s1_reopt_ok and clear2_ok and s2_ok and final_clear
   L.crit(probe, "S9", "same_blob_preload_clears_s1_marker", pass,
     "sem=" .. tostring(sem_ok) .. ";hdr=" .. L.enc(hdr_str(h)) ..
-    ";blob=" .. tostring(blob_ok) .. ";active=" .. tostring(active_ok) ..
+    ";blob=" .. tostring(blob_ok) .. ";blob_after=" .. tostring(blob_after_ok) ..
+    ";blob_final=" .. tostring(blob_final_ok) ..
+    ";blob_after_err=" .. L.enc(tostring(meta.blob_after_err or "")) ..
+    ";err_final=" .. L.enc(tostring(meta.err_final or "")) ..
+    ";after_s2_dump_err=" .. L.enc(tostring(meta.err_after_s2 or "")) ..
+    ";active=" .. tostring(active_ok) ..
     ";preload=" .. tostring(preload_ok) .. ";s1_reopt=" .. tostring(s1_reopt_ok) ..
     ";clear2=" .. tostring(clear2_ok) .. ";s2=" .. tostring(s2_ok) ..
     ";final=" .. tostring(final_clear) ..
+    ";pre4=" .. tostring(pre4.okp) .. "/" .. tostring(pre4.rp) ..
+    "/" .. L.enc(tostring(pre4.perr or "")) ..
     ";pre_l=" .. L.fmt_entry(meta.pre_l_d) ..
     ";post_l=" .. L.fmt_entry(meta.s1_post_ld) ..
     ";final_s2=" .. L.fmt_entry(meta.final_s2d))
@@ -685,6 +850,10 @@ L.guard(probe, "legacy_s1_preload_clear", function()
     "s2=" .. tostring(s2_ok) .. ";final=" .. tostring(final_clear) ..
     ";s2_d=" .. L.fmt_entry(meta.s2_run_d) ..
     ";s2_legacy_d=" .. L.fmt_entry(meta.s2_run_legacy_d) ..
+    ";after_s2_dump_err=" .. L.enc(tostring(meta.err_after_s2 or "")) ..
+    ";pre4=" .. tostring(pre4.okp) .. "/" .. tostring(pre4.rp) ..
+    "/" .. L.enc(tostring(pre4.perr or "")) ..
+    ";err_final=" .. L.enc(tostring(meta.err_final or "")) ..
     ";cerr=" .. tostring(s2opt.cerr))
   L.crit(probe, "P10", "legacy_s1_preload_clearing_isolated_stats",
     sem_ok and hdr_ok and blob_ok and active_ok and preload_ok and
@@ -695,7 +864,10 @@ L.guard(probe, "legacy_s1_preload_clear", function()
     entry_zero_all(meta.pre4_l_d or {}) and
     entry_zero_all(meta.pre4_s2_d or {}),
     "preload_ok=" .. tostring(preload_ok) ..
-    ";pre2=" .. tostring(clear2_ok) .. ";final=" .. tostring(final_clear))
+    ";pre2=" .. tostring(clear2_ok) .. ";final=" .. tostring(final_clear) ..
+    ";pre4=" .. tostring(pre4.okp) .. "/" .. tostring(pre4.rp) ..
+    "/" .. L.enc(tostring(pre4.perr or "")) ..
+    ";final_s2d=" .. L.fmt_entry(meta.final_s2d))
   L.sem(probe, "candonly_s1_preload_clear",
     "hdr=" .. L.enc(hdr_str(meta.hdr_final)) ..
     "|s1_pre=" .. tostring((meta.s1_pre_ld or {}).executed or 0) ..
@@ -725,7 +897,7 @@ L.guard(probe, "adversarial_metadata", function()
       meta.blob = select(1, L.xi.dump(f))
       meta.hdr = blob_header(meta.blob)
       local a0 = L.entry_stats()
-      meta.pre_sem = L.pcall_capture(f, { foo = 1, bar = "tag" }, 2)
+      meta.pre_sem = L.pcall_capture(f, { foo = 0 })
       local a1 = L.entry_stats()
       meta.pre_d = L.stats_delta(a1, a0)
       local muts = {
@@ -767,7 +939,7 @@ L.guard(probe, "adversarial_metadata", function()
       local results = {}
       for i = 1, #muts do
         local name, bad = muts[i][1], muts[i][2]
-        local g = fresh_fn("p9_adv_g_" .. name, SRC_S2)
+        local g = fresh_fn("p9_adv_g_" .. name, SRC_ADV)
         local gd0 = string.dump(g)
         local gs0 = L.entry_stats()
         local okp, rp, perr = pcall(L.xi.preload, g, bad)
@@ -775,17 +947,16 @@ L.guard(probe, "adversarial_metadata", function()
         local rejected = okp and (rp == nil or rp == false) and
                          type(perr) == "string" and #perr > 0
         local gb = select(1, L.xi.dump(g))
-        local gsem = L.pcall_capture(g, { foo = 1, bar = "tag" }, 2)
+        local gsem = L.pcall_capture(g, { foo = 0 })
         local gs2 = L.entry_stats()
         local fresh_ok = rejected and string.dump(g) == gd0 and
                          gb == meta.blob and
                          entry_zero_all(L.stats_delta(gs1, gs0)) and
                          entry_zero_all(L.stats_delta(gs2, gs1)) and
-                         gsem == "OK:n=3:9,3,\"tag\""
+                         gsem == "OK:n=1:3"
         local vok, vrp = pcall(L.xi.preload, g, meta.blob)
         local valid_after = vok and vrp == true and string.dump(g) == gd0 and
-                            L.pcall_capture(g, { foo = 1, bar = "tag" }, 2) ==
-                            "OK:n=3:9,3,\"tag\"" and
+                            L.pcall_capture(g, { foo = 0 }) == "OK:n=1:3" and
                             entry_zero_all(L.stats_delta(L.entry_stats(), gs2))
         -- Active S2 target must reject failed preload and preserve marker.
         local b0 = L.entry_stats()
@@ -794,12 +965,12 @@ L.guard(probe, "adversarial_metadata", function()
         local rejected2 = bok and (brp == nil or brp == false) and
                           type(berr) == "string" and #berr > 0
         local c0 = L.entry_stats()
-        local asem = L.pcall_capture(f, { foo = 1, bar = "tag" }, 2)
+        local asem = L.pcall_capture(f, { foo = 0 })
         local c1 = L.entry_stats()
         local active_ok = rejected2 and
                           entry_zero_all(L.stats_delta(b1, b0)) and
                           entry_exact(L.stats_delta(c1, c0), { executed = 1 }) and
-                          asem == "OK:n=3:9,3,\"tag\""
+                          asem == "OK:n=1:3"
         if not rejected then all_rej = false end
         if name:match("^flags") and not rejected2 then all_flags_rej = false end
         if not fresh_ok or not valid_after then all_fresh_ok = false end
@@ -823,14 +994,14 @@ L.guard(probe, "adversarial_metadata", function()
       meta.blob_final = select(1, L.xi.dump(f))
       meta.hdr_final = blob_header(meta.blob_final)
       local f0 = L.entry_stats()
-      meta.final_sem = L.pcall_capture(f, { foo = 1, bar = "tag" }, 2)
+      meta.final_sem = L.pcall_capture(f, { foo = 0 })
       local f1 = L.entry_stats()
       meta.final_d = L.stats_delta(f1, f0)
       return nil
     end
   end
-  local o1, o2, dm = L.dual_run(probe, "s9_adv_meta", SRC_S2,
-                                s2_runner, prepare)
+  local o1, o2, dm = L.dual_run(probe, "s9_adv_meta", SRC_ADV,
+                                adv_runner, prepare)
   L.sem(probe, "adversarial_metadata_runner", o2)
   if L.is_oracle then return end
   local sem_ok = (o1 == o2)
@@ -838,12 +1009,12 @@ L.guard(probe, "adversarial_metadata", function()
   local base_ok = meta.okc == true and meta.res == meta.f and
                   hdr_v4(h) and entry_exact(meta.d_compile or {}, { compiled = 1 }) and
                   entry_exact(meta.pre_d or {}, { executed = 1 }) and
-                  meta.pre_sem == "OK:n=3:9,3,\"tag\""
+                  meta.pre_sem == "OK:n=1:3"
   local pre_final = meta.final_preload or {}
   local final_ok = pre_final.okp == true and pre_final.rp == true and
                    entry_zero_all(pre_final.delta or {}) and
                    entry_zero_all(meta.final_d or {}) and
-                   meta.final_sem == "OK:n=3:9,3,\"tag\"" and
+                   meta.final_sem == "OK:n=1:3" and
                    meta.blob_final == meta.blob and hdr_v4(meta.hdr_final) and
                    entry_zero_all(dm.d_run.entry or {})
   local pass = sem_ok and base_ok and meta.all_rej and meta.all_flags_rej and

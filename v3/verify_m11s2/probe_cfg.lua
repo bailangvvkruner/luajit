@@ -60,6 +60,7 @@ L.guard(probe, "cfg_branches", function()
   local meta = {}
   local prepare = nil
   if not L.is_oracle then prepare = prepare_debug(meta) end
+  local ncalls = 6
   local function runner(vals)
     local f = vals[1]
     local t = { foo = 10, bar = 20 }
@@ -71,7 +72,6 @@ L.guard(probe, "cfg_branches", function()
       { 5, 1, 2 },
       { 8, 0, 1, "extra" },
     }
-    local ncalls = 6
     local parts = {}
     for i = 1, ncalls do
       local c = calls[i]
