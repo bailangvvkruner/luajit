@@ -5275,7 +5275,7 @@ static int xi_v_compute_idom(VerifyCtx *v, uint32_t **out_idom)
   uint32_t *stack_b = NULL, *post = NULL, *rpo = NULL, *rpo_pos = NULL;
   uint8_t *stack_e = NULL, *vis = NULL;
   uint32_t *idom = NULL;
-  uint32_t top = 0, post_n = 0, i, iter, changed;
+  uint32_t top = 0, post_n = 0, i, iter, changed = 0;
   int ok = 0;
   stack_b = lj_mem_newvec(L, n, uint32_t);
   post = lj_mem_newvec(L, n, uint32_t);
@@ -6097,17 +6097,43 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
     }
   }
 
-  /* Entry parameter guard metadata must match derived requirements. */
+  /* Entry parameter guard metadata must match an exact derived requirement
+  ** table. S2 verification accepts either the exact S2 derivation (used for
+  ** S2-compiled sidecars) or the exact legacy derivation (stored in legacy v4
+  ** sidecars before runtime-only S2 opt-in), since S2 relaxes ordered-
+  ** comparison parameter requirements to allow string operands. Static type
+  ** analysis below always uses preq_calc from the exact S2 derivation, and
+  ** runtime per-op guards remain fail-closed. Any other stored preq is
+  ** rejected as malformed metadata.
+  */
   {
     char reqerr[128];
+    int matched = 1;
     if (!xi_compute_param_reqs(L, xi, preq_calc, reqerr, sizeof(reqerr), s2))
       do { xi_vfail(&v, reqerr[0] ? reqerr : "parameter guard analysis failed"); goto done; } while (0);
     for (i = 0; i < xi->numparams; i++) {
       if (preq_calc[i] == (XI_PREQ_NUM|XI_PREQ_TAB))
 	do { xi_vfail(&v, "conflicting parameter requirements"); goto done; } while (0);
-      if (preq_calc[i] != xi_paramreq(xi)[i])
-	do { xi_vfail(&v, "bad parameter guard metadata"); goto done; } while (0);
+      if (preq_calc[i] != xi_paramreq(xi)[i]) matched = 0;
     }
+    if (!matched && s2) {
+      uint32_t np = xi->numparams ? xi->numparams : 1u;
+      uint8_t *preq_legacy = lj_mem_newvec(L, np, uint8_t);
+      memset(preq_legacy, 0, np);
+      reqerr[0] = '\0';
+      if (xi_compute_param_reqs(L, xi, preq_legacy, reqerr, sizeof(reqerr), 0)) {
+	matched = 1;
+	for (i = 0; i < xi->numparams; i++) {
+	  if (preq_legacy[i] != xi_paramreq(xi)[i]) {
+	    matched = 0;
+	    break;
+	  }
+	}
+      }
+      lj_mem_freevec(G(L), preq_legacy, np, uint8_t);
+    }
+    if (!matched)
+      do { xi_vfail(&v, "bad parameter guard metadata"); goto done; } while (0);
   }
 
   /* Local table provenance (must be TNEW/TDUP, propagated through MOV and
