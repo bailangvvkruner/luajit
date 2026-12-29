@@ -268,7 +268,7 @@ static int xi_cf_callee_op_ok(BCOp op)
 
 static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
 			     const char **msg, uint32_t *callpc,
-			     uint32_t *nargs)
+			     uint32_t *nargs, uint32_t *eff_pc)
 {
   uint32_t i, ncalls = 0, nloops = 0, looppc = 0;
   uint8_t owned[256];
@@ -314,6 +314,7 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
   memset(owned, 0, sizeof(owned));
   *callpc = XI_NODEF;
   *nargs = 0;
+  *eff_pc = XI_NO_EFFECT_PC;
   for (i = 1; i < pt->sizebc; i++) {
     BCIns ins = lj_xi_norm_bc(L, pt, i);
     BCOp op = bc_op(ins);
@@ -366,6 +367,8 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
       if (base >= 256 || !owned[base]) {
 	*tok = XI_CF_REJ_SHAPE; *msg = "caller parameter/aliased table store rejected"; return 0;
       }
+      if (!prologue && *eff_pc == XI_NO_EFFECT_PC)
+	*eff_pc = i;  /* caller-owned table-store effect commit source PC */
       break;
     }
     case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
@@ -487,46 +490,92 @@ static int xi_cf_callee_uses_table(lua_State *L, GCproto *cpt)
   return 0;
 }
 
+static int xi_cf_value_reject(lua_State *L, cTValue *tv, int check_mt,
+			      uint32_t *tok)
+{
+  if (tvistab(tv)) {
+    GCtab *mt = tabref(tabV(tv)->metatable);
+    if (mt != NULL) {
+      const TValue *mode = lj_meta_fastg(G(L), mt, MM_mode);
+      if (mode && tvisstr(mode)) {
+	const char *p = strVdata(mode);
+	while (*p) {
+	  if (*p == 'k' || *p == 'v') {
+	    *tok = XI_CF_REJ_WEAK_GC;
+	    return 1;
+	  }
+	  p++;
+	}
+      }
+      if (check_mt) {
+	*tok = XI_CF_REJ_METAMETHOD;
+	return 1;
+      }
+    }
+  } else if (tvisudata(tv)) {
+    GCtab *mt = tabref(udataV(tv)->metatable);
+    if (mt != NULL) {
+      if (lj_meta_fastg(G(L), mt, MM_gc) != NULL) {
+	*tok = XI_CF_REJ_WEAK_GC;
+	return 1;
+      }
+      if (check_mt) {
+	*tok = XI_CF_REJ_METAMETHOD;
+	return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static int xi_cf_upvalues_reject(lua_State *L, GCfunc *fn, int check_mt,
+				 uint32_t *tok)
+{
+  uint32_t k;
+  if (!L || !fn || !isluafunc(fn)) return 0;
+  for (k = 0; k < fn->l.nupvalues; k++) {
+    GCupval *uv;
+    if (gcref(fn->l.uvptr[k]) == NULL) continue;
+    uv = &gcref(fn->l.uvptr[k])->uv;
+    if (xi_cf_value_reject(L, uvval(uv), check_mt, tok)) return 1;
+  }
+  return 0;
+}
+
 static int xi_cf_meta_reject(const XICallSite *cs, GCproto *cpt, lua_State *L,
 			     BCReg callbase, uint32_t *tok)
 {
   uint32_t k;
+  int check_mt;
   if (!cs || !cpt || !L) return 0;
-  if (!xi_cf_callee_uses_table(L, cpt)) return 0;
+  check_mt = xi_cf_callee_uses_table(L, cpt);
   for (k = 0; k < cs->nargs; k++) {
     uint32_t slot = (uint32_t)callbase + 1u + LJ_FR2 + k;
     cTValue *tv;
     if (slot >= 256u) continue;
     tv = &L->base[slot];
-    if (tvistab(tv)) {
-      GCtab *mt = tabref(tabV(tv)->metatable);
-      if (mt != NULL) {
-	const TValue *mode = lj_meta_fastg(G(L), mt, MM_mode);
-	if (mode && tvisstr(mode)) {
-	  const char *p = strVdata(mode);
-	  while (*p) {
-	    if (*p == 'k' || *p == 'v') {
-	      *tok = XI_CF_REJ_WEAK_GC;
-	      return 1;
-	    }
-	    p++;
-	  }
-	}
-	*tok = XI_CF_REJ_METAMETHOD;
-	return 1;
-      }
-    }
-    if (tvisudata(tv)) {
-      GCtab *mt = tabref(udataV(tv)->metatable);
-      if (mt != NULL) {
-	if (lj_meta_fastg(G(L), mt, MM_gc) != NULL)
-	  *tok = XI_CF_REJ_WEAK_GC;
-	else
-	  *tok = XI_CF_REJ_METAMETHOD;
-	return 1;
-      }
-    }
+    if (xi_cf_value_reject(L, tv, check_mt, tok)) return 1;
   }
+  return 0;
+}
+
+static int xi_cf_scope_reject(lua_State *L, GCproto *pt, GCfunc *fn,
+			      GCfunc *cfn, const XICallSite *cs,
+			      BCReg callbase, uint32_t *tok)
+{
+  uint32_t k;
+  int check_mt;
+  if (!cs || !pt || !L) return 0;
+  for (k = 0; k < pt->numparams && k < 255u; k++) {
+    if (xi_cf_value_reject(L, &L->base[k], 0, tok)) return 1;
+  }
+  if (xi_cf_upvalues_reject(L, fn, 0, tok)) return 1;
+  if (cfn) {
+    check_mt = xi_cf_callee_uses_table(L, funcproto(cfn));
+    if (xi_cf_upvalues_reject(L, cfn, check_mt, tok)) return 1;
+  }
+  if (xi_cf_meta_reject(cs, cfn ? funcproto(cfn) : NULL, L, callbase, tok))
+    return 1;
   return 0;
 }
 
@@ -631,6 +680,7 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
   XICallFrameReq req;
   uint32_t tok = XI_CF_REJ_SHAPE, callpc = 0, nargs = 0;
   uint32_t eff_class = XI_CF_FX_NONE, eff_pc = XI_NO_EFFECT_PC, uv = 0;
+  uint32_t caller_eff_pc = XI_NO_EFFECT_PC;
   uint64_t fp;
   const char *msg = "rejected";
   char err[192];
@@ -652,7 +702,8 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
   lua_pushliteral(L, "JIT compiler not available");
   return 2;
 #else
-  if (!xi_cf_scan_caller(L, pt, &tok, &msg, &callpc, &nargs))
+  if (!xi_cf_scan_caller(L, pt, &tok, &msg, &callpc, &nargs,
+			 &caller_eff_pc))
     return xi_cf_reject(L, tok, msg);
   cfn = xi_cf_resolve_fn(L, fn, pt, callpc, &uv);
   if (!cfn)
@@ -661,6 +712,17 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
   cpt = funcproto(cfn);
   if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc))
     return xi_cf_reject(L, tok, msg);
+  if (nargs > (uint32_t)cpt->numparams)
+    return xi_cf_reject(L, XI_CF_REJ_NARGS_CHANGE,
+			"callee called with more args than fixed parameters");
+  if (xi_cf_upvalues_reject(L, fn, 0, &tok) ||
+      xi_cf_upvalues_reject(L, cfn, xi_cf_callee_uses_table(L, cpt), &tok))
+    return xi_cf_reject(L, tok,
+			"weak/finalizer or metatable capture rejected");
+  if (caller_eff_pc != XI_NO_EFFECT_PC) {
+    eff_class = XI_CF_FX_TABLE_STORE;
+    eff_pc = caller_eff_pc;
+  }
   if (1u + pt->framesize + 1u + LJ_FR2 + cpt->framesize >= LJ_MAX_JSLOTS)
     return xi_cf_reject(L, XI_CF_REJ_STACK_OVERFLOW,
 			"inline caller+callee frame exceeds Lua stack slots");
@@ -779,6 +841,7 @@ static int xi_jit_preload_callframe_lua(lua_State *L)
   size_t size;
   uint32_t tok = XI_CF_REJ_SHAPE, callpc = 0, nargs = 0;
   uint32_t eff_class = XI_CF_FX_NONE, eff_pc = XI_NO_EFFECT_PC, uv = 0;
+  uint32_t caller_eff_pc = XI_NO_EFFECT_PC;
   uint64_t fp;
   const char *msg = "rejected";
   char err[192];
@@ -799,10 +862,12 @@ static int xi_jit_preload_callframe_lua(lua_State *L)
   UNUSED(fn); UNUSED(pt); UNUSED(data); UNUSED(size); UNUSED(arg);
   UNUSED(xi); UNUSED(tmp); UNUSED(existing); UNUSED(cxi); UNUSED(req);
   UNUSED(tok); UNUSED(callpc); UNUSED(nargs); UNUSED(eff_class);
-  UNUSED(eff_pc); UNUSED(uv); UNUSED(fp); UNUSED(msg); UNUSED(err);
+  UNUSED(eff_pc); UNUSED(caller_eff_pc); UNUSED(uv); UNUSED(fp);
+  UNUSED(msg); UNUSED(err);
   return xi_cf_preload_fail(L, "JIT compiler not available");
 #else
-  if (!xi_cf_scan_caller(L, pt, &tok, &msg, &callpc, &nargs))
+  if (!xi_cf_scan_caller(L, pt, &tok, &msg, &callpc, &nargs,
+			 &caller_eff_pc))
     return xi_cf_preload_fail(L, msg);
   cfn = xi_cf_resolve_fn(L, fn, pt, callpc, &uv);
   if (!cfn)
@@ -811,6 +876,17 @@ static int xi_jit_preload_callframe_lua(lua_State *L)
   cpt = funcproto(cfn);
   if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc))
     return xi_cf_preload_fail(L, msg);
+  if (nargs > (uint32_t)cpt->numparams)
+    return xi_cf_preload_fail(L,
+      "callee called with more args than fixed parameters");
+  if (xi_cf_upvalues_reject(L, fn, 0, &tok) ||
+      xi_cf_upvalues_reject(L, cfn, xi_cf_callee_uses_table(L, cpt), &tok))
+    return xi_cf_preload_fail(L,
+      "weak/finalizer or metatable capture rejected");
+  if (caller_eff_pc != XI_NO_EFFECT_PC) {
+    eff_class = XI_CF_FX_TABLE_STORE;
+    eff_pc = caller_eff_pc;
+  }
   if (1u + pt->framesize + 1u + LJ_FR2 + cpt->framesize >= LJ_MAX_JSLOTS)
     return xi_cf_preload_fail(L,
       "inline caller+callee frame exceeds Lua stack slots");
@@ -1282,8 +1358,7 @@ static int xi_cf_root_blocked(jit_State *J, LXIR *xi)
   uint32_t tok = XI_CF_REJ_SHAPE;
   const XICallSite *cs;
   const XILoop *lp;
-  GCfunc *fn;
-  GCproto *cpt;
+  GCfunc *fn, *cfn;
   uint32_t callbase, dummy;
   if (!xi || xi->size < sizeof(LXIR) ||
       xi->flags != XI_F_CALLFRAME || xi->ncallsites != 1u ||
@@ -1309,7 +1384,7 @@ static int xi_cf_root_blocked(jit_State *J, LXIR *xi)
       (cs->effect_class == XI_CF_FX_NONE &&
        cs->effect_commit_pc != XI_NO_EFFECT_PC) ||
       (cs->effect_class != XI_CF_FX_NONE &&
-       cs->effect_commit_pc >= cs->callee_sizebc)) {
+       cs->effect_commit_pc >= J->pt->sizebc)) {
     tok = XI_CF_REJ_CALLEE_UNVERIFIED;
     xi_jit_stats.callframe_rejects++;
     xi_jit_stats.last_reject_token = tok;
@@ -1321,9 +1396,9 @@ static int xi_cf_root_blocked(jit_State *J, LXIR *xi)
     return 1;
   }
   fn = J->fn;
-  cpt = funcproto(xi_cf_resolve_fn(J->L, fn, J->pt, cs->call_srcpc, &dummy));
+  cfn = xi_cf_resolve_fn(J->L, fn, J->pt, cs->call_srcpc, &dummy);
   callbase = (uint32_t)bc_a(lj_xi_norm_bc(J->L, J->pt, cs->call_srcpc));
-  if (xi_cf_meta_reject(cs, cpt, J->L, callbase, &tok)) {
+  if (xi_cf_scope_reject(J->L, J->pt, fn, cfn, cs, callbase, &tok)) {
     xi_jit_stats.callframe_rejects++;
     xi_jit_stats.last_reject_token = tok;
     return 1;
@@ -1373,7 +1448,8 @@ void lj_xi_callframe_before_call(jit_State *J, uint32_t func, int32_t nargs)
 	  cxi->version != LXIR_VERSION_V5 ||
 	  cxi->flags != XI_F_CALLFRAME || cxi->ncallsites != 0u) {
 	tok = XI_CF_REJ_CALLEE_UNVERIFIED;
-      } else if (xi_cf_meta_reject(cs, cpt, J->L, func, &tok)) {
+      } else if (xi_cf_scope_reject(J->L, J->pt, J->fn, cfn, cs,
+				     (BCReg)func, &tok)) {
 	/* tok set */
       }
     }
@@ -1393,6 +1469,9 @@ void lj_xi_jit_trace_stopped(jit_State *J)
       xi_jit_stats.callframe_trace_built++;
     J->xi_trace = 0;
     J->xi_callframe = 0;
+    J->xi_effect_epoch = 0;
+    J->xi_effect_proto = NULL;
+    J->xi_effect_pc = 0xffffffffu;
   }
 }
 
@@ -1405,6 +1484,9 @@ void lj_xi_jit_trace_aborted(jit_State *J)
       xi_jit_stats.callframe_trace_aborts++;
     J->xi_trace = 0;
     J->xi_callframe = 0;
+    J->xi_effect_epoch = 0;
+    J->xi_effect_proto = NULL;
+    J->xi_effect_pc = 0xffffffffu;
   }
 }
 

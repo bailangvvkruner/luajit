@@ -750,6 +750,111 @@ return f
   end
 end
 
+-- 11. Hidden weak/finalizer closure upvalues reject at compile time with
+-- explicit WEAK_GC token 9; extra callee arguments reject with NARGS_CHANGE
+-- token 14 before any effect/sidecar; semantics match -joff oracle.
+do
+  reset_jit()
+  local src = [[
+local function make(t)
+  local function helper(x) return x + (t[1] or 0) end
+  local function f(n)
+    local i = 1
+    local acc = 0
+    while i <= n do
+      acc = acc + helper(i)
+      i = i + 1
+    end
+    return acc
+  end
+  return f
+end
+return make
+]]
+  local mk = fresh(src, "m10_hidden_weak")
+  local mk_o = fresh(src, "m10_hidden_weak_oracle")
+  local weak = setmetatable({ [1] = 1 }, { __mode = "v" })
+  local f = mk(weak)
+  local oracle = mk_o(weak)
+  nojit(oracle)
+  local want = oracle(40)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == nil and contains(err, "XI_CF_REJ_WEAK_GC"),
+     "hidden weak upvalue compile reject")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 9,
+       "hidden weak upvalue WEAK_GC token")
+  end
+  eq(f(40), want, "hidden weak upvalue reject preserves semantics")
+end
+do
+  reset_jit()
+  local src = [[
+local function make(u)
+  local function helper(x) return x + (u.x or 0) end
+  local function f(n)
+    local i = 1
+    local acc = 0
+    while i <= n do
+      acc = acc + helper(i)
+      i = i + 1
+    end
+    return acc
+  end
+  return f
+end
+return make
+]]
+  local mk = fresh(src, "m10_hidden_finalizer")
+  local mk_o = fresh(src, "m10_hidden_finalizer_oracle")
+  local u = newproxy(true)
+  getmetatable(u).__index = function() return 1 end
+  getmetatable(u).__gc = function() end
+  local f = mk(u)
+  local oracle = mk_o(u)
+  nojit(oracle)
+  local want = oracle(40)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == nil and contains(err, "XI_CF_REJ_WEAK_GC"),
+     "hidden finalizer upvalue compile reject")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 9,
+       "hidden finalizer upvalue WEAK_GC token")
+  end
+  eq(f(40), want, "hidden finalizer upvalue reject preserves semantics")
+end
+do
+  reset_jit()
+  local src = [[
+local function helper(x) return x + 1 end
+local function f(n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(i, 7, 9)
+    i = i + 1
+  end
+  return acc
+end
+return f
+]]
+  local f = fresh(src, "m10_extra_args")
+  local oracle = fresh(src, "m10_extra_args")
+  nojit(oracle)
+  local want = oracle(40)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == nil and contains(err, "XI_CF_REJ_NARGS_CHANGE"),
+     "extra callee args compile reject")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 14,
+       "extra callee args NARGS_CHANGE token")
+  end
+  eq(f(40), want, "extra callee args reject preserves semantics")
+end
+
 if failures == 0 then
   print("PASS xi_ssa_m10")
 else

@@ -2374,6 +2374,14 @@ void lj_record_ins(jit_State *J)
   ** hook and then the instruction once. Non-XI traces are unchanged.
   */
   if (J->xi_callframe) {
+    BCOp eop = bc_op(*pc);
+    if ((eop == BC_TSETV || eop == BC_TSETS || eop == BC_TSETB) &&
+	J->pt && pc >= proto_bc(J->pt) &&
+	pc < proto_bc(J->pt) + J->pt->sizebc) {
+      J->xi_effect_epoch++;
+      J->xi_effect_proto = J->pt;
+      J->xi_effect_pc = (uint32_t)(pc - proto_bc(J->pt));
+    }
     J->mergesnap = 0;
     lj_snap_add(J);
     lj_record_emit_checkhook_guard(J);
