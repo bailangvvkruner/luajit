@@ -1402,8 +1402,13 @@ static void xi_m11_registry_remove(global_State *g, GCproto *pt)
 static void xi_m11_clear_entry(global_State *g, GCproto *pt, LXIR *xi)
 {
   xi_m11_registry_remove(g, pt);
-  if (xi)
+  if (xi) {
+    /* Clear the runtime entry marker only. XI_F_M11_VERIFIED is a
+    ** verifier-provenance bit, never serialized or trusted from a blob; it
+    ** cannot activate entry execution and remains solely so an in-memory
+    ** M11-admitted sidecar can still be re-dumped byte-identically. */
     xi->flags &= ~XI_F_M11_ENTRY;
+  }
 }
 
 static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
@@ -1440,7 +1445,7 @@ static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
   e->meta = meta;
   e->next = xi_m11_entries;
   xi_m11_entries = e;
-  xi->flags |= XI_F_M11_ENTRY;
+  xi->flags |= XI_F_M11_ENTRY | XI_F_M11_VERIFIED;
   return 1;
 }
 

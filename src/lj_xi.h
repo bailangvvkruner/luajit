@@ -275,6 +275,13 @@ typedef struct XICallFrameReq {
 ** registry entry. Legacy v4/v5 verifier/API behavior is unchanged when clear.
 */
 #define XI_F_M11_ENTRY		8u
+/* M11 verifier-only sidecar provenance allowance. Set in memory only after a
+** successful M11 compile/opt-in, never serialized and never trusted from a
+** blob. Successful preload clears XI_F_M11_ENTRY and its registry; this bit
+** may remain solely so the existing in-memory sidecar remains verifiable for
+** byte-identical re-dump. It never activates M11 entry execution.
+*/
+#define XI_F_M11_VERIFIED	16u
 
 /* -- M11-S1 verifier-derived per-frame execution metadata (runtime only). -- */
 #define XI_M11_META_MAGIC	0x4d31314du	/* "M11M" */

@@ -120,10 +120,13 @@ format 3), with serialized flags zero. A successful `xi.preload`
 M11-opted function, clears the runtime M11 marker and registry so the target
 remains a legacy sidecar and subsequent calls execute original bytecode; it
 never activates M11 entry from a blob and preserves preload return semantics,
-blob identity, and fresh-target non-activation. Failed/rejected preload and
-malformed/mutated blobs leave existing marker/registry, target bytecode, and
-semantics unchanged. Legacy M0-M10 APIs, wrappers, preload, and the verifier
-self-test remain unchanged.
+blob identity, and fresh-target non-activation. An in-memory verifier
+provenance bit set only after successful M11 opt-in (never serialized or
+accepted from a blob) may remain solely so an already verified sidecar can be
+re-dumped byte-identically; it cannot activate entry execution. Failed/rejected
+preload and malformed/mutated blobs leave existing marker/registry, target
+bytecode, and semantics unchanged. Legacy M0-M10 APIs, wrappers, preload, and
+the verifier self-test remain unchanged.
 
 ## W2 test and files
 

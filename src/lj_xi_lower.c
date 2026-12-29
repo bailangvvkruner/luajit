@@ -4029,7 +4029,7 @@ void lj_xi_update_flags(lua_State *L, GCproto *pt, LXIR *xi)
 {
   uint32_t m;
   if (!L || !pt || !xi) return;
-  m = xi->flags & XI_F_M11_ENTRY;
+  m = xi->flags & (XI_F_M11_ENTRY | XI_F_M11_VERIFIED);
   if (xi->version != LXIR_VERSION_V4) m = 0;
   xi->flags = xi_expected_flags(L, pt, xi) | m;
 }
@@ -4269,7 +4269,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
     }
   }
   xi->flags = xi_expected_flags(L, c->pt, xi) |
-	      (c->m11 ? XI_F_M11_ENTRY : 0);
+	      (c->m11 ? (XI_F_M11_ENTRY | XI_F_M11_VERIFIED) : 0);
   if (!lj_xi_verify(L, c->pt, xi, verr, sizeof(verr))) {
     lj_mem_free(G(L), xi, total);
     {
@@ -5162,7 +5162,7 @@ static int xi_v_layout(VerifyCtx *v)
   if (xi->version == LXIR_VERSION_V5) {
     if (xi->flags & ~XI_F_CALLFRAME) return xi_vfail(v, "bad XI flags");
   } else if (xi->flags & ~(XI_F_JIT_ELIGIBLE|XI_F_M6_PARAM_STORE|
-			    XI_F_M11_ENTRY)) {
+			    XI_F_M11_ENTRY|XI_F_M11_VERIFIED)) {
     return xi_vfail(v, "bad XI flags");
   }
   if (xi->size < sizeof(LXIR)) return xi_vfail(v, "XI size too small");
@@ -6110,7 +6110,7 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 		     dimm[i] < xi->numparams &&
 		     (preq_calc[dimm[i]] & XI_PREQ_TAB) != 0 &&
 		     (xi->nloops == 1 ||
-		      (xi->flags & XI_F_M11_ENTRY) != 0))
+		      (xi->flags & (XI_F_M11_ENTRY|XI_F_M11_VERIFIED)) != 0))
       local[i] = 1;
     else if (dkind[i] == 1)
       local[i] = 1;
@@ -6291,9 +6291,11 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   }
   /* Transient flags are never serialized: lj_xi_ser.c verifies with flags
   ** cleared, then recomputes them via lj_xi_update_flags(). Nonzero flags
-  ** must exactly match freshly derived eligibility and parameter-store bit. */
+  ** must exactly match freshly derived eligibility and parameter-store bit;
+  ** M11 runtime/verifier-only bits are ignored by this legacy eligibility
+  ** comparison and are never serialized. */
   {
-    uint32_t flags = xi->flags & ~XI_F_M11_ENTRY;
+    uint32_t flags = xi->flags & ~(XI_F_M11_ENTRY | XI_F_M11_VERIFIED);
     if (flags != 0 && flags != xi_expected_flags(L, pt, xi))
       do { xi_vfail(&v, "bad JIT eligibility flag"); goto done; } while (0);
   }
