@@ -473,17 +473,22 @@ return f
       local t = { 10 }
       return pcall_capture(g, t, 4) .. "|t=" .. L.stable(t, {}, 0)
     end, want = "OK:n=2:10,11|t={1=11}" },
-    { name = "string_key", src = [[
+    -- M11-S2 supports fixed string-key scalar table stores on local tables;
+    -- the fail-closed negative static shape is a string-key table store whose
+    -- base is a module upvalue table (read-only GETUPVAL table reads only).
+    { name = "upval_table_write", src = [[
+local u = { foo = 9 }
 local function f(t, x)
-  t.foo = x
+  u.foo = x
   t[1] = t[1] + 1
-  return t.foo, t[1]
+  return u.foo, t[1]
 end
-return f
-]], run = function(g)
+return f, function() return u.foo end
+]], run = function(v)
       local t = { 10 }
-      return pcall_capture(g, t, 7) .. "|t=" .. L.stable(t, {}, 0)
-    end, want = "OK:n=2:7,11|t={1=11;\"foo\"=7}" },
+      return pcall_capture(v[1], t, 7) .. "|t=" .. L.stable(t, {}, 0) ..
+             "|u=" .. tostring(v[2]())
+    end, want = "OK:n=2:7,11|t={1=11}|u=7" },
     { name = "error", src = [[
 local function f(t, x)
   t[1] = t[1] + 1
@@ -799,6 +804,8 @@ return f
 end
 
 -- 11. M11-S2 read-only GETUPVAL live mutation and nested table read parity.
+-- f only reads upvalues u/n/t and reads t.foo/t.bar with TGETS; mutation is
+-- performed outside the opted-in function so GETUPVAL remains read-only.
 do
   local src = [[
 local u = "hello"
@@ -807,8 +814,8 @@ local t = { foo = 8, bar = 9 }
 local function f(x, y)
   local eq = x == u
   local lt = u < y
-  t.foo = t.foo + 1
-  return eq, lt, n + t.foo, t.bar
+  local nv = n + t.foo
+  return eq, lt, nv, t.bar
 end
 local function setn(v) n = v; t.foo = v end
 return f, setn, t
