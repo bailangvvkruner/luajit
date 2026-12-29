@@ -408,19 +408,44 @@ local ptab4 = { foo = 1 }
 assert(f_p(ptab4, 5) == 5 and ptab4.foo == 5)
 assert(s2().entry_executed == 1, "re-opted S2 function executes via S2 entry")
 
-local g_p = fresh(SRC_PRELOAD)
-local pg_ok, pg_res, pg_err = pcall(xi.preload, g_p, blob)
+-- A fresh legacy preload cannot activate S2 entry. A generalized string-key
+-- blob with the legacy single-loop parameter-store shape deserializes and
+-- preloads successfully, but runs without S2 entry counters until re-opted.
+local SRC_PRELOAD_LOOP = [[
+local function f(t, n)
+  local i = 1
+  while i <= n do
+    t.foo = t.foo + 1
+    i = i + 1
+  end
+  return t.foo
+end
+return f
+]]
+local f_pl = fresh(SRC_PRELOAD_LOOP)
+opt2(f_pl)
+local loopblob, lderr = xi.dump(f_pl)
+assert(type(loopblob) == "string" and #loopblob > 48, "loop dump: " .. tostring(lderr))
+local g_p = fresh(SRC_PRELOAD_LOOP)
+local pg_ok, pg_res, pg_err = pcall(xi.preload, g_p, loopblob)
 assert(pg_ok and pg_res == true, "fresh S2-compatible preload failed: " .. tostring(pg_err))
 xi.m11s2.statsreset()
-local gtab = { foo = 1 }
-assert(g_p(gtab, 6) == 6 and gtab.foo == 6)
+local gtab = { foo = 0 }
+assert(g_p(gtab, 3) == 3 and gtab.foo == 3)
 assert(s2().entry_executed == 0 and s2().entry_deopts == 0,
        "fresh preload must not activate S2 entry")
 opt2(g_p)
 assert(s2().entry_compiled == 1, "fresh preload + S2 opt-in reattach once")
-local gtab2 = { foo = 1 }
-assert(g_p(gtab2, 7) == 7 and gtab2.foo == 7)
+local gtab2 = { foo = 0 }
+assert(g_p(gtab2, 2) == 2 and gtab2.foo == 2)
 assert(s2().entry_executed == 1)
+xi.m11s2.statsreset()
+local g_fail = fresh(SRC_PRELOAD)
+local pf2_ok, pf2_res, pf2_err = pcall(xi.preload, g_fail, blob)
+assert(pf2_ok and pf2_res == nil and type(pf2_err) == "string" and #pf2_err > 0,
+       "fresh preload of non-loop string-key S2 blob must fail closed")
+assert(s2().entry_compiled == 0 and s2().entry_executed == 0,
+       "fresh preload failure must not activate S2 entry")
 
 -- S2-only relational blobs fail closed on fresh legacy preload (flags zero
 -- verifier remains legacy M0-M11), so no S2 entry can be activated.
