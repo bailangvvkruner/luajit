@@ -2,6 +2,7 @@
 -- Pure Lua 5.1/LuaJIT-compatible; no candidate source imports. Structured
 -- M11_* lines are parsed fail-closed by compare_lanes.py.
 local M = {}
+local MODULE_MAIN = debug.getinfo(1, "f").func
 
 local function env_or(k, d)
   local ok, v = pcall(function() return os.getenv(k) end)
@@ -95,6 +96,27 @@ end
 M.can_jit = (not M.is_oracle) and (not M.is_joff) and (not M.is_baseline) and
             (M.jit ~= nil)
 M.has_entry_api = M.entry_api ~= nil
+
+-- Default-lane probes must keep global JIT enabled so the candidate entry and
+-- any official-JIT post-deopt fallback are exercised, but verifier harness
+-- loops/helpers must never be recorded by the official JIT. Otherwise a
+-- harness loop trace contaminates vmstats and masquerades as M11 entry
+-- recording. Mark only verifier module/probe functions JIT-off (recursively);
+-- freshly loaded target chunks and their M11 entry remain JIT-enabled.
+function M.disable_harness_jit(caller_main)
+  if not M.jit or type(M.jit.off) ~= "function" then return end
+  local seen = {}
+  local function mark(f)
+    if type(f) ~= "function" or seen[f] then return end
+    seen[f] = true
+    if not pcall(M.jit.off, f, true) then pcall(M.jit.off, f) end
+  end
+  if type(MODULE_MAIN) == "function" then mark(MODULE_MAIN) end
+  for k, v in pairs(M) do
+    if k ~= "entry_api" and type(v) == "function" then mark(v) end
+  end
+  if type(caller_main) == "function" then mark(caller_main) end
+end
 
 M.failures = 0
 M.harness_errors = 0
@@ -735,5 +757,8 @@ function M.crit_entry_run(probe, phase, name, meta, min_exec, expect_deopt)
   end
   return M.crit(probe, phase, name, pass, reason)
 end
+
+-- Mark the verifier support module itself JIT-off before any probe loads.
+M.disable_harness_jit()
 
 return M

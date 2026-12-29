@@ -3,6 +3,7 @@
 local info = debug.getinfo(1, "S")
 local dir = info.source:match("@(.*/)") or "./"
 local L = dofile(dir .. "probe_lib.lua")
+L.disable_harness_jit(debug.getinfo(1, "f").func)
 local probe = "probe_hooks"
 L.header(probe)
 

@@ -9,6 +9,7 @@
 local info = debug.getinfo(1, "S")
 local dir = info.source:match("@(.*/)") or "./"
 local L = dofile(dir .. "../verify_m11/probe_lib.lua")
+L.disable_harness_jit(debug.getinfo(1, "f").func)
 local jitmod = require("jit")
 local function nojit(f)
   if type(f) == "function" then pcall(jitmod.off, f) end

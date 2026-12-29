@@ -4,6 +4,7 @@
 local info = debug.getinfo(1, "S")
 local dir = info.source:match("@(.*/)") or "./"
 local L = dofile(dir .. "probe_lib.lua")
+L.disable_harness_jit(debug.getinfo(1, "f").func)
 local probe = "probe_random"
 L.header(probe)
 
@@ -91,8 +92,10 @@ local function make_tables(idx, variant)
   return t, u
 end
 
-local function make_runner(case)
+local function make_runner(case, meta)
+  local audit = meta and meta.audit or nil
   return function(vals)
+    local audit_on = audit and meta.f ~= nil
     local f = vals[1]
     local parts = {}
     local variants = {
@@ -111,11 +114,30 @@ local function make_runner(case)
       local b = case.c2
       if v.kind == "nil" then b = nil
       elseif v.kind == "str" then b = "bad" end
+      local e0, s0, f0
+      if audit_on then
+        e0 = L.entry_stats(); s0 = L.stats_vm(); f0 = L.trace_of(f)
+      end
       local r
       if v.kind == "extra" then
         r = pcall_capture(f, t, tu, case.c1, b, v.n, v.mode, "extra", 99)
       else
         r = pcall_capture(f, t, tu, case.c1, b, v.n, v.mode)
+      end
+      if audit_on then
+        local e1 = L.entry_stats()
+        local vm1 = L.stats_vm()
+        local de = L.stats_delta(e1, e0)
+        local dv = L.delta(vm1, s0)
+        audit[#audit + 1] = {
+          name = v.name,
+          trace = dv.trace_count or 0, ir = dv.ir or 0,
+          mcode = dv.mcode or 0, abort = dv.abort or 0,
+          black = dv.black or 0, penalty = dv.penalty or 0,
+          deopts = de.deopts or 0, gfails = de.guard_failures or 0,
+          exec = de.executed or 0, declined = de.declined or 0,
+          target_trace0 = f0 or 0, target_trace1 = L.trace_of(f) or 0,
+        }
       end
       parts[#parts + 1] = v.name .. "=" .. r ..
         "|t=" .. L.stable(t, {}, 0) .. "|u=" .. L.stable(tu, {}, 0)
@@ -127,6 +149,7 @@ end
 local totals = {
   cases = 0, compiled_ok = 0, sem_ok = 0, replay_zero = 0,
   exec_ok = 0, deopt_or_decline = 0, vm_zero = 0,
+  entry_trace_bad = 0, postdeopt_trace = 0,
   first_fail = "none",
 }
 
@@ -134,7 +157,7 @@ for idx = 1, 32 do
   local case = make_case(idx)
   L.guard(probe, "rand_case_" .. idx, function()
     totals.cases = totals.cases + 1
-    local meta = {}
+    local meta = { audit = {} }
     local prepare = nil
     if not L.is_oracle then
       prepare = function(vals, _o1, dmeta)
@@ -146,7 +169,7 @@ for idx = 1, 32 do
       end
     end
     local o1, o2, dm = L.dual_run(probe, "p10_rand_" .. idx, case.src,
-                                  make_runner(case), prepare)
+                                  make_runner(case, meta), prepare)
     L.sem(probe, "rand_" .. idx, o2)
     if L.is_oracle then return end
     local sem_ok = (o1 == o2)
@@ -156,10 +179,33 @@ for idx = 1, 32 do
                         dcomp.compiled >= 1 and dcomp.rejected == 0
     local replay_zero = drun.replays == 0
     local exec_ok = drun.executed >= 5
-    local vm_zero = dm.d_run.vm.trace_count == 0 and
-                    dm.d_run.vm.ir == 0 and dm.d_run.vm.mcode == 0 and
-                    dm.d_run.vm.abort == 0 and dm.d_run.vm.black == 0 and
-                    dm.d_run.vm.penalty == 0
+    local entry_trace_bad = 0
+    local postdeopt_trace = 0
+    local audit = meta.audit or {}
+    for ai = 1, #audit do
+      local a = audit[ai]
+      local traced = (a.trace or 0) ~= 0 or (a.ir or 0) ~= 0 or
+                     (a.mcode or 0) ~= 0 or (a.abort or 0) ~= 0 or
+                     (a.black or 0) ~= 0 or (a.penalty or 0) ~= 0
+      if traced then
+        if (a.deopts or 0) > 0 or (a.gfails or 0) > 0 then
+          postdeopt_trace = postdeopt_trace + 1
+        else
+          entry_trace_bad = entry_trace_bad + 1
+        end
+      end
+    end
+    local vm_all_zero = dm.d_run.vm.trace_count == 0 and
+                        dm.d_run.vm.ir == 0 and dm.d_run.vm.mcode == 0 and
+                        dm.d_run.vm.abort == 0 and dm.d_run.vm.black == 0 and
+                        dm.d_run.vm.penalty == 0
+    -- Forbidden: any VM trace/recorder activity on a call that did not take a
+    -- deopt/guard-failure path (i.e. trace recording on the M11 entry path).
+    -- Allowed by contract: official bytecode JIT activity only after a deopt
+    -- has resumed the original bytecode at the exact PC (attached to target).
+    local postdeopt_allowed = postdeopt_trace > 0 and entry_trace_bad == 0 and
+                              (dm.tr_after or 0) ~= 0
+    local vm_zero = (entry_trace_bad == 0) and (vm_all_zero or postdeopt_allowed)
     local guard_path = drun.deopts >= 1 or drun.declined >= 1
     if compiled_ok then totals.compiled_ok = totals.compiled_ok + 1 end
     if sem_ok then totals.sem_ok = totals.sem_ok + 1 end
@@ -167,6 +213,8 @@ for idx = 1, 32 do
     if exec_ok then totals.exec_ok = totals.exec_ok + 1 end
     if guard_path then totals.deopt_or_decline = totals.deopt_or_decline + 1 end
     if vm_zero then totals.vm_zero = totals.vm_zero + 1 end
+    totals.entry_trace_bad = totals.entry_trace_bad + entry_trace_bad
+    totals.postdeopt_trace = totals.postdeopt_trace + postdeopt_trace
     if (not (compiled_ok and sem_ok and replay_zero and exec_ok and vm_zero)) and
        totals.first_fail == "none" then
       totals.first_fail = "case=" .. idx ..
@@ -175,6 +223,9 @@ for idx = 1, 32 do
         ";replay=" .. tostring(replay_zero) ..
         ";exec=" .. tostring(exec_ok) ..
         ";vm=" .. tostring(vm_zero) ..
+        ";entry_trace_bad=" .. tostring(entry_trace_bad) ..
+        ";postdeopt_trace=" .. tostring(postdeopt_trace) ..
+        ";tr_after=" .. tostring(dm.tr_after) ..
         ";okc=" .. tostring(dm.okc) .. ";cerr=" .. tostring(dm.cerr) ..
         ";dcomp=" .. L.fmt_entry(dcomp) .. ";drun=" .. L.fmt_entry(drun)
     end
@@ -183,6 +234,11 @@ for idx = 1, 32 do
     L.info(probe, "rand_" .. idx .. "_ok",
       tostring(compiled_ok) .. "/" .. tostring(sem_ok) .. "/" ..
       tostring(replay_zero))
+    L.info(probe, "rand_" .. idx .. "_trace",
+      "entry_trace_bad=" .. tostring(entry_trace_bad) ..
+      ";postdeopt_trace=" .. tostring(postdeopt_trace) ..
+      ";tr_after=" .. tostring(dm.tr_after) ..
+      ";vm=" .. L.fmt_vm(dm.d_run.vm))
   end)
 end
 
@@ -194,6 +250,8 @@ if not L.is_oracle then
     "cases=" .. totals.cases .. ";compiled=" .. totals.compiled_ok ..
     ";sem=" .. totals.sem_ok .. ";replay0=" .. totals.replay_zero ..
     ";exec=" .. totals.exec_ok .. ";vm0=" .. totals.vm_zero ..
+    ";entry_trace_bad=" .. tostring(totals.entry_trace_bad) ..
+    ";postdeopt_trace=" .. tostring(totals.postdeopt_trace) ..
     ";first_fail=" .. totals.first_fail)
   L.crit(probe, "P11", "random_differential_default_joff_parity_and_no_replay",
     totals.replay_zero == 32 and totals.sem_ok == 32 and

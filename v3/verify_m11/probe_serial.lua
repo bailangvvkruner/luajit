@@ -3,6 +3,7 @@
 local info = debug.getinfo(1, "S")
 local dir = info.source:match("@(.*/)") or "./"
 local L = dofile(dir .. "probe_lib.lua")
+L.disable_harness_jit(debug.getinfo(1, "f").func)
 local probe = "probe_serial"
 L.header(probe)
 
@@ -223,6 +224,101 @@ L.guard(probe, "entry_dump_no_activation", function()
   L.sem(probe, "candonly_entry_dump_header",
     hdr_str(h) .. "|preload=" .. tostring(meta.rp) ..
     "|entry_exec=" .. tostring(d.executed))
+end)
+
+-- Plan section 4.4 boundary probe: same legacy v4 blob preload onto a
+-- function that was already runtime-opted. The plan wording says the
+-- runtime-only marker is cleared on deserialize/preload; fresh preload must
+-- never activate. Record both facts explicitly instead of assuming wording.
+L.guard(probe, "same_blob_preload_boundary", function()
+  local meta = {}
+  local prepare = nil
+  if not L.is_oracle then
+    prepare = function(vals, _o1, dmeta)
+      local f = vals[1]
+      meta.f = f
+      local okc, res, cerr = L.compile_entry(f)
+      meta.okc = okc; meta.res = res; meta.cerr = cerr
+      L.record_compile(dmeta, f, okc, res, cerr)
+      local blob, derr = L.xi.dump(f)
+      meta.blob = blob; meta.derr = derr
+      meta.hdr = blob_header(blob)
+      -- Confirm target is actively running M11 entry before the same-blob preload.
+      local tp = { 5 }
+      local e0 = L.entry_stats()
+      meta.pre_sem = pcall_capture(f, tp, 3)
+      local e1 = L.entry_stats()
+      local de = L.stats_delta(e1, e0)
+      meta.pre_exec = de.executed or 0
+      -- Same-blob legacy v4 preload on the already-opted function.
+      local okp, rp, perr = pcall(L.xi.preload, f, blob)
+      meta.okp = okp; meta.rp = rp; meta.perr = perr
+      local blob2, derr2 = L.xi.dump(f)
+      meta.blob2 = blob2; meta.derr2 = derr2
+      -- Fresh function preload must not activate entry.
+      local g = fresh_fn("p10_same_blob_fresh", SRC_V4)
+      meta.g = g
+      local okgp, rgp, gperr = pcall(L.xi.preload, g, blob)
+      meta.okgp = okgp; meta.rgp = rgp; meta.gperr = gperr
+      local tg = { 7 }
+      local eg0 = L.entry_stats()
+      meta.fresh_sem = pcall_capture(g, tg, 4)
+      local eg1 = L.entry_stats()
+      local deg = L.stats_delta(eg1, eg0)
+      meta.fresh_exec = deg.executed or 0
+      meta.fresh_compiled = deg.compiled or 0
+      return nil
+    end
+  end
+  local o1, o2, dm = L.dual_run(probe, "p10_same_blob_preload", SRC_V4,
+                                v4_runner, prepare)
+  L.sem(probe, "same_blob_preload_runner", o2)
+  if L.is_oracle then return end
+  local sem_ok = (o1 == o2)
+  local h = meta.hdr
+  local hdr_ok = h ~= nil and h.magic == "XIB1" and h.format == 2 and
+                 h.version == 4 and h.lxflags == 0
+  local preload_ok = meta.okp == true and meta.rp == true
+  local blob_unchanged = type(meta.blob) == "string" and
+                         meta.blob2 == meta.blob
+  local fresh_ok = meta.okgp == true and meta.rgp == true and
+                   meta.fresh_exec == 0 and meta.fresh_compiled == 0 and
+                   meta.fresh_sem == "OK:10,11,5"
+  local d = dm.d_run.entry
+  local marker_retained = (d.executed or 0) > 0
+  local marker_cleared = (d.executed or 0) == 0
+  local core_ok = dm.okc == true and dm.res == dm.f and sem_ok and hdr_ok and
+                  preload_ok and blob_unchanged and fresh_ok and
+                  meta.pre_exec == 1 and meta.pre_sem == "OK:6,8,4"
+  L.crit(probe, "P9", "same_blob_preload_fresh_no_activation", core_ok,
+    "okc=" .. tostring(dm.okc) .. ";sem=" .. tostring(sem_ok) ..
+    ";hdr=" .. L.enc(hdr_str(h)) .. ";preload_ok=" .. tostring(preload_ok) ..
+    ";blob_unchanged=" .. tostring(blob_unchanged) ..
+    ";fresh_no_activation=" .. tostring(fresh_ok) ..
+    ";pre_exec=" .. tostring(meta.pre_exec) ..
+    ";fresh_exec=" .. tostring(meta.fresh_exec) ..
+    ";fresh_compiled=" .. tostring(meta.fresh_compiled) ..
+    ";perr=" .. tostring(meta.perr) .. ";gperr=" .. tostring(meta.gperr))
+  L.crit(probe, "P9", "same_blob_preload_clears_existing_marker",
+    core_ok and marker_cleared,
+    "plan_4_4_cleared_on_preload=" .. tostring(core_ok and marker_cleared) ..
+    ";marker_cleared=" .. tostring(marker_cleared) ..
+    ";marker_retained=" .. tostring(marker_retained) ..
+    ";pre_exec=" .. tostring(meta.pre_exec) ..
+    ";post_preload_exec=" .. tostring(d.executed or 0) ..
+    ";post_blob_eq=" .. tostring(blob_unchanged) ..
+    ";fresh_exec=" .. tostring(meta.fresh_exec) ..
+    ";preload_ok=" .. tostring(preload_ok) .. ";sem=" .. tostring(sem_ok))
+  L.sem(probe, "candonly_same_blob_preload",
+    "preload_ok=" .. tostring(preload_ok) ..
+    "|rp=" .. tostring(meta.rp) ..
+    "|blob_eq=" .. tostring(blob_unchanged) ..
+    "|pre_exec=" .. tostring(meta.pre_exec) ..
+    "|post_exec=" .. tostring(d.executed or 0) ..
+    "|marker_retained=" .. tostring(marker_retained) ..
+    "|fresh_preload=" .. tostring(meta.rgp) ..
+    "|fresh_exec=" .. tostring(meta.fresh_exec) ..
+    "|fresh_compiled=" .. tostring(meta.fresh_compiled))
 end)
 
 -- Legacy v5 callframe blob (M10) remains byte-compatible format-3/version-5
