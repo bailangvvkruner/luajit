@@ -1455,20 +1455,49 @@ static uint16_t xi_m11_expected_guard(uint32_t op)
   }
 }
 
+static int xi_m11_op_admitted(uint32_t op)
+{
+  switch (op) {
+  case XI_OP_PARAM: case XI_OP_CONST:
+  case XI_OP_MOV: case XI_OP_NOT: case XI_OP_UNM:
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD:
+  case XI_OP_EQ: case XI_OP_NE:
+  case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+  case XI_OP_BR: case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+  case XI_OP_TGETV: case XI_OP_TGETB:
+  case XI_OP_TSETV: case XI_OP_TSETB:
+  case XI_OP_RET0: case XI_OP_RET1: case XI_OP_RETN:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 static int xi_m11_meta_preflight(const LXIR *xi, const XIM11Meta *meta,
 				 const XIBlock *blocks, const XIInsn *insns,
 				 const XIPhi *phis, const uint32_t *phiargs,
+				 const XIConst *consts, const uint32_t *opargs,
 				 const XIM11OpMeta *ops)
 {
   uint32_t i, j, k, neffects = 0, first_commit = XI_NO_EFFECT_PC;
   uint64_t live[4] = { 0, 0, 0, 0 };
+  const XIDefSlot *ds = xi_defslots(xi);
   if (xi->entry >= xi->nblocks || xi->ndefs > XI_M11_MAX_DEFS ||
-      xi->framesize > 255)
+      xi->framesize > 255 || xi->ndefslots != xi->ndefs || !ds)
     return 0;
   for (i = 0; i < xi->framesize && i < 256; i++)
     live[i >> 6] |= (uint64_t)1 << (i & 63);
   if (memcmp(meta->live_mask, live, sizeof(live)) != 0)
     return 0;
+  for (i = 0; i < xi->ndefs; i++) {
+    if (ds[i].slot == XI_NOSLOT) {
+      if (ds[i].nslots != 0) return 0;
+    } else if (ds[i].slot >= xi->framesize ||
+	       ds[i].nslots > xi->framesize - ds[i].slot) {
+      return 0;
+    }
+  }
   for (i = 0; i < xi->nblocks; i++) {
     const XIBlock *bl = &blocks[i];
     if (bl->first_insn > xi->ninsns ||
@@ -1494,8 +1523,66 @@ static int xi_m11_meta_preflight(const LXIR *xi, const XIM11Meta *meta,
       if (om->op != in->op || om->srcpc != in->srcpc ||
 	  om->resume_pc != in->srcpc ||
 	  om->guard_mask != xi_m11_expected_guard(in->op) ||
+	  !xi_m11_op_admitted(in->op) ||
 	  in->srcpc >= xi->proto_sizebc)
 	return 0;
+      switch (in->op) {
+      case XI_OP_PARAM:
+	if (in->def >= xi->ndefs || in->imm >= xi->numparams ||
+	    in->imm >= xi->framesize) return 0;
+	break;
+      case XI_OP_CONST:
+	if (in->def >= xi->ndefs || in->imm >= xi->nconsts ||
+	    (consts[in->imm].tag != XI_C_NIL &&
+	     consts[in->imm].tag != XI_C_FALSE &&
+	     consts[in->imm].tag != XI_C_TRUE &&
+	     consts[in->imm].tag != XI_C_NUM)) return 0;
+	break;
+      case XI_OP_MOV: case XI_OP_NOT:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) return 0;
+	break;
+      case XI_OP_UNM:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) return 0;
+	break;
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+      case XI_OP_EQ: case XI_OP_NE:
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs) return 0;
+	break;
+      case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+	if (in->a >= xi->ndefs) return 0;
+	break;
+      case XI_OP_TGETV:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs || in->srcpc == 0) return 0;
+	break;
+      case XI_OP_TGETB:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->imm > 0xffu || in->srcpc == 0) return 0;
+	break;
+      case XI_OP_TSETV:
+	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
+	    in->imm >= xi->ndefs || in->srcpc == 0) return 0;
+	break;
+      case XI_OP_TSETB:
+	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
+	    in->imm > 0xffu || in->srcpc == 0) return 0;
+	break;
+      case XI_OP_RET1:
+	if (in->a >= xi->ndefs) return 0;
+	break;
+      case XI_OP_RETN:
+	if (in->imm < 2 || in->imm > 256 || in->imm > xi->framesize ||
+	    in->a > xi->nopargs ||
+	    (uint64_t)in->a + in->imm > xi->nopargs) return 0;
+	for (k = 0; k < in->imm; k++)
+	  if (opargs[in->a + k] >= xi->ndefs) return 0;
+	break;
+      default:
+	break;
+      }
       if (in->op == XI_OP_TSETV || in->op == XI_OP_TSETB) {
 	if (om->effect_class != XI_M11_FX_TABLE_STORE ||
 	    in->srcpc + 1 >= xi->proto_sizebc)
@@ -1539,6 +1626,7 @@ int lj_xi_m11_entry(lua_State *L, TValue *base)
   const XIPhi *phis;
   const uint32_t *phiargs;
   const XIConst *consts;
+  const uint32_t *opargs;
   XIM11OpMeta *ops;
   TValue vals[XI_M11_MAX_DEFS];
   TValue slots[256];
@@ -1586,10 +1674,12 @@ int lj_xi_m11_entry(lua_State *L, TValue *base)
   phis = xi_phis(xi);
   phiargs = xi_phiargs(xi);
   consts = xi_consts(xi);
+  opargs = xi_opargs(xi);
   ops = xi_m11_ops(meta);
   ndefs = xi->ndefs;
   framesize = xi->framesize;
-  if (!xi_m11_meta_preflight(xi, meta, blocks, insns, phis, phiargs, ops)) {
+  if (!xi_m11_meta_preflight(xi, meta, blocks, insns, phis, phiargs,
+			    consts, opargs, ops)) {
     xi_m11_stats.declined++;
     return XI_EXEC_ENTRY_FALLBACK;
   }
