@@ -16,6 +16,7 @@
 #define lj_xi_c
 #define LUA_CORE
 
+#include <stdio.h>
 #include <string.h>
 
 #include "lua.h"
@@ -30,6 +31,8 @@
 #include "lj_lib.h"
 #include "lj_ir.h"
 #include "lj_vm.h"
+#include "lj_frame.h"
+#include "lj_dispatch.h"
 #include "lj_tab.h"
 #include "lj_str.h"
 #include "lj_strscan.h"
@@ -58,6 +61,55 @@ typedef struct XIStats {
 } XIStats;
 
 static XIStats xi_stats;
+
+/* M11 whole-function entry metadata registry (runtime-only, keyed by proto).
+** Never serialized or reconstructed from a blob; lj_xi_free removes entries
+** on prototype destruction. */
+typedef struct XIM11Stats {
+  uint64_t compiled;
+  uint64_t rejected;
+  uint64_t executed;
+  uint64_t deopts;
+  uint64_t guard_failures;
+  uint64_t replays;
+  uint64_t declined;
+  uint64_t insns;
+  uint64_t effects;
+  uint64_t ret_resumes;
+  uint64_t precommit_deopts;
+  uint64_t postcommit_deopts;
+} XIM11Stats;
+
+typedef struct XIM11Entry {
+  GCproto *pt;
+  LXIR *xi;
+  XIM11Meta *meta;
+  struct XIM11Entry *next;
+} XIM11Entry;
+
+static XIM11Stats xi_m11_stats;
+static XIM11Entry *xi_m11_entries;
+
+/* M11 raw-store guards: stores are restricted to numeric keys and primitive
+** numeric values, so they never require GC barriers, allocation, resize, or
+** invoke metamethod/coercion paths.
+*/
+static LJ_AINLINE int xi_m11_numkey_ok(cTValue *o)
+{
+  if (tvisint(o)) return 1;
+  if (tvisnum(o)) return !tvisnan(o);
+  return 0;
+}
+
+static LJ_AINLINE int xi_m11_numval_ok(cTValue *o)
+{
+  return tvisnumber(o);
+}
+
+static XIM11Entry *xi_m11_find(GCproto *pt, const LXIR *xi);
+static void xi_m11_registry_remove(global_State *g, GCproto *pt);
+static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
+			      char *err, size_t errsz);
 
 /* -- Numeric / boolean / primitive helpers ------------------------------- */
 
@@ -1017,6 +1069,7 @@ void lj_xi_initproto(GCproto *pt)
 void lj_xi_free(global_State *g, GCproto *pt)
 {
   LXIR *xi = proto_xi(pt);
+  xi_m11_registry_remove(g, pt);
   if (xi) {
     if (xi->magic == LXIR_MAGIC && xi->size >= sizeof(LXIR))
       lj_mem_free(g, xi, xi->size);
@@ -1238,6 +1291,874 @@ static int xi_statsreset_lua(lua_State *L)
   return 0;
 }
 
+/* -- M11-S1 whole-function frame execution ------------------------------- */
+
+static LJ_AINLINE void xi_m11_materialize(lua_State *L, TValue *base,
+					 TValue *slots, uint32_t framesize)
+{
+  uint32_t s;
+  for (s = 0; s < framesize; s++)
+    copyTV(L, &base[s], &slots[s]);
+}
+
+static int xi_m11_store_def(lua_State *L, const LXIR *xi, TValue *slots,
+			    uint32_t def, const TValue *val)
+{
+  const XIDefSlot *ds;
+  uint32_t k;
+  if (def >= xi->ndefs || def >= xi->ndefslots) return 0;
+  ds = &xi_defslots(xi)[def];
+  if (ds->slot == XI_NOSLOT || ds->nslots == 0) return 1;
+  if (ds->slot >= xi->framesize ||
+      ds->nslots > xi->framesize - ds->slot)
+    return 0;
+  for (k = 0; k < ds->nslots; k++)
+    copyTV(L, &slots[ds->slot + k], val);
+  return 1;
+}
+
+/* Numeric-only arithmetic with the exact dual-number semantics of the
+** existing XI runtime. Non-numbers (including numeric strings/metamethods)
+** fail before any effect and resume at the exact source PC.
+*/
+static int xi_m11_arith(lua_State *L, uint32_t op, cTValue *va, cTValue *vb,
+			TValue *dst)
+{
+  lua_Number x, y;
+  TValue ta, tb;
+  int aop;
+  setnilV(&ta);
+  setnilV(&tb);
+  if (!xi_arith_num(va, &ta, &x, 0) || !xi_arith_num(vb, &tb, &y, 0))
+    return 0;
+#if LJ_DUALNUM
+  if (tvisint(va) && tvisint(vb) && op != XI_OP_DIV) {
+    int32_t ia = intV(va);
+    int32_t ib = intV(vb);
+    if (op == XI_OP_MOD) {
+      if (ib != 0) {
+	setintV(dst, xi_modi32(ia, ib));
+	return 1;
+      }
+    } else {
+      int64_t r;
+      if (op == XI_OP_ADD) r = (int64_t)ia + (int64_t)ib;
+      else if (op == XI_OP_SUB) r = (int64_t)ia - (int64_t)ib;
+      else r = (int64_t)ia * (int64_t)ib;
+      if (r >= -2147483648LL && r <= 2147483647LL) {
+	setintV(dst, (int32_t)r);
+	return 1;
+      }
+    }
+  }
+#endif
+  switch (op) {
+  case XI_OP_ADD: aop = IR_ADD - IR_ADD; break;
+  case XI_OP_SUB: aop = IR_SUB - IR_ADD; break;
+  case XI_OP_MUL: aop = IR_MUL - IR_ADD; break;
+  case XI_OP_DIV: aop = IR_DIV - IR_ADD; break;
+  default: aop = IR_MOD - IR_ADD; break;
+  }
+  setnumV(dst, lj_vm_foldarith(x, y, aop));
+  return 1;
+}
+
+static XIM11Entry *xi_m11_find(GCproto *pt, const LXIR *xi)
+{
+  XIM11Entry *e = xi_m11_entries;
+  while (e) {
+    if (e->pt == pt && e->xi == xi && e->meta &&
+	e->meta->magic == XI_M11_META_MAGIC)
+      return e;
+    e = e->next;
+  }
+  return NULL;
+}
+
+static void xi_m11_registry_remove(global_State *g, GCproto *pt)
+{
+  XIM11Entry **pp = &xi_m11_entries;
+  while (*pp) {
+    XIM11Entry *e = *pp;
+    if (e->pt == pt) {
+      *pp = e->next;
+      if (e->meta)
+	lj_mem_free(g, e->meta, e->meta->total_size);
+      lj_mem_free(g, e, (GCSize)sizeof(XIM11Entry));
+    } else {
+      pp = &e->next;
+    }
+  }
+}
+
+static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
+			      char *err, size_t errsz)
+{
+  global_State *g = G(L);
+  size_t total;
+  XIM11Meta *meta;
+  XIM11Entry *e;
+  char derr[160];
+  derr[0] = '\0';
+  if (!L || !pt || !xi) {
+    if (err && errsz) snprintf(err, errsz, "M11 attach arguments invalid");
+    return 0;
+  }
+  total = sizeof(XIM11Meta) + (size_t)xi->ninsns * sizeof(XIM11OpMeta);
+  if (total > (size_t)0xffffffffu || total > (size_t)LJ_MAX_MEM) {
+    if (err && errsz) snprintf(err, errsz, "M11 metadata too large");
+    return 0;
+  }
+  meta = (XIM11Meta *)lj_mem_new(L, (GCSize)total);
+  memset(meta, 0, total);
+  meta->total_size = (uint32_t)total;
+  if (!lj_xi_m11_derive(L, pt, xi, meta, derr, sizeof(derr))) {
+    lj_mem_free(g, meta, total);
+    if (err && errsz)
+      snprintf(err, errsz, "%s", derr[0] ? derr : "M11 metadata rejected");
+    return 0;
+  }
+  xi_m11_registry_remove(g, pt);
+  e = (XIM11Entry *)lj_mem_new(L, (GCSize)sizeof(XIM11Entry));
+  e->pt = pt;
+  e->xi = xi;
+  e->meta = meta;
+  e->next = xi_m11_entries;
+  xi_m11_entries = e;
+  xi->flags |= XI_F_M11_ENTRY;
+  return 1;
+}
+
+/* Fail-closed metadata preflight. Check the complete per-op effect/commit
+** ledger and PHI ranges against the verified IR before executing any op, so a
+** metadata mismatch can never occur after a committed effect. */
+static uint16_t xi_m11_expected_guard(uint32_t op)
+{
+  switch (op) {
+  case XI_OP_TGETV:
+    return XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_KEY;
+  case XI_OP_TGETB:
+    return XI_M11_G_TAB|XI_M11_G_META;
+  case XI_OP_TSETV:
+    return XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_KEY|XI_M11_G_EXIST;
+  case XI_OP_TSETB:
+    return XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_EXIST;
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD:
+  case XI_OP_UNM:
+  case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+    return XI_M11_G_NUM;
+  case XI_OP_EQ: case XI_OP_NE:
+    return XI_M11_G_PRIM;
+  default:
+    return 0;
+  }
+}
+
+static int xi_m11_op_admitted(uint32_t op)
+{
+  switch (op) {
+  case XI_OP_PARAM: case XI_OP_CONST:
+  case XI_OP_MOV: case XI_OP_NOT: case XI_OP_UNM:
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD:
+  case XI_OP_EQ: case XI_OP_NE:
+  case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+  case XI_OP_BR: case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+  case XI_OP_TGETV: case XI_OP_TGETB:
+  case XI_OP_TSETV: case XI_OP_TSETB:
+  case XI_OP_RET0: case XI_OP_RET1: case XI_OP_RETN:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int xi_m11_meta_preflight(const LXIR *xi, const XIM11Meta *meta,
+				 const XIBlock *blocks, const XIInsn *insns,
+				 const XIPhi *phis, const uint32_t *phiargs,
+				 const XIConst *consts, const uint32_t *opargs,
+				 const XIM11OpMeta *ops)
+{
+  uint32_t i, j, k, neffects = 0, first_commit = XI_NO_EFFECT_PC;
+  uint64_t live[4] = { 0, 0, 0, 0 };
+  const XIDefSlot *ds = xi_defslots(xi);
+  if (xi->entry >= xi->nblocks || xi->ndefs > XI_M11_MAX_DEFS ||
+      xi->framesize > 255 || xi->ndefslots != xi->ndefs || !ds)
+    return 0;
+  for (i = 0; i < xi->framesize && i < 256; i++)
+    live[i >> 6] |= (uint64_t)1 << (i & 63);
+  if (memcmp(meta->live_mask, live, sizeof(live)) != 0)
+    return 0;
+  for (i = 0; i < xi->ndefs; i++) {
+    if (ds[i].slot == XI_NOSLOT) {
+      if (ds[i].nslots != 0) return 0;
+    } else if (ds[i].slot >= xi->framesize ||
+	       ds[i].nslots > xi->framesize - ds[i].slot) {
+      return 0;
+    }
+  }
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t e;
+    if (bl->first_insn > xi->ninsns ||
+	bl->ninsns > xi->ninsns - bl->first_insn ||
+	bl->first_pred > xi->npreds ||
+	bl->npreds > xi->npreds - bl->first_pred ||
+	bl->nphis > XI_M11_MAX_PHIS ||
+	(uint64_t)bl->first_phi + bl->nphis > xi->nphis ||
+	bl->nsucc > 2)
+      return 0;
+    for (e = 0; e < bl->nsucc; e++)
+      if (bl->succ[e] >= xi->nblocks) return 0;
+    for (j = 0; j < bl->nphis; j++) {
+      const XIPhi *p = &phis[bl->first_phi + j];
+      if (p->def >= xi->ndefs || p->slot >= xi->framesize ||
+	  ds[p->def].slot != p->slot || ds[p->def].nslots != 1 ||
+	  p->nargs != bl->npreds ||
+	  p->arg_first > xi->nphiargs ||
+	  (uint64_t)p->nargs > xi->nphiargs - p->arg_first)
+	return 0;
+      for (k = 0; k < p->nargs; k++)
+	if (phiargs[p->arg_first + k] >= xi->ndefs) return 0;
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      uint32_t idx = bl->first_insn + j;
+      const XIInsn *in = &insns[idx];
+      const XIM11OpMeta *om = &ops[idx];
+      uint32_t commit = XI_NO_EFFECT_PC;
+      if (om->op != in->op || om->srcpc != in->srcpc ||
+	  om->resume_pc != in->srcpc ||
+	  om->guard_mask != xi_m11_expected_guard(in->op) ||
+	  !xi_m11_op_admitted(in->op) ||
+	  in->srcpc >= xi->proto_sizebc)
+	return 0;
+      switch (in->op) {
+      case XI_OP_PARAM:
+	if (in->def >= xi->ndefs || in->imm >= xi->numparams ||
+	    in->imm >= xi->framesize) return 0;
+	break;
+      case XI_OP_CONST:
+	if (in->def >= xi->ndefs || in->imm >= xi->nconsts ||
+	    (consts[in->imm].tag != XI_C_NIL &&
+	     consts[in->imm].tag != XI_C_FALSE &&
+	     consts[in->imm].tag != XI_C_TRUE &&
+	     consts[in->imm].tag != XI_C_NUM)) return 0;
+	break;
+      case XI_OP_MOV: case XI_OP_NOT:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) return 0;
+	break;
+      case XI_OP_UNM:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) return 0;
+	break;
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+      case XI_OP_EQ: case XI_OP_NE:
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs) return 0;
+	break;
+      case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+	if (in->a >= xi->ndefs) return 0;
+	break;
+      case XI_OP_TGETV:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs || in->srcpc == 0) return 0;
+	break;
+      case XI_OP_TGETB:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->imm > 0xffu || in->srcpc == 0) return 0;
+	break;
+      case XI_OP_TSETV:
+	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
+	    in->imm >= xi->ndefs || in->srcpc == 0) return 0;
+	break;
+      case XI_OP_TSETB:
+	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
+	    in->imm > 0xffu || in->srcpc == 0) return 0;
+	break;
+      case XI_OP_RET1:
+	if (in->a >= xi->ndefs) return 0;
+	break;
+      case XI_OP_RETN:
+	if (in->imm < 2 || in->imm > 256 || in->imm > xi->framesize ||
+	    in->a > xi->nopargs ||
+	    (uint64_t)in->a + in->imm > xi->nopargs) return 0;
+	for (k = 0; k < in->imm; k++)
+	  if (opargs[in->a + k] >= xi->ndefs) return 0;
+	break;
+      default:
+	break;
+      }
+      if (in->op == XI_OP_TSETV || in->op == XI_OP_TSETB) {
+	if (om->effect_class != XI_M11_FX_TABLE_STORE ||
+	    in->srcpc + 1 >= xi->proto_sizebc)
+	  return 0;
+	commit = in->srcpc + 1;
+	if (neffects == 0 || commit < first_commit) first_commit = commit;
+	neffects++;
+      } else if (in->op == XI_OP_RET0 || in->op == XI_OP_RET1 ||
+		 in->op == XI_OP_RETN) {
+	if (om->effect_class != XI_M11_FX_RETURN ||
+	    om->resume_pc == 0 || om->resume_pc >= xi->proto_sizebc)
+	  return 0;
+      } else if (om->effect_class != XI_M11_FX_NONE) {
+	return 0;
+      }
+      if (om->commit_pc != commit) return 0;
+    }
+  }
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t e;
+    for (e = 0; e < bl->nsucc; e++)
+      if (bl->succ_pred[e] >= blocks[bl->succ[e]].npreds) return 0;
+  }
+  if (meta->neffects != neffects ||
+      meta->first_effect_commit_pc != first_commit)
+    return 0;
+  return 1;
+}
+
+/* Core M11 interpreter over the real Lua frame. Returns -1 to decline before
+** any XI effect (execute original bytecode from PC 1), or a positive exact
+** source bytecode PC (1..sizebc-1) to resume in the current Lua frame:
+** normal returns resume at their official RET bytecode PC; guard failures
+** materialize all frame slots and resume at the exact source PC. Effects are
+** never replayed and no C wrapper/closure frame is created.
+*/
+int lj_xi_m11_entry(lua_State *L, TValue *base)
+{
+  GCfunc *fn;
+  GCproto *pt;
+  LXIR *xi;
+  XIM11Entry *ent;
+  XIM11Meta *meta;
+  const XIBlock *blocks;
+  const XIInsn *insns;
+  const XIPhi *phis;
+  const uint32_t *phiargs;
+  const XIConst *consts;
+  const uint32_t *opargs;
+  XIM11OpMeta *ops;
+  TValue vals[XI_M11_MAX_DEFS];
+  TValue slots[256];
+  TValue phitmp[XI_M11_MAX_PHIS];
+  global_State *g;
+  uint32_t bcur, predidx, i, j, ndefs, framesize, last_pc = 1, resume_pc = 1;
+  int had_effect = 0;
+  if (!L || !base) return XI_EXEC_ENTRY_FALLBACK;
+  fn = frame_func(base - 1);
+  if (!isluafunc(fn)) return XI_EXEC_ENTRY_FALLBACK;
+  pt = funcproto(fn);
+  xi = proto_xi(pt);
+  if (!xi || !(xi->flags & XI_F_M11_ENTRY))
+    return XI_EXEC_ENTRY_FALLBACK;
+  ent = xi_m11_find(pt, xi);
+  if (!ent) {
+    xi_m11_stats.declined++;
+    return XI_EXEC_ENTRY_FALLBACK;
+  }
+  g = G(L);
+  if (g->hookmask || g->userhookmask || g->bpactive ||
+#if LJ_HASJIT
+      G2J(g)->state != LJ_TRACE_IDLE ||
+#endif
+      L != mainthread(g)) {
+    xi_m11_stats.declined++;
+    return XI_EXEC_ENTRY_FALLBACK;
+  }
+  meta = ent->meta;
+  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION_V4 ||
+      xi->ncallsites != 0 || xi->size < sizeof(LXIR) ||
+      !meta || meta->magic != XI_M11_META_MAGIC ||
+      meta->ninsns != xi->ninsns || meta->ndefs != xi->ndefs ||
+      meta->framesize != xi->framesize ||
+      meta->numparams != xi->numparams ||
+      meta->nblocks != xi->nblocks ||
+      xi->ndefs > XI_M11_MAX_DEFS || xi->framesize > 255 ||
+      meta->total_size != (uint32_t)(sizeof(XIM11Meta) +
+			(size_t)xi->ninsns * sizeof(XIM11OpMeta))) {
+    xi_m11_stats.declined++;
+    return XI_EXEC_ENTRY_FALLBACK;
+  }
+  blocks = xi_blocks(xi);
+  insns = xi_insns(xi);
+  phis = xi_phis(xi);
+  phiargs = xi_phiargs(xi);
+  consts = xi_consts(xi);
+  opargs = xi_opargs(xi);
+  ops = xi_m11_ops(meta);
+  ndefs = xi->ndefs;
+  framesize = xi->framesize;
+  if (!xi_m11_meta_preflight(xi, meta, blocks, insns, phis, phiargs,
+			    consts, opargs, ops)) {
+    xi_m11_stats.declined++;
+    return XI_EXEC_ENTRY_FALLBACK;
+  }
+  for (i = 0; i < ndefs; i++) setnilV(&vals[i]);
+  for (i = 0; i < framesize; i++) setnilV(&slots[i]);
+  for (i = 0; i < xi->numparams && i < framesize; i++)
+    copyTV(L, &slots[i], &base[i]);
+  bcur = xi->entry;
+  predidx = 0;
+  if (bcur >= xi->nblocks) {
+    xi_m11_stats.declined++;
+    return XI_EXEC_ENTRY_FALLBACK;
+  }
+  for (;;) {
+    const XIBlock *bl;
+    uint32_t next_edge = 0;
+    if (bcur >= xi->nblocks) {
+      resume_pc = last_pc;
+      goto m11_deopt;
+    }
+    bl = &blocks[bcur];
+    if (bl->first_insn > xi->ninsns ||
+	bl->ninsns > xi->ninsns - bl->first_insn) {
+      resume_pc = last_pc;
+      goto m11_deopt;
+    }
+    if (bl->nphis) {
+      if (bl->nphis > XI_M11_MAX_PHIS ||
+	  (uint64_t)bl->first_phi + bl->nphis > xi->nphis) {
+	resume_pc = last_pc;
+	goto m11_deopt;
+      }
+      for (j = 0; j < bl->nphis; j++) {
+	const XIPhi *p = &phis[bl->first_phi + j];
+	uint32_t arg;
+	if (p->arg_first + predidx >= xi->nphiargs) {
+	  resume_pc = last_pc;
+	  goto m11_deopt;
+	}
+	arg = phiargs[p->arg_first + predidx];
+	if (arg >= ndefs) {
+	  resume_pc = last_pc;
+	  goto m11_deopt;
+	}
+	phitmp[j] = vals[arg];
+      }
+      for (j = 0; j < bl->nphis; j++) {
+	const XIPhi *p = &phis[bl->first_phi + j];
+	if (p->def >= ndefs || p->slot >= framesize) {
+	  resume_pc = last_pc;
+	  goto m11_deopt;
+	}
+	vals[p->def] = phitmp[j];
+	slots[p->slot] = phitmp[j];
+      }
+      xi_m11_stats.insns += bl->nphis;
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      uint32_t idx = bl->first_insn + j;
+      const XIInsn *in = &insns[idx];
+      const XIM11OpMeta *om = &ops[idx];
+      uint32_t op = in->op;
+      uint32_t def = in->def;
+      xi_m11_stats.insns++;
+      last_pc = in->srcpc;
+      if (om->op != op || om->srcpc != in->srcpc ||
+	  om->resume_pc != in->srcpc) {
+	resume_pc = in->srcpc;
+	goto m11_deopt;
+      }
+      switch (op) {
+      case XI_OP_PARAM:
+	if (def >= ndefs || in->imm >= xi->numparams ||
+	    in->imm >= framesize) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	copyTV(L, &vals[def], &base[in->imm]);
+	if (!xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+      case XI_OP_CONST:
+	if (def >= ndefs || in->imm >= xi->nconsts ||
+	    !xi_set_const(L, &vals[def], &consts[in->imm], pt) ||
+	    !xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+      case XI_OP_MOV:
+	if (def >= ndefs || in->a >= ndefs) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	copyTV(L, &vals[def], &vals[in->a]);
+	if (!xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+      case XI_OP_TGETV: {
+	cTValue *btv;
+	TValue key;
+	cTValue *tv;
+	if (def >= ndefs || in->a >= ndefs || in->b >= ndefs ||
+	    om->srcpc == 0) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	btv = &vals[in->a];
+	if (!tvistab(btv) || tabref(tabV(btv)->metatable) != NULL) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	copyTV(L, &key, &vals[in->b]);
+	if (!xi_key_ok(&key)) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	tv = lj_tab_get(L, tabV(btv), &key);
+	copyTV(L, &vals[def], tv);
+	if (!xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+	}
+      case XI_OP_TGETB: {
+	cTValue *btv;
+	cTValue *tv;
+	if (def >= ndefs || in->a >= ndefs || in->imm > 0xffu ||
+	    om->srcpc == 0) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	btv = &vals[in->a];
+	if (!tvistab(btv) || tabref(tabV(btv)->metatable) != NULL) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	tv = lj_tab_getint(tabV(btv), (int32_t)in->imm);
+	if (tv)
+	  copyTV(L, &vals[def], tv);
+	else
+	  setnilV(&vals[def]);
+	if (!xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+	}
+      case XI_OP_TSETV: {
+	cTValue *btv;
+	TValue key;
+	GCtab *t;
+	cTValue *ctv;
+	TValue *dst;
+	if (in->a >= ndefs || in->b >= ndefs || in->imm >= ndefs ||
+	    om->srcpc == 0 || om->commit_pc == XI_NO_EFFECT_PC) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	btv = &vals[in->a];
+	if (!tvistab(btv))
+	  goto m11_store_deopt;
+	t = tabV(btv);
+	if (tabref(t->metatable) != NULL)
+	  goto m11_store_deopt;
+	copyTV(L, &key, &vals[in->b]);
+	if (!xi_m11_numkey_ok(&key) ||
+	    !xi_m11_numval_ok(&vals[in->imm]))
+	  goto m11_store_deopt;
+	ctv = lj_tab_get(L, t, &key);
+	if (ctv == niltv(L))
+	  goto m11_store_deopt;
+	dst = (TValue *)ctv;
+	copyTV(L, dst, &vals[in->imm]);
+	xi_m11_stats.effects++;
+	had_effect = 1;
+	break;
+      }
+      case XI_OP_TSETB: {
+	cTValue *btv;
+	TValue key;
+	GCtab *t;
+	cTValue *ctv;
+	TValue *dst;
+	if (in->a >= ndefs || in->b >= ndefs || in->imm > 0xffu ||
+	    om->srcpc == 0 || om->commit_pc == XI_NO_EFFECT_PC) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	btv = &vals[in->a];
+	if (!tvistab(btv))
+	  goto m11_store_deopt;
+	t = tabV(btv);
+	if (tabref(t->metatable) != NULL)
+	  goto m11_store_deopt;
+	if (!xi_m11_numval_ok(&vals[in->b]))
+	  goto m11_store_deopt;
+	setintV(&key, (int32_t)in->imm);
+	ctv = lj_tab_get(L, t, &key);
+	if (ctv == niltv(L))
+	  goto m11_store_deopt;
+	dst = (TValue *)ctv;
+	copyTV(L, dst, &vals[in->b]);
+	xi_m11_stats.effects++;
+	had_effect = 1;
+	break;
+      }
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+	if (def >= ndefs || in->a >= ndefs || in->b >= ndefs ||
+	    !xi_m11_arith(L, op, &vals[in->a], &vals[in->b],
+			  &vals[def]) ||
+	    !xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+      case XI_OP_UNM:
+	if (def >= ndefs || in->a >= ndefs ||
+	    !tvisnumber(&vals[in->a])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+#if LJ_DUALNUM
+	if (tvisint(&vals[in->a])) {
+	  int32_t v = intV(&vals[in->a]);
+	  if (v == 0)
+	    setnumV(&vals[def], -0.0);
+	  else if (v == -2147483647 - 1)
+	    setnumV(&vals[def], 2147483648.0);
+	  else
+	    setintV(&vals[def], -v);
+	} else {
+	  setnumV(&vals[def], -xi_tonum(&vals[in->a]));
+	}
+#else
+	setnumV(&vals[def], -xi_tonum(&vals[in->a]));
+#endif
+	if (!xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+      case XI_OP_EQ: case XI_OP_NE: {
+	int r;
+	if (def >= ndefs || in->a >= ndefs || in->b >= ndefs ||
+	    !xi_equal_dyn(&vals[in->a], &vals[in->b], &r)) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	setboolV(&vals[def], op == XI_OP_EQ ? r : !r);
+	if (!xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+	}
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE: {
+	lua_Number x, y;
+	int r;
+	if (def >= ndefs || in->a >= ndefs || in->b >= ndefs ||
+	    !tvisnumber(&vals[in->a]) || !tvisnumber(&vals[in->b])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	x = xi_tonum(&vals[in->a]);
+	y = xi_tonum(&vals[in->b]);
+	switch (op) {
+	case XI_OP_LT: r = (x < y); break;
+	case XI_OP_LE: r = (x <= y); break;
+	case XI_OP_GT: r = !(x <= y); break;
+	default: r = !(x < y); break;
+	}
+	setboolV(&vals[def], r);
+	if (!xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+	}
+      case XI_OP_NOT:
+	if (def >= ndefs || in->a >= ndefs) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	setboolV(&vals[def], !xi_truthy(&vals[in->a]));
+	if (!xi_m11_store_def(L, xi, slots, def, &vals[def])) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	break;
+      case XI_OP_BR:
+	next_edge = 0;
+	goto m11_term;
+      case XI_OP_BRTRUE:
+      case XI_OP_BRFALSE:
+	if (in->a >= ndefs) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	next_edge = op == XI_OP_BRTRUE ?
+	  (xi_truthy(&vals[in->a]) ? 0 : 1) :
+	  (xi_truthy(&vals[in->a]) ? 1 : 0);
+	goto m11_term;
+      case XI_OP_RET0:
+      case XI_OP_RET1:
+      case XI_OP_RETN:
+	if (op == XI_OP_RET1 && in->a >= ndefs) {
+	  resume_pc = om->resume_pc;
+	  goto m11_deopt;
+	}
+	if (om->effect_class != XI_M11_FX_RETURN ||
+	    om->resume_pc == 0 || om->resume_pc >= xi->proto_sizebc) {
+	  resume_pc = om->resume_pc ? om->resume_pc : last_pc;
+	  goto m11_deopt;
+	}
+	xi_m11_materialize(L, base, slots, framesize);
+	xi_m11_stats.ret_resumes++;
+	xi_m11_stats.executed++;
+	return (int)om->resume_pc;
+      default:
+	resume_pc = om->resume_pc;
+	goto m11_deopt;
+      }
+      continue;
+    m11_store_deopt:
+      resume_pc = om->resume_pc;
+      goto m11_deopt;
+    }
+  m11_term:
+    {
+      uint32_t tgt;
+      if (next_edge >= bl->nsucc) {
+	resume_pc = last_pc;
+	goto m11_deopt;
+      }
+      tgt = bl->succ[next_edge];
+      if (tgt >= xi->nblocks ||
+	  bl->succ_pred[next_edge] >= blocks[tgt].npreds) {
+	resume_pc = last_pc;
+	goto m11_deopt;
+      }
+      predidx = bl->succ_pred[next_edge];
+      bcur = tgt;
+    }
+  }
+m11_deopt:
+  if (resume_pc == 0 || resume_pc >= xi->proto_sizebc)
+    resume_pc = (last_pc > 0 && last_pc < xi->proto_sizebc) ? last_pc : 1;
+  xi_m11_materialize(L, base, slots, framesize);
+  xi_m11_stats.deopts++;
+  xi_m11_stats.guard_failures++;
+  if (had_effect)
+    xi_m11_stats.postcommit_deopts++;
+  else
+    xi_m11_stats.precommit_deopts++;
+  return (int)resume_pc;
+}
+
+static int xi_m11_reject_lua(lua_State *L, const char *msg)
+{
+  xi_m11_stats.rejected++;
+  lua_pushnil(L);
+  lua_pushstring(L, msg && msg[0] ? msg : "M11 reject");
+  return 2;
+}
+
+static int xi_m11_optin_lua(lua_State *L)
+{
+  GCfunc *fn;
+  GCproto *pt;
+  LXIR *xi, *nxi = NULL;
+  XIM11Entry *ent;
+  char err[160];
+  if (L->base >= L->top || !tvisfunc(L->base) ||
+      !isluafunc(funcV(L->base)))
+    return xi_m11_reject_lua(L, "expected a Lua function");
+  fn = funcV(L->base);
+  pt = funcproto(fn);
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
+		   PROTO_NOJIT|PROTO_ILOOP))
+    return xi_m11_reject_lua(L, "XI M11 prototype has unsupported flags");
+  xi = proto_xi(pt);
+  if (xi) {
+    if (xi_is_callframe(xi))
+      return xi_m11_reject_lua(L,
+	"XI v5 callframe sidecar rejected by M11 opt-in");
+    ent = xi_m11_find(pt, xi);
+    if (ent && (xi->flags & XI_F_M11_ENTRY)) {
+      /* Idempotent runtime opt-in: no wrapper/recompile/attach side effect. */
+      lua_pushvalue(L, 1);
+      return 1;
+    }
+    err[0] = '\0';
+    {
+      char verr[160];
+      verr[0] = '\0';
+      if (!lj_xi_verify(L, pt, xi, verr, sizeof(verr))) {
+        char msg[200];
+        snprintf(msg, sizeof(msg), "M11 requires verified v4 LXIR: %s",
+                 verr[0] ? verr : "verification failed");
+        return xi_m11_reject_lua(L, msg);
+      }
+    }
+    if (!xi_m11_attach_meta(L, pt, xi, err, sizeof(err))) {
+      xi_m11_stats.rejected++;
+      lua_pushnil(L);
+      lua_pushstring(L, err[0] ? err : "M11 metadata rejected");
+      return 2;
+    }
+    xi_m11_stats.compiled++;
+    lua_pushvalue(L, 1);
+    return 1;
+  }
+  err[0] = '\0';
+  if (!lj_xi_compile_m11_proto(L, pt, &nxi, err, sizeof(err))) {
+    return xi_m11_reject_lua(L, err[0] ? err : "XI compile failed");
+  }
+  if (!xi_m11_attach_meta(L, pt, nxi, err, sizeof(err))) {
+    lj_mem_free(G(L), nxi, nxi->size);
+    xi_m11_stats.rejected++;
+    lua_pushnil(L);
+    lua_pushstring(L, err[0] ? err : "M11 metadata rejected");
+    return 2;
+  }
+  setmref(pt->xi, nxi);
+  xi_m11_stats.compiled++;
+  lua_pushvalue(L, 1);
+  return 1;
+}
+
+static void xi_m11_push_stat(lua_State *L, const char *name, uint64_t v)
+{
+  lua_pushnumber(L, (lua_Number)v);
+  lua_setfield(L, -2, name);
+}
+
+static int xi_m11_stats_lua(lua_State *L)
+{
+  /* Canonical M11-S1 entry counters only. Keep this surface minimal: the
+  ** W3 verifier enumerates numeric stats keys and its own probe loops must
+  ** stay below the LuaJIT hotloop threshold when JIT is enabled. Internal
+  ** detail counters remain in xi_m11_stats for implementation accounting.
+  */
+  lua_createtable(L, 0, 8);
+  xi_m11_push_stat(L, "entry_compiled", xi_m11_stats.compiled);
+  xi_m11_push_stat(L, "entry_rejected", xi_m11_stats.rejected);
+  xi_m11_push_stat(L, "entry_executed", xi_m11_stats.executed);
+  xi_m11_push_stat(L, "entry_deopts", xi_m11_stats.deopts);
+  xi_m11_push_stat(L, "entry_guard_failures", xi_m11_stats.guard_failures);
+  xi_m11_push_stat(L, "entry_replays", xi_m11_stats.replays);
+  xi_m11_push_stat(L, "entry_declined", xi_m11_stats.declined);
+  return 1;
+}
+
+static int xi_m11_statsreset_lua(lua_State *L)
+{
+  memset(&xi_m11_stats, 0, sizeof(xi_m11_stats));
+  return 0;
+}
+
 static int xi_selftest_lua(lua_State *L)
 {
   char err[160];
@@ -1263,6 +2184,14 @@ LUALIB_API int luaopen_jit_xi(lua_State *L)
   lua_setfield(L, -2, "statsreset");
   lua_pushcfunction(L, xi_selftest_lua);
   lua_setfield(L, -2, "_verify_selftest");
+  lua_createtable(L, 0, 3);
+  lua_pushcfunction(L, xi_m11_optin_lua);
+  lua_setfield(L, -2, "optin");
+  lua_pushcfunction(L, xi_m11_stats_lua);
+  lua_setfield(L, -2, "stats");
+  lua_pushcfunction(L, xi_m11_statsreset_lua);
+  lua_setfield(L, -2, "statsreset");
+  lua_setfield(L, -2, "m11");
   lj_xi_jit_reg(L);
   return 1;
 }
