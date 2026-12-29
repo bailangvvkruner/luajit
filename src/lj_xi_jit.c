@@ -268,12 +268,14 @@ static int xi_cf_callee_op_ok(BCOp op)
   }
 }
 
+static uint32_t xi_cf_first_bad_usetv(lua_State *L, GCproto *pt);
+
 static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
 			     const char **msg, uint32_t *callpc,
 			     uint32_t *nargs, uint32_t *eff_pc,
 			     uint64_t *uset_mask)
 {
-  uint32_t i, ncalls = 0, nloops = 0, looppc = 0;
+  uint32_t i, ncalls = 0, nloops = 0, looppc = 0, bad_usetv;
   uint8_t owned[256];
   uint8_t rkind[256];  /* 0 unknown, 1 numeric, 2 primitive bool/nil */
   if (pt->flags & PROTO_VARARG) {
@@ -326,6 +328,7 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
   *nargs = 0;
   *eff_pc = XI_NO_EFFECT_PC;
   *uset_mask = 0;
+  bad_usetv = xi_cf_first_bad_usetv(L, pt);
   for (i = 1; i < pt->sizebc; i++) {
     BCIns ins = lj_xi_norm_bc(L, pt, i);
     BCOp op = bc_op(ins);
@@ -387,9 +390,12 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
     case BC_USETV: {
       uint32_t vd = bc_d(ins);
       uint8_t vk = (vd < 256) ? rkind[vd] : 0;
-      if (vd >= 256 || (vk & 7u) == 0 || (vk == 4 && vd >= pt->numparams)) {
+      if (i == bad_usetv || vd >= 256 || (vk & 7u) == 0 ||
+	  (vk == 4 && vd >= pt->numparams)) {
 	*tok = XI_CF_REJ_UPVALUEJOIN;
-	*msg = "caller non-primitive upvalue store rejected";
+	*msg = (i == bad_usetv) ?
+	  "caller loop-carried non-primitive upvalue store rejected" :
+	  "caller non-primitive upvalue store rejected";
 	return 0;
       }
       /* fall through */
@@ -449,7 +455,7 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
 			     const char **msg, uint32_t *eff_class,
 			     uint32_t *eff_pc, uint64_t *uset_mask)
 {
-  uint32_t i;
+  uint32_t i, bad_usetv;
   int retseen = 0;
   uint8_t rkind[256];
   memset(rkind, 0, sizeof(rkind));
@@ -476,6 +482,7 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
   }
   *eff_class = XI_CF_FX_NONE;
   *eff_pc = XI_NO_EFFECT_PC;
+  bad_usetv = xi_cf_first_bad_usetv(L, pt);
   for (i = 1; i < pt->sizebc; i++) {
     BCOp op = bc_op(lj_xi_norm_bc(L, pt, i));
     if (op == BC_CALLM || op == BC_CALLMT) {
@@ -514,9 +521,12 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
     case BC_USETV: {
       uint32_t vd = bc_d(ins);
       uint8_t vk = (vd < 256) ? rkind[vd] : 0;
-      if (vd >= 256 || (vk & 7u) == 0 || (vk == 4 && vd >= pt->numparams)) {
+      if (i == bad_usetv || vd >= 256 || (vk & 7u) == 0 ||
+	  (vk == 4 && vd >= pt->numparams)) {
 	*tok = XI_CF_REJ_UPVALUEJOIN;
-	*msg = "callee non-primitive upvalue store rejected";
+	*msg = (i == bad_usetv) ?
+	  "callee loop-carried non-primitive upvalue store rejected" :
+	  "callee non-primitive upvalue store rejected";
 	return 0;
       }
       /* fall through */
@@ -664,6 +674,148 @@ static int xi_cf_primitive_tv(cTValue *tv)
   return tvisnumber(tv) || tvisnil(tv) || tvistrue(tv) || tvisfalse(tv);
 }
 
+static uint64_t xi_cf_uset_mask_proto(lua_State *L, GCproto *pt)
+{
+  uint64_t mask = 0;
+  uint32_t i;
+  if (!L || !pt) return 0;
+  for (i = 1; i < pt->sizebc; i++) {
+    BCIns ins = lj_xi_norm_bc(L, pt, i);
+    BCOp op = bc_op(ins);
+    if (op == BC_USETV || op == BC_USETN || op == BC_USETP) {
+      uint32_t ra = bc_a(ins);
+      if (ra < 64u) mask |= (uint64_t)1u << ra;
+    }
+  }
+  return mask;
+}
+
+/* Clearing the immutable hint for callframe closures forces the official
+** recorder to emit guarded ULOAD/UREFC accesses instead of constifying
+** closed upvalues. A later debug.setupvalue/upvaluejoin must guard-exit
+** before the call/store and never execute a stale helper closure.
+*/
+static void xi_cf_deconstify_upvalues(GCfunc *fn)
+{
+  uint32_t k;
+  if (!fn || !isluafunc(fn)) return;
+  for (k = 0; k < fn->l.nupvalues; k++) {
+    GCupval *uv;
+    if (gcref(fn->l.uvptr[k]) == NULL) continue;
+    uv = &gcref(fn->l.uvptr[k])->uv;
+    uv->immutable = 0;
+  }
+}
+
+static uint8_t xi_cf_join_kind(uint8_t a, uint8_t b)
+{
+  if (a == 0 || b == 0) return 0;
+  return (uint8_t)(a | b);
+}
+
+static void xi_cf_kind_transfer(lua_State *L, GCproto *pt, uint32_t pc,
+				uint8_t *kind)
+{
+  BCIns ins = lj_xi_norm_bc(L, pt, pc);
+  BCOp op = bc_op(ins);
+  uint32_t ra = bc_a(ins);
+  if (ra >= 256) return;
+  switch (op) {
+  case BC_MOV: {
+    uint32_t rd = bc_d(ins);
+    kind[ra] = (rd < 256) ? kind[rd] : 0;
+    break;
+  }
+  case BC_KSHORT: case BC_KNUM:
+  case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN:
+  case BC_MODVN: case BC_ADDNV: case BC_SUBNV: case BC_MULNV:
+  case BC_DIVNV: case BC_MODNV: case BC_ADDVV: case BC_SUBVV:
+  case BC_MULVV: case BC_DIVVV: case BC_MODVV: case BC_UNM:
+    kind[ra] = 1;
+    break;
+  case BC_KPRI: case BC_NOT:
+    kind[ra] = 2;
+    break;
+  default:
+    if (bcmode_a(op) == BCMdst)
+      kind[ra] = 0;
+    break;
+  }
+}
+
+static void xi_cf_scan_kinds(lua_State *L, GCproto *pt,
+			     uint32_t from, uint32_t to,
+			     uint8_t *kind, uint32_t *bad)
+{
+  uint32_t i;
+  for (i = from; i <= to && i < pt->sizebc; i++) {
+    BCIns ins = lj_xi_norm_bc(L, pt, i);
+    if (bc_op(ins) == BC_USETV) {
+      uint32_t d = bc_d(ins);
+      if (d >= 256 || kind[d] == 0)
+	if (i < *bad) *bad = i;
+    }
+    xi_cf_kind_transfer(L, pt, i, kind);
+  }
+}
+
+/* Find the first USETV whose source register may carry a non-primitive at
+** runtime, including loop-carried values across the backedge. Register kind
+** 0 is unknown/non-primitive; non-zero bits are numeric(1), bool/nil(2), and
+** runtime-checked parameter(4). The loop header is iterated to a fixed point
+** so a value written later in the loop (e.g. z = s) is seen at the earlier
+** USETV on the next iteration.
+*/
+static uint32_t xi_cf_first_bad_usetv(lua_State *L, GCproto *pt)
+{
+  uint8_t kind[256], hstate[256], state[256], newh[256];
+  uint32_t i, pk, looppc = 0, loop_end, bad;
+  int hasloop = 0, hasback = 0;
+  if (!L || !pt || pt->sizebc < 2) return 0;
+  bad = pt->sizebc;
+  memset(kind, 0, sizeof(kind));
+  for (pk = 0; pk < pt->numparams && pk < 256u; pk++)
+    kind[pk] = 4;
+  for (i = 1; i < pt->sizebc; i++) {
+    if (bc_op(lj_xi_norm_bc(L, pt, i)) == BC_LOOP && !hasloop) {
+      looppc = i; hasloop = 1;
+    }
+  }
+  if (!hasloop) {
+    xi_cf_scan_kinds(L, pt, 1, pt->sizebc - 1, kind, &bad);
+    return bad;
+  }
+  if (looppc > 1)
+    xi_cf_scan_kinds(L, pt, 1, looppc - 1, kind, &bad);
+  memcpy(hstate, kind, sizeof(hstate));
+  loop_end = pt->sizebc - 1;
+  for (i = looppc + 1; i < pt->sizebc; i++) {
+    BCIns ins = lj_xi_norm_bc(L, pt, i);
+    if (bc_op(ins) == BC_JMP) {
+      int64_t t = (int64_t)i + 1 + (int64_t)bc_j(ins);
+      if (t >= 1 && t <= (int64_t)looppc) {
+	loop_end = i; hasback = 1;
+      }
+    }
+  }
+  if (!hasback) loop_end = pt->sizebc - 1;
+  memcpy(state, hstate, sizeof(state));
+  for (i = 0; i < 32u; i++) {
+    uint32_t r;
+    memcpy(state, hstate, sizeof(state));
+    xi_cf_scan_kinds(L, pt, looppc, loop_end, state, &bad);
+    for (r = 0; r < 256u; r++)
+      newh[r] = xi_cf_join_kind(hstate[r], state[r]);
+    if (memcmp(newh, hstate, sizeof(hstate)) == 0)
+      break;
+    memcpy(hstate, newh, sizeof(hstate));
+  }
+  /* Post-loop code executes once with the loop-exit state (conservative). */
+  if (loop_end + 1 < pt->sizebc)
+    xi_cf_scan_kinds(L, pt, loop_end + 1, pt->sizebc - 1, state, &bad);
+  return bad;
+}
+
 static int xi_cf_param_uset_reject(lua_State *L, GCproto *pt,
 				   uint32_t base, uint32_t *tok)
 {
@@ -717,6 +869,11 @@ static int xi_cf_scope_reject(lua_State *L, GCproto *pt, GCfunc *fn,
     check_mt = xi_cf_callee_uses_table(L, funcproto(cfn));
     if (xi_cf_upvalues_reject(L, cfn, check_mt, tok)) return 1;
   }
+  if (xi_cf_store_upvalues_reject(L, fn, xi_cf_uset_mask_proto(L, pt), tok))
+    return 1;
+  if (cfn && xi_cf_store_upvalues_reject(L, cfn,
+					 xi_cf_uset_mask_proto(L, funcproto(cfn)), tok))
+    return 1;
   if (xi_cf_param_uset_reject(L, pt, 0, tok)) return 1;
   if (cfn && xi_cf_param_uset_reject(L, funcproto(cfn),
 				     (uint32_t)callbase + 1u + LJ_FR2, tok))
@@ -861,6 +1018,8 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
   if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc,
 			 &callee_uset))
     return xi_cf_reject(L, tok, msg);
+  xi_cf_deconstify_upvalues(fn);
+  xi_cf_deconstify_upvalues(cfn);
   if (xi_cf_store_upvalues_reject(L, fn, caller_uset, &tok) ||
       xi_cf_store_upvalues_reject(L, cfn, callee_uset, &tok))
     return xi_cf_reject(L, tok,
@@ -1031,6 +1190,8 @@ static int xi_jit_preload_callframe_lua(lua_State *L)
   if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc,
 			 &callee_uset))
     return xi_cf_preload_fail(L, msg);
+  xi_cf_deconstify_upvalues(fn);
+  xi_cf_deconstify_upvalues(cfn);
   if (xi_cf_store_upvalues_reject(L, fn, caller_uset, &tok) ||
       xi_cf_store_upvalues_reject(L, cfn, callee_uset, &tok))
     return xi_cf_preload_fail(L,
@@ -2914,6 +3075,14 @@ int lj_xi_jit_record_loop(jit_State *J)
       return 0;
     J->xi_trace = 1;
     J->xi_callframe = 1;
+    xi_cf_deconstify_upvalues(J->fn);
+    if (xi->off_callsites < xi->size &&
+	xi->off_callsites <= (uint32_t)xi->size - sizeof(XICallSite)) {
+      const XICallSite *cs = xi_callsites(xi);
+      uint32_t uv = 0;
+      GCfunc *cfn = xi_cf_resolve_fn(J->L, J->fn, pt, cs->call_srcpc, &uv);
+      if (cfn) xi_cf_deconstify_upvalues(cfn);
+    }
     return 0;
   }
   if (xi->version != LXIR_VERSION_V4 || !(xi->flags & XI_F_JIT_ELIGIBLE))
