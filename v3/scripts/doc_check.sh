@@ -39,6 +39,75 @@ fail_line() {
 section() { echo; echo "=== $* ==="; }
 
 
+# Final CP5 #2 M10 verifier manifest identity / exact-supersession authority.
+# The verifier manifest is pinned by exact SHA-256 (immutable across lead docs
+# closeout). Source and test entries must still match the frozen candidate
+# tree; documentation entries may be updated by later docs closeout. Historical
+# M8/M9/post-M9 manifest mismatches are allowed ONLY for explicitly listed
+# paths and ONLY when the actual file exactly matches this frozen M10 manifest
+# hash (or the post-M9 exact-supersession hash for paths unchanged by M10).
+M10_MANIFEST="$ROOT/v3/verify_m10/candidate_manifest.sha256"
+M10_MANIFEST_SHA=42d075964a205ba720737d466c21f5b25a8c3422269c3827b3ce92ecdc304c5a
+M10_FROZEN_VALID=0
+declare -A M10_NEWHASH=()
+if [ ! -f "$M10_MANIFEST" ]; then
+  fail_line "missing M10 verifier manifest: v3/verify_m10/candidate_manifest.sha256"
+elif [ ! -s "$M10_MANIFEST" ]; then
+  fail_line "empty M10 verifier manifest: v3/verify_m10/candidate_manifest.sha256"
+elif [ "$(sha256sum "$M10_MANIFEST" | awk '{print $1}')" != "$M10_MANIFEST_SHA" ]; then
+  fail_line "M10 verifier manifest SHA mismatch (must remain frozen)"
+elif ! grep -qx '# KIND=CANDIDATE' "$M10_MANIFEST" ||
+     ! grep -qx '# STATUS=FROZEN' "$M10_MANIFEST" ||
+     ! grep -qx '# COMMIT=35b660b6f4e58c6faa1c16bf004516400406c85e' "$M10_MANIFEST" ||
+     ! grep -qx '# TREE=a745b4047ca8e1b561991c2b5b11283513b66ce8' "$M10_MANIFEST" ||
+     ! grep -qx '# RELVER=1798539969' "$M10_MANIFEST" ||
+     ! grep -qx '# BASE_PIN=a7dbb4cae7afc914797cf0b51b96f325f33d1493' "$M10_MANIFEST" ||
+     ! grep -qx '# BASE_TREE_PIN=c080ad9cb3fbd5cd381919204eec5d463eff6435' "$M10_MANIFEST"; then
+  fail_line "M10 verifier manifest header/pin mismatch"
+else
+  m10_entries=0
+  m10_bad=0
+  declare -A M10_SEEN=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    if [[ ! "$line" =~ ^([0-9a-f]{64})'  '([^[:space:]]+)$ ]]; then
+      fail_line "malformed pinned M10 manifest line: $line"
+      m10_bad=1
+      continue
+    fi
+    hash="${BASH_REMATCH[1]}"; rel="${BASH_REMATCH[2]}"
+    if [ -n "${M10_SEEN[$rel]:-}" ]; then
+      fail_line "duplicate pinned M10 manifest path: $rel"
+      m10_bad=1
+    fi
+    M10_SEEN["$rel"]=1
+    M10_NEWHASH["$rel"]="$hash"
+    m10_entries=$((m10_entries + 1))
+    case "$rel" in
+      src/*|test/v3/*)
+        if [ ! -f "$ROOT/$rel" ]; then
+          fail_line "missing M10 manifest source/test file: $rel"
+          m10_bad=1
+        else
+          actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
+          if [ "$actual" != "$hash" ]; then
+            fail_line "M10 manifest source/test hash mismatch: $rel (got $actual want $hash)"
+            m10_bad=1
+          fi
+        fi
+        ;;
+    esac
+  done < "$M10_MANIFEST"
+  if [ "$m10_entries" -ne 652 ]; then
+    fail_line "M10 pinned manifest entry count=$m10_entries want=652"
+    m10_bad=1
+  fi
+  if [ "$m10_bad" -eq 0 ]; then
+    M10_FROZEN_VALID=1
+    echo "PASS M10 verifier manifest frozen identity (entries=$m10_entries, src/test exact, SHA pinned)"
+  fi
+fi
+
 # Final post-M9 fix candidate manifest validation FIRST (fail-closed new-manifest
 # authority for historical M8/M9 supersession). Pending placeholders are
 # accepted only when v3/verify_postm9_fix/manifest_check.sh --pending proves a
@@ -76,20 +145,69 @@ elif grep -v '^[[:space:]]*#' "$POSTM9_MANIFEST" | grep -q '<PENDING_FREEZE>'; t
     echo "PENDING post-M9 fix manifest valid all-pending 26-entry prep template (frozen manifest pending)"
   fi
 else
-  if ! bash "$ROOT/v3/verify_postm9_fix/manifest_check.sh" >/dev/null 2>&1; then
-    fail_line "post-M9 fix frozen manifest check failed (v3/verify_postm9_fix/manifest_check.sh)"
+  if [ "$(sha256sum "$POSTM9_MANIFEST" | awk '{print $1}')" != "2678eeaf8302c18eb1950c5258cd1a80120bf41a78826cba446843e2fa4ad70b" ]; then
+    fail_line "post-M9 fix frozen manifest SHA mismatch"
   else
-    POSTM9_FROZEN_VALID=1
+    p9_entries=0
+    p9_bad=0
+    declare -A P9_SEEN=()
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in ''|'#'*) continue ;; esac
-      if [[ "$line" =~ ^([0-9a-f]{64})'  '([^[:space:]]+)$ ]]; then
-        rel="${BASH_REMATCH[2]}"
-        if [ -n "${POSTM9_ALLOWED[$rel]:-}" ]; then
-          POSTM9_NEWHASH["$rel"]="${BASH_REMATCH[1]}"
+      if [[ ! "$line" =~ ^([0-9a-f]{64})'  '([^[:space:]]+)$ ]]; then
+        fail_line "malformed pinned post-M9 fix manifest line: $line"
+        p9_bad=1
+        continue
+      fi
+      hash="${BASH_REMATCH[1]}"; rel="${BASH_REMATCH[2]}"
+      p9_entries=$((p9_entries + 1))
+      if [ -z "${POSTM9_ALLOWED[$rel]:-}" ]; then
+        fail_line "unexpected/forbidden pinned post-M9 fix manifest path: $rel"
+        p9_bad=1
+        continue
+      fi
+      if [ -n "${P9_SEEN[$rel]:-}" ]; then
+        fail_line "duplicate pinned post-M9 fix manifest path: $rel"
+        p9_bad=1
+        continue
+      fi
+      P9_SEEN["$rel"]=1
+      POSTM9_NEWHASH["$rel"]="$hash"
+      if [ ! -f "$ROOT/$rel" ]; then
+        fail_line "missing post-M9 fix manifest file: $rel"
+        p9_bad=1
+        continue
+      fi
+      actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
+      if [ "$actual" != "$hash" ]; then
+        postm9_superseded=0
+        case "$rel" in
+          src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/lj_xi_ser.c|src/lj_xi_jit.c|src/lj_record.c|src/lj_trace.c|src/lj_jit.h)
+            postm9_superseded=1 ;;
+        esac
+        if [ "$postm9_superseded" -eq 1 ] && [ "$M10_FROZEN_VALID" -eq 1 ] &&
+           [ -n "${M10_NEWHASH[$rel]:-}" ] &&
+           [ "${M10_NEWHASH[$rel]}" = "$actual" ]; then
+          echo "PASS post-M9 fix path superseded by exact M10 manifest hash: $rel"
+        else
+          fail_line "post-M9 fix manifest hash mismatch: $rel (got $actual want $hash; explicit exact M10 supersession required)"
+          p9_bad=1
         fi
       fi
     done < "$POSTM9_MANIFEST"
-    echo "PASS post-M9 fix frozen manifest valid (26 entries, fail-closed)"
+    for rel in "${POSTM9_EXPECTED_PATHS[@]}"; do
+      if [ -z "${P9_SEEN[$rel]:-}" ]; then
+        fail_line "missing pinned post-M9 fix manifest path: $rel"
+        p9_bad=1
+      fi
+    done
+    if [ "$p9_entries" -ne 26 ]; then
+      fail_line "post-M9 fix pinned manifest entry count=$p9_entries want=26"
+      p9_bad=1
+    fi
+    if [ "$p9_bad" -eq 0 ]; then
+      POSTM9_FROZEN_VALID=1
+      echo "PASS post-M9 fix frozen manifest exact-supersession valid (26 entries, fail-closed)"
+    fi
   fi
 fi
 if [ "$POSTM9_PREP_PENDING" -eq 1 ] && [ ! -f "$ROOT/test/v3/xi_ssa_postm9_fix.lua" ]; then
@@ -212,13 +330,18 @@ else
         # or blanket exemption).
         superseded=0
         case "$rel" in
-          src/lj_xi_lower.c|src/lj_xi_jit.c|src/lj_record.c|src/Makefile.dep) superseded=1 ;;
+          src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/lj_xi_ser.c|src/lj_xi_jit.c|src/lj_record.c|src/lj_trace.c|src/lj_jit.h|src/Makefile.dep) superseded=1 ;;
           test/v3/xi_ssa_m6.lua|test/v3/xi_ssa_m7.lua|test/v3/xi_ssa_m8.lua) superseded=1 ;;
         esac
-        if [ "$superseded" -eq 1 ] && [ "$POSTM9_FROZEN_VALID" -eq 1 ] &&
+        new_ok=0
+        if [ "$POSTM9_FROZEN_VALID" -eq 1 ] &&
            [ -n "${POSTM9_NEWHASH[$rel]:-}" ] &&
-           [ "${POSTM9_NEWHASH[$rel]}" = "$actual" ]; then
-          echo "PASS M8 frozen path superseded by exact valid new post-M9 manifest hash: $rel"
+           [ "${POSTM9_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+        if [ "$M10_FROZEN_VALID" -eq 1 ] &&
+           [ -n "${M10_NEWHASH[$rel]:-}" ] &&
+           [ "${M10_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+        if [ "$superseded" -eq 1 ] && [ "$new_ok" -eq 1 ]; then
+          echo "PASS M8 frozen path superseded by exact valid new manifest hash: $rel"
         else
           fail_line "M8 manifest hash mismatch: $rel (got $actual want $hash; explicit exact new-manifest supersession required)"
         fi
@@ -271,12 +394,17 @@ else
     fi
     m9_superseded=0
     case "$rel" in
-      src/lj_xi_jit.c|src/lj_record.c|src/Makefile.dep) m9_superseded=1 ;;
+      src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/lj_xi_ser.c|src/lj_xi_jit.c|src/lj_record.c|src/lj_trace.c|src/lj_jit.h|src/Makefile.dep) m9_superseded=1 ;;
     esac
-    if [ "$m9_superseded" -eq 1 ] && [ "$POSTM9_FROZEN_VALID" -eq 1 ] &&
+    new_ok=0
+    if [ "$POSTM9_FROZEN_VALID" -eq 1 ] &&
        [ -n "${POSTM9_NEWHASH[$rel]:-}" ] &&
-       [ "${POSTM9_NEWHASH[$rel]}" = "$actual" ]; then
-      echo "PASS M9 historical path superseded by exact valid new post-M9 manifest hash: $rel"
+       [ "${POSTM9_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+    if [ "$M10_FROZEN_VALID" -eq 1 ] &&
+       [ -n "${M10_NEWHASH[$rel]:-}" ] &&
+       [ "${M10_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+    if [ "$m9_superseded" -eq 1 ] && [ "$new_ok" -eq 1 ]; then
+      echo "PASS M9 historical path superseded by exact valid new manifest hash: $rel"
     else
       fail_line "M9 manifest hash mismatch or unapproved supersession: $rel (got $actual want $hash)"
     fi
@@ -326,6 +454,7 @@ v3/docs/XI_SSA_M9.md
 v3/docs/XI_SSA_M9_PROOF.md
 v3/docs/XI_SSA_POSTM9_FIX.md
 v3/docs/XI_SSA_POSTM9_FIX_PROOF.md
+v3/docs/XI_SSA_M10_PROOF.md
 v3/docs/ARM64_QEMU_VALIDATION.md
 v3/docs/ROUTE_REVIEW.md
 v3/docs/SELFHOST_SEED_M0.md
@@ -536,6 +665,35 @@ if [ -f "$ROOT/v3/docs/XI_SSA_POSTM9_FIX_PROOF.md" ]; then
   fi
 else
   fail_line "missing required V3 doc: v3/docs/XI_SSA_POSTM9_FIX_PROOF.md"
+fi
+
+# CP5 #2 M10 verifier proof / candidate test / verifier harness presence.
+# The proof is verifier-owned and pinned; source/test exactness is checked by
+# the frozen M10 manifest validation above.
+if [ -f "$ROOT/v3/docs/XI_SSA_M10_PROOF.md" ]; then
+  m10_proof_sha=$(sha256sum "$ROOT/v3/docs/XI_SSA_M10_PROOF.md" | awk '{print $1}')
+  if [ "$m10_proof_sha" = "ee5e2534f09734a62eccee653e33748db0adab44c9668cfd9146ad6abb8b5fd9" ]; then
+    echo "PASS M10 proof immutable SHA: v3/docs/XI_SSA_M10_PROOF.md"
+  else
+    fail_line "M10 proof immutable SHA mismatch: got=$m10_proof_sha"
+  fi
+  if grep -q '^STATUS=PASS[[:space:]]*$' "$ROOT/v3/docs/XI_SSA_M10_PROOF.md"; then
+    echo "PASS M10 proof records STATUS=PASS"
+  else
+    fail_line "M10 proof does not record STATUS=PASS"
+  fi
+else
+  fail_line "missing required V3 doc: v3/docs/XI_SSA_M10_PROOF.md"
+fi
+if [ -f "$ROOT/test/v3/xi_ssa_m10.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m10.lua"
+else
+  fail_line "missing required V3 test: test/v3/xi_ssa_m10.lua"
+fi
+if [ -f "$ROOT/v3/verify_m10/driver.sh" ] && [ -f "$ROOT/v3/verify_m10/manifest_check.sh" ]; then
+  echo "PASS M10 verifier harness present: v3/verify_m10/driver.sh + manifest_check.sh"
+else
+  fail_line "missing M10 verifier harness files under v3/verify_m10/"
 fi
 
 section "stale claims in V3 markdown docs"

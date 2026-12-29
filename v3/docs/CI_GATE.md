@@ -136,9 +136,11 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The post-M9 correctness fix verified/merged test set
-(merge `dc189f47` tree `d5c1ba4a`; W2 candidate `75deb7cc`, W3 PASS `25aad098`,
-base `4b43a13d`) has **70 scripts**:
+`pattern_redos.lua`). The CP5 #2 M10 S1 verified/merged test set
+(merge `553c31ef` tree `99e51b8d`; W2 candidate `35b660b6`, W3 exact-SHA PASS
+`62412d0e`, base `a7dbb4ca`) has **71 scripts**:
+(historical post-M9 correctness fix merge `dc189f47` tree `d5c1ba4a`; W2
+candidate `75deb7cc`, W3 PASS `25aad098`, base `4b43a13d` was 70 scripts:
 (the historical M9 merged integration tree `v3-integ` `a2b7c0db` tree `911e5f9e`;
 base `fc35335e` + frozen W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` + verifier
 `xi_ssa_m9_diff.lua`; W3 PASS `d1ffb97d` + lead merge/remote validation PASS
@@ -148,18 +150,20 @@ syntax/dump 7 (`test_audit_subset`, `test_bitop_metamethods`, `test_compound3`,
 pattern 6 (5 correctness + `pattern_bench`), gc 8 (6 `gc_*` + `fix_gc_limits`
 + `run_gc_tests` wrapper), global+ 9 (8 `global_plus_*` including
 `global_plus_microbench` + `fix_global_plus`), instr 4, ffi 7 (including
-`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 24
+`test_ffi128_ops`), serializer 3, ctfe 2 (`ctfe_core`, `ctfe_memory`), xi 25
 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`,
 `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`,
 `xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`,
 `xi_ssa_m6`, `xi_ssa_m6_diff`, `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`,
 `xi_ssa_m8_diff`, frozen `xi_ssa_m9`, verifier-owned `xi_ssa_m9_diff`,
 verified candidate `xi_ssa_postm9_fix`, verifier-owned
-`xi_ssa_postm9_fix_diff`; historical verified M8 tree was 66 scripts/xi 20, M7
-tree was 64 and M6 tree was 62). The two
+`xi_ssa_postm9_fix_diff`, candidate `xi_ssa_m10`; historical verified M8 tree
+was 66 scripts/xi 20, M7 tree was 64 and M6 tree was 62). The two
 internal benchmarks are `pattern_bench.lua` and `global_plus_microbench.lua`;
-default gate runs all 70 in both modes (140 invocations; historical M9 tree 68
-in both modes / 136), while `V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 68 in both modes (136 invocations; historical M9 tree 66 / 132)
+default gate runs all 71 in both modes (142 invocations; historical post-M9
+fix tree 70/140, historical M9 tree 68 in both modes / 136), while
+`V3_CHECK_INTERNAL_BENCH=0`/quick mode runs 69 in both modes (138 invocations;
+historical post-M9 fix tree 68/136, historical M9 tree 66 / 132)
 and prints `SKIP` lines for the two benchmarks.
 
 All deterministic `test/v3/*.lua` tests must produce identical stdout/stderr in
@@ -219,7 +223,7 @@ Modes:
 - Quick (`V3_QUICK=1` or `--quick`): skips clean by default and exports
   `V3_CHECK_SELFHOST=0`, `V3_CHECK_BENCH=0`, `V3_CHECK_PERF=0`,
   `V3_CHECK_INTERNAL_BENCH=0` unless explicitly set. Still runs smoke,
-  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 68 non-benchmark
+  `v3/tests/jit_*.lua`, arena luajit3 (if available), and the 69 non-benchmark
   `test/v3/*.lua` scripts in default + `-joff` (internal benchmarks print
   `SKIP`).
 
@@ -258,9 +262,10 @@ Notes:
   `v3/tests/jit_*.lua`, each in default JIT and `-joff`; then
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
-  the slow ~469s suite). This resolves to 71 files x 2 modes (142 invocations/
-  static selector count for the post-M9 correctness fix verified/merged tree
-  `dc189f47` tree `d5c1ba4a`; historical M9 merged integration tree `v3-integ`
+  the slow ~469s suite). This resolves to 72 files x 2 modes (144 invocations/
+  static selector count for the CP5 #2 M10 S1 verified/merged tree `553c31ef`
+  tree `99e51b8d`; historical post-M9 fix tree `dc189f47`/`d5c1ba4a` resolved to
+  71 files x 2 modes = 142; historical M9 merged integration tree `v3-integ`
   `a2b7c0db` tree `911e5f9e`, base `fc35335e` + frozen W2 `xi_ssa_m9.lua` +
   verifier `xi_ssa_m9_diff.lua`, W3 PASS `d1ffb97d` + lead merge/remote validation
   PASS remains 69 files x2=138; historical M8 combined tree was

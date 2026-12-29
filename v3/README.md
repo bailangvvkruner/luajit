@@ -8,16 +8,19 @@ this is a runnable vertical slice of syntax, GC, pattern, JIT, FFI, debug,
 self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
-Current integration branch is `v3-integ` at merge head
-`dc189f47d7340bf5aa8f89f91df15afed0b82e92` (tree
-`d5c1ba4a577fc8dbcedbccf73a8dcdf7b505c1ee`), after lead merged
-`v3/x64-postm9-fix-verify` final `25aad09805dc5504fb8ae23daba8ceaa8a473f8e`
-(tree `d5c1ba4a`) `--no-ff` into `v3-integ`, preserving W2 candidate
-`75deb7cc8eb7eac5dc1368228e997169b2dffa4b` (tree
-`930f9a3a35340f996d211f051eff7772ad354a10`) six blobs byte-identical; W3
-merge candidate `986077d03d8a1d9c2470f99cd0694c9bdb992ced` (tree `7a275029`),
-base `4b43a13d` (tree `7a088af5`); docs closeout is on top; org refs in
-`coord/lsremote_org.txt` (no push-state/count claim here). Historical audit2/lead docs
+Current integration branch is `v3-integ` at code/merge head
+`553c31efd0f36fae11ccd7fb66669a7eb0fbfb5d` (tree
+`99e51b8d97fea8790d0ccc2a79e655aa0bbd1496`), after lead accepted W3 CP5 #2 M10
+PASS (`v3/x64-cp5-verify` final `62412d0e42609a82ef7966dee441ec3947bb05d1`, proof
+`v3/docs/XI_SSA_M10_PROOF.md` `STATUS=PASS`) and `--no-ff` merged
+`v3/x64-cp5-impl` candidate `35b660b6f4e58c6faa1c16bf004516400406c85e` (tree
+`a745b4047ca8e1b561991c2b5b11283513b66ce8`) plus the verifier branch, preserving
+candidate/verifier blobs; base `a7dbb4cae7afc914797cf0b51b96f325f33d1493` (tree
+`c080ad9cb3fbd5cd381919204eec5d463eff6435`); docs closeout is on top; org refs in
+`coord/lsremote_org.txt` (no push-state/count claim here). Historical post-M9
+fix merge head is `dc189f47d7340bf5aa8f89f91df15afed0b82e92` (tree
+`d5c1ba4a577fc8dbcedbccf73a8dcdf7b505c1ee`, W2 `75deb7cc` + W3 PASS `25aad098`).
+Historical audit2/lead docs
 merge head `7e19cc44` and historical M9 code/merge head
 `a2b7c0dbba48ceab6b6445d8817bd5484d700b33` (tree
 `911e5f9e740872eeff29cbb9295c06831a22cd9b`, after lead accepted W3 M9 PASS
@@ -63,7 +66,23 @@ recover tolerated non-XI 1161/2428 lines `RECOVER_XI_SOURCE_UB_LOCATIONS=0`;
 optional ASan/repeat/determinism/stress/full `run.sh` not run. No hook-aware XI
 mcode/strict-zero-UB/default/speedup/C4/C5/unified/full-3.0 claim.
 
-M10 pre-S2 probe on base `4b43a13d` for general #2 call-frame/whole-call
+CP5 #2 M10 S1 verified/merged scope (candidate `35b660b6` tree `a745b404`,
+relver `1798539969`, W3 exact-SHA PASS `62412d0e`, lead merge `553c31ef`):
+LXIR v5 + XIB1 format 3 sidecar `XICallSite` rows, opt-in
+`xi.jit.compile_callframe(f)` returning original function identity, on-demand
+preload, legacy APIs rejecting v5 callframe sidecars, official-recorder bridge
+for verified fixed-result `BC_CALL`, effect commit-once/resume, hook line/count
+parity, M2 pre-effect rejects, P1–P12 three-lane probes 73/73 candidate default
+and `-joff` (`COMPARE_STATUS=PASS probes=6 phases=12`), proof
+`v3/docs/XI_SSA_M10_PROOF.md` (`STATUS=PASS`). Residual gaps remain documented:
+runtime upvalue target mutation after compile still builds a callframe trace
+token 0; fixed-result calls with nresults 0/>1 reject token 16; string USETS
+reject token 13; non-primitive USETV reject token 13; second sidecar rejects
+token 18; caller effect-row USET metadata absent; UBSan not passed; broader
+checkhook gate not run. No S2/default promotion/performance/C4/C5/unified IR/
+full LuaJIT 3.0 claim.
+
+Historical M10 pre-S2 probe on base `4b43a13d` for general #2 call-frame/whole-call
 fallback-deopt **FAILED** (`coord/x64/m10_pre_s2_probe.md`, baseline binary
 `646f4ccd...`; no general call frame, whole-call entry/mid fallback restart,
 error traceback extra wrapper frame, hooks parity fail, no positive GC/frame
@@ -72,9 +91,16 @@ no RTE-02 S1/S2 under `lj_xi*`-only boundary, no narrow-template substitute,
 M8/M9 remain frozen; future #2 needs a new plan-only explicit core-boundary or
 separately reviewed Option A virtual-frame design + stronger probe; next CP3
 verifier consolidation / B1 metadata contract / C4 pre-registration (governance
-plan and unfilled C4 template in `coord/x64/`). Current merged-tree counts are
-**70 scripts** / xi 24 / quick 68 / default 140 / ASan 71×2=142 (candidate
-`xi_ssa_postm9_fix.lua` + verifier-owned `xi_ssa_postm9_fix_diff.lua`);
+plan and unfilled C4 template in `coord/x64/`). Current merged-tree counts are **71 scripts** / xi 25 (`xi_ssa_m0`, `xi_ssa_m1`,
+`xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`,
+`xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`,
+`xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`,
+`xi_ssa_m6_diff`, `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`,
+`xi_ssa_m8_diff`, `xi_ssa_m9`, `xi_ssa_m9_diff`, `xi_ssa_postm9_fix`,
+`xi_ssa_postm9_fix_diff`, `xi_ssa_m10`) / quick 69 / default 142 / ASan 72×2=144
+(CP5 #2 M10 S1 candidate `35b660b6` + W3 exact-SHA PASS `62412d0e` + lead merge
+`553c31ef`; proof `v3/docs/XI_SSA_M10_PROOF.md` `STATUS=PASS`); historical
+post-M9 fix 70 scripts / xi 24 / quick 68 / default 140 / ASan 71×2=142;
 historical M9 merged counts remain 68 scripts / xi 22 / quick 66 / default 136 /
 ASan 69×2=138; historical W2 M9 candidate-alone 67/21/65/134/68×2=136 and
 historical M8/G4 `v3-integ` `74d3e9a4` counts 66/20/64/132/67×2=134. Not #1092
@@ -198,7 +224,7 @@ make clean && make -j"${V3_JOBS:-2}"
 V3_CHECK_BENCH=0 V3_CHECK_LJ3=0 V3_CHECK_LJ2=0 V3_CHECK_51=0 \
   ./v3/scripts/gate.sh ./src/luajit
 
-# Quick CI smoke: incremental build, test/v3 68 scripts x2 modes, 9 JIT tests
+# Quick CI smoke: incremental build, test/v3 69 scripts x2 modes, 9 JIT tests
 ./v3/scripts/ci.sh --quick
 
 # Full CI/gate with optional external suites (arena auto-probe or LUAJIT_ARENA)
@@ -232,13 +258,19 @@ for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
 sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 ```
 
-Post-M9 correctness fix verified/merged counts (merge `dc189f47`, tree `d5c1ba4a`;
+CP5 #2 M10 S1 verified/merged counts (merge `553c31ef`, tree `99e51b8d`; W2
+candidate `35b660b6`, W3 exact-SHA PASS `62412d0e`, base `a7dbb4ca`) are
+**71 scripts** / xi 25 / quick 69 / default 142 invocations / ASan 72 files
+x2 = 144; the new verifier namespace `v3/verify_m10/`, verifier-owned proof
+`v3/docs/XI_SSA_M10_PROOF.md` (`STATUS=PASS`), candidate test
+`test/v3/xi_ssa_m10.lua`, and verifier harness are merged and verified.
+Historical post-M9 correctness fix counts (merge `dc189f47`, tree `d5c1ba4a`;
 W2 candidate `75deb7cc`, W3 exact-SHA PASS `25aad098`, base `4b43a13d`) are
-**70 scripts** / xi 24 / quick 68 / default 140 invocations / ASan 71 files
-x2 = 142; the new verifier namespace `v3/verify_postm9_fix/`, verifier-owned
+70 scripts / xi 24 / quick 68 / default 140 invocations / ASan 71 files
+x2 = 142; namespace `v3/verify_postm9_fix/`, verifier-owned
 `test/v3/xi_ssa_postm9_fix_diff.lua`, candidate test
 `test/v3/xi_ssa_postm9_fix.lua`, and proof `docs/XI_SSA_POSTM9_FIX_PROOF.md`
-(`STATUS=PASS`) are merged and verified. Historical M9 merged integration counts
+(`STATUS=PASS`) remain verified history. Historical M9 merged integration counts
 remain 68 scripts / xi 22 / quick 66 / default 136 invocations / ASan 69 files
 x2 = 138; historical M9 candidate-alone count without verifier diff is
 67/21/65/134/68x2=136. Historical verified M8 combined merged-tree counts were
@@ -248,21 +280,22 @@ x2 = 134 (candidate-only 65/19/63/130/66x2=132; historical M7 tree
 results are recorded in `XI_SSA_POSTM9_FIX_PROOF.md`, `XI_SSA_M9_PROOF.md`,
 `XI_SSA_M8_PROOF.md`, `XI_SSA_M7_PROOF.md` and `XI_SSA_M6_PROOF.md`:
 
-- `test/v3/*.lua`: **70 scripts** (post-M9 correctness fix merged/verified at
-  `dc189f47`; candidate `xi_ssa_postm9_fix.lua` and verifier
-  `xi_ssa_postm9_fix_diff.lua` frozen/verified) = syntax/dump 7, pattern 6,
-  gc 8, global+ 9, instr 4, ffi 7, serializer 3, ctfe 2, xi 24 (`xi_ssa_m0`,
-  `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`,
-  `xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`,
-  `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`,
-  `xi_ssa_m6_diff`, `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`,
-  `xi_ssa_m8_diff`, `xi_ssa_m9`, `xi_ssa_m9_diff`, `xi_ssa_postm9_fix` and
-  `xi_ssa_postm9_fix_diff`). Two are internal benchmarks (`pattern_bench.lua`,
-  `global_plus_microbench.lua`); default gate runs all 70 x default/`-joff`
-  (140 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 68 x2 (136) and
-  skips the benchmarks; ASan selector 71 files x2 = 142. Historical M9 merged
-  integration tree counts remain 68 scripts / xi 22 / quick 66 / default 136 /
-  ASan 69 files x2 = 138.
+- `test/v3/*.lua`: **71 scripts** (CP5 #2 M10 S1 merged/verified at
+  `553c31ef`; candidate/verifier `xi_ssa_m10.lua` + `v3/verify_m10/*`) =
+  syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
+  ctfe 2, xi 25 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`,
+  `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`,
+  `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`,
+  `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`, `xi_ssa_m7`,
+  `xi_ssa_m7_diff`, `xi_ssa_m8`, `xi_ssa_m8_diff`, `xi_ssa_m9`,
+  `xi_ssa_m9_diff`, `xi_ssa_postm9_fix`, `xi_ssa_postm9_fix_diff`,
+  `xi_ssa_m10`). Two are internal benchmarks (`pattern_bench.lua`,
+  `global_plus_microbench.lua`); default gate runs all 71 x default/`-joff`
+  (142 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 69 x2 (138) and
+  skips the benchmarks; ASan selector 72 files x2 = 144. Historical post-M9
+  fix counts remain 70 scripts / xi 24 / quick 68 / default 140 / ASan
+  71 files x2 = 142; historical M9 merged integration tree counts remain
+  68 scripts / xi 22 / quick 66 / default 136 / ASan 69 files x2 = 138.
   Deterministic stdout must match
   across modes except `pattern_redos.lua` and the two timing benchmarks.
 - `v3/tests/jit_*.lua`: **9 tests** x default/`-joff`, rc-checked (some print

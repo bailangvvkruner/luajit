@@ -60,8 +60,8 @@ form `@<row-id>` must resolve to a table row. Eligibility/flag tokens such as
 
 `v3/metadata/x64_contract.tsv` contains:
 
-- 32 `op` rows covering every current `XI_OP_*` enum entry from
-  `XI_OP_PARAM` through `XI_OP_RET1` in `src/lj_xi.h`, one-to-one; the
+- 33 `op` rows covering every current `XI_OP_*` enum entry from
+  `XI_OP_PARAM` through `XI_OP_SETUPVAL` in `src/lj_xi.h`, one-to-one; the
   `XI_OP__MAX` sentinel is not an operation and is not a row.
 - 20 `guard` rows covering entry parameter requirements, checkhook, source-PC
   ordering, post-effect ordering, table metatable/key/value checks,
