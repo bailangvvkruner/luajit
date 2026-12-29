@@ -116,6 +116,11 @@ local function reject_case(label, src, args_kind)
       ";dcomp=" .. L.fmt_entry(dcomp) .. ";drun=" .. L.fmt_entry(drun))
     L.crit(probe, "P3", "negative_" .. label .. "_no_activation", pass and no_act,
       "dcomp=" .. L.fmt_entry(dcomp) .. ";drun=" .. L.fmt_entry(drun))
+    L.crit(probe, "S8", "negative_" .. label .. "_fail_closed",
+      pass and rejected and no_act and unchanged,
+      "sem=" .. tostring(sem_ok) .. ";rejected=" .. tostring(rejected) ..
+      ";no_act=" .. tostring(no_act) .. ";unchanged=" .. tostring(unchanged) ..
+      ";err=" .. L.enc(tostring(meta.cerr or "")))
     L.info(probe, "negative_" .. label .. "_compile", L.fmt_entry(dcomp))
   end)
 end
@@ -506,6 +511,10 @@ return f
   L.crit(probe, "P2", "negative_metamethod_no_replay",
     pass and no_replay and inv,
     "bad=" .. L.fmt_entry(bad) .. ";inv=" .. tostring(inv))
+  L.crit(probe, "S10", "negative_metamethod_runtime_fail_closed",
+    pass and guard_ok and inv and no_replay,
+    "guard=" .. tostring(guard_ok) .. ";inv=" .. tostring(inv) ..
+    ";bad=" .. L.fmt_entry(bad))
   L.info(probe, "negative_metamethod_bad_delta", L.fmt_entry(bad))
 end)
 
@@ -562,6 +571,10 @@ return f
     ";err=" .. L.enc(tostring(meta.cerr or "")))
   L.crit(probe, "P2", "negative_error_no_replay", pass and no_replay and inv,
     "bad=" .. L.fmt_entry(bad) .. ";inv=" .. tostring(inv))
+  L.crit(probe, "S10", "negative_error_runtime_fail_closed",
+    pass and guard_ok and inv and no_replay,
+    "guard=" .. tostring(guard_ok) .. ";inv=" .. tostring(inv) ..
+    ";bad=" .. L.fmt_entry(bad))
   L.info(probe, "negative_error_bad_delta", L.fmt_entry(bad))
 end)
 
@@ -627,6 +640,10 @@ return f
   L.crit(probe, "P2", "negative_unsupported_key_no_replay",
     pass and no_replay,
     "bt=" .. L.fmt_entry(bt) .. ";bf=" .. L.fmt_entry(bf))
+  L.crit(probe, "S10", "negative_unsupported_key_fail_closed",
+    pass and guard_ok and inv and no_replay,
+    "guard=" .. tostring(guard_ok) .. ";inv=" .. tostring(inv) ..
+    ";bt=" .. L.fmt_entry(bt) .. ";bf=" .. L.fmt_entry(bf))
   L.info(probe, "negative_unsupported_key_bad_table", L.fmt_entry(bt))
   L.info(probe, "negative_unsupported_key_bad_func", L.fmt_entry(bf))
 end)

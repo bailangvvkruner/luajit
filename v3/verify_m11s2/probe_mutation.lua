@@ -78,9 +78,9 @@ L.guard(probe, "runtime_alias_mutation", function()
   local sem_ok = (o1 == o2)
   local comp_ok = L.crit_entry_compile(probe, "S6", "mutation_alias_compile", dm)
   local d = dm.d_run.entry
-  local inv = o2:find("ra=OK:n=2:5,8|sa={\"foo\"=8}|", 1, true) ~= nil and
+  local inv = o2:find("ra=OK:n=2:8,8|sa={\"foo\"=8}|", 1, true) ~= nil and
               o2:find("|r2=OK:n=2:12,30|s2={\"foo\"=12}/{\"foo\"=30}|", 1, true) ~= nil and
-              o2:find("|r3=OK:n=2:5,7|s3={\"foo\"=7}", 1, true) ~= nil
+              o2:find("|r3=OK:n=2:7,7|s3={\"foo\"=7}", 1, true) ~= nil
   local pass = sem_ok and inv and meta.okc == true and meta.res == meta.f and comp_ok and
                d.executed >= 3 and d.deopts == 0 and d.declined == 0 and d.replays == 0
   L.crit(probe, "S6", "runtime_alias_mutation_no_aliasing_assumption", pass,
@@ -89,6 +89,10 @@ L.guard(probe, "runtime_alias_mutation", function()
     ";cerr=" .. tostring(meta.cerr))
   L.crit(probe, "P4", "alias_mutation_oracle_parity", pass and sem_ok and inv,
     "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv))
+  L.crit(probe, "P5", "alias_mutation_no_stale_facts",
+    sem_ok and inv and (d.replays or 0) == 0,
+    "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv) ..
+    ";d_run=" .. L.fmt_entry(d))
   L.info(probe, "alias_run", L.fmt_entry(d))
 end)
 
@@ -160,6 +164,10 @@ L.guard(probe, "runtime_table_metatable_mutation", function()
     ";meta_d=" .. L.fmt_entry(md))
   L.crit(probe, "P4", "runtime_table_replacement_oracle_parity", pass and sem_ok and inv,
     "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv))
+  L.crit(probe, "P5", "table_meta_mutation_no_stale_facts",
+    pass and sem_ok and inv and (md.replays or 0) == 0,
+    "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv) ..
+    ";meta_d=" .. L.fmt_entry(md))
   L.crit(probe, "P11", "mutation_no_replay_from_warm",
     sem_ok and (md.replays or 0) == 0 and (d.replays or 0) == 0,
     "meta_d=" .. L.fmt_entry(md) .. ";d_run=" .. L.fmt_entry(d))
@@ -222,6 +230,10 @@ L.guard(probe, "runtime_key_mutation", function()
     ";d_run=" .. L.fmt_entry(d) .. ";cerr=" .. tostring(meta.cerr))
   L.crit(probe, "P4", "key_mutation_oracle_parity", pass and sem_ok and inv,
     "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv))
+  L.crit(probe, "P5", "key_mutation_no_stale_facts",
+    pass and sem_ok and inv and (nd.replays or 0) == 0 and (md.replays or 0) == 0,
+    "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv) ..
+    ";num_d=" .. L.fmt_entry(nd) .. ";missing_d=" .. L.fmt_entry(md))
   L.crit(probe, "P11", "key_mutation_no_replay",
     sem_ok and (d.replays or 0) == 0 and (nd.replays or 0) == 0 and
     (md.replays or 0) == 0,

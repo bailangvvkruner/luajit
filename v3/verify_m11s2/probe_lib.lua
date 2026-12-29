@@ -747,7 +747,7 @@ function M.prepare_compile(meta)
   end
 end
 
-function M.debug_stable(meta, dm)
+function M.debug_unchanged(meta, dm)
   local f = dm.vals2 and dm.vals2[1] or meta.f
   local i2 = f and debug.getinfo(f, "S") or nil
   return meta.i0 and meta.i1 and i2 and
@@ -756,7 +756,11 @@ function M.debug_stable(meta, dm)
          meta.i0.linedefined == i2.linedefined and
          meta.i0.lastlinedefined == meta.i1.lastlinedefined and
          meta.i0.lastlinedefined == i2.lastlinedefined and
-         meta.dump0 == meta.dump1 and meta.okc == true
+         meta.dump0 == meta.dump1
+end
+
+function M.debug_stable(meta, dm)
+  return M.debug_unchanged(meta, dm) and meta.okc == true
 end
 
 M.disable_harness_jit()

@@ -68,7 +68,7 @@ local function prepare_debug(meta)
     meta.okc = okc; meta.res = res; meta.cerr = cerr
     L.record_compile(dmeta, f, okc, res, cerr)
     meta.i1 = debug.getinfo(f, "S")
-    if okc then meta.dump1 = string.dump(f) else meta.dump1 = "" end
+    meta.dump1 = string.dump(f)
     return nil
   end
 end
@@ -137,7 +137,7 @@ L.guard(probe, "eq_unsupported_pre_effect", function()
   L.sem(probe, "string_eq_unsupported_state", o2)
   if L.is_oracle then return end
   local sem_ok = (o1 == o2)
-  local comp_ok = L.crit_entry_compile(probe, "S1", "string_eq_unsupported_compile", dm)
+  local comp_ok = L.crit_entry_compile(probe, "S2", "string_eq_unsupported_compile", dm)
   local d = dm.d_run.entry
   local bad = meta.bad_delta or {}
   local inv = o2:find("|wt={\"bar\"=1;\"foo\"=2}|", 1, true) ~= nil and
@@ -154,14 +154,14 @@ L.guard(probe, "eq_unsupported_pre_effect", function()
     ";exact_once=" .. tostring(exact_once) ..
     ";bad=" .. L.fmt_entry(bad) .. ";d_run=" .. L.fmt_entry(d) ..
     ";cerr=" .. tostring(meta.cerr))
-  L.crit(probe, "S1", "string_eq_mixed_pre_effect_decline", pass,
+  L.crit(probe, "S2", "string_eq_mixed_pre_effect_decline", pass,
     "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv) ..
     ";guard=" .. tostring(guard_ok) .. ";bad=" .. L.fmt_entry(bad))
   L.info(probe, "eq_unsupported_run", L.fmt_entry(d))
   L.info(probe, "eq_unsupported_bad_delta", L.fmt_entry(bad))
 end)
 
--- S1: all string relational operators (dynamic and string-constant forms)
+-- S3: all string relational operators (dynamic and string-constant forms)
 -- must either execute correctly through S2 or fail closed pre-effect/opt-in
 -- with exact oracle parity. No wrong result/error/alloc is accepted.
 L.guard(probe, "rel_string_parity", function()
@@ -197,7 +197,7 @@ L.guard(probe, "rel_string_parity", function()
                      (dcomp.rejected or 0) >= 1 and (dcomp.compiled or 0) == 0 and
                      (dcomp.replays or 0) == 0
     mode = "OPTIN_REJECT"
-    pass = rejected and sem_ok and L.debug_stable(meta, dm) and
+    pass = rejected and sem_ok and L.debug_unchanged(meta, dm) and
            (drun.replays or 0) == 0
   else
     local compiled = meta.okc == true and meta.res == meta.f and
@@ -217,7 +217,7 @@ L.guard(probe, "rel_string_parity", function()
            (executed + deopts + declined >= ncalls or
             (executed >= ncalls and deopts == 0 and declined == 0))
   end
-  L.crit(probe, "S1", "string_rel_string_oracle_parity", pass,
+  L.crit(probe, "S3", "string_rel_string_oracle_parity", pass,
     "mode=" .. mode .. ";sem=" .. tostring(sem_ok) ..
     ";okc=" .. tostring(meta.okc) .. ";cerr=" .. L.enc(tostring(meta.cerr or "")) ..
     ";dcomp=" .. L.fmt_entry(dcomp) .. ";drun=" .. L.fmt_entry(drun))
@@ -302,7 +302,7 @@ return f
                  ((compiled and dcomp.complete == true and
                    (dcomp.compiled or 0) >= 1 and (dcomp.rejected or 0) == 0) or
                   (optin_reject and (dcomp.replays or 0) == 0))
-    L.crit(probe, "S1", "string_rel_mixed_" .. tag .. "_pre_effect", pass,
+    L.crit(probe, "S3", "string_rel_mixed_" .. tag .. "_pre_effect", pass,
       "sem=" .. tostring(sem_ok) .. ";okc=" .. tostring(meta.okc) ..
       ";warm=" .. tostring(inv_warm) .. ";err=" .. tostring(inv_err) ..
       ";meta=" .. tostring(inv_meta) .. ";calls=" .. tostring(meta.meta_calls) ..
@@ -361,7 +361,7 @@ L.guard(probe, "eq_metamethod_once", function()
   L.sem(probe, "string_eq_meta_state", o2)
   if L.is_oracle then return end
   local sem_ok = (o1 == o2)
-  local comp_ok = L.crit_entry_compile(probe, "S1", "string_eq_meta_compile", dm)
+  local comp_ok = L.crit_entry_compile(probe, "S2", "string_eq_meta_compile", dm)
   local inv = o2:find("|wt={\"bar\"=1;\"foo\"=2}|", 1, true) ~= nil and
               o2:find("|br=OK:n=3:true,2,1|", 1, true) ~= nil and
               o2:find("|bt={\"bar\"=1;\"foo\"=2}|", 1, true) ~= nil and

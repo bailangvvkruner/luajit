@@ -42,7 +42,7 @@ local function prepare_debug(meta)
     meta.okc = okc; meta.res = res; meta.cerr = cerr
     L.record_compile(dmeta, f, okc, res, cerr)
     meta.i1 = debug.getinfo(f, "S")
-    if okc then meta.dump1 = string.dump(f) else meta.dump1 = "" end
+    meta.dump1 = string.dump(f)
     return nil
   end
 end
@@ -144,7 +144,7 @@ L.guard(probe, "setupval_mixed_reject", function()
   local no_entry = drun.complete == true and (drun.executed or 0) == 0 and
                    (drun.compiled or 0) == 0 and (drun.deopts or 0) == 0 and
                    (drun.replays or 0) == 0
-  local pass = sem_ok and inv and rejected and no_entry and L.debug_stable(meta, dm)
+  local pass = sem_ok and inv and rejected and no_entry and L.debug_unchanged(meta, dm)
   L.crit(probe, "P9", "setupval_mixed_rejected_pre_effect", pass,
     "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv) ..
     ";okc=" .. tostring(meta.okc) .. ";err=" .. L.enc(tostring(meta.cerr or "")) ..

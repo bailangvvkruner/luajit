@@ -88,12 +88,12 @@ local function prepare_debug(meta, capture_upval)
     meta.okc = okc; meta.res = res; meta.cerr = cerr
     L.record_compile(dmeta, f, okc, res, cerr)
     meta.i1 = debug.getinfo(f, "S")
-    if okc then meta.dump1 = string.dump(f) else meta.dump1 = "" end
+    meta.dump1 = string.dump(f)
     return nil
   end
 end
 
--- S5/P1: string-key TGETS/TSETS exact-once effects and accepted execution.
+-- S4/P1: fixed string-key TGETS/TSETS exact-once effects and accepted execution.
 L.guard(probe, "strkey_basic", function()
   local meta = {}
   local prepare = nil
@@ -112,17 +112,17 @@ L.guard(probe, "strkey_basic", function()
   L.sem(probe, "table_strkey_basic_state", o2)
   if L.is_oracle then return end
   local sem_ok = (o1 == o2)
-  local comp_ok = L.crit_entry_compile(probe, "S5", "string_key_gets_sets_compile", dm)
-  local run_ok = L.crit_entry_run(probe, "S5", "string_key_gets_sets_run_counts",
+  local comp_ok = L.crit_entry_compile(probe, "S4", "string_key_gets_sets_compile", dm)
+  local run_ok = L.crit_entry_run(probe, "S4", "string_key_gets_sets_run_counts",
                                   dm, 2, false)
   local d = dm.d_run.entry
   local inv = o2:find("r1=OK:n=5:5,8,7,8,12|t1={\"bar\"=12;\"foo\"=8}|", 1, true) ~= nil and
-              o2:find("|r2=OK:n=5:-2,9,100,9,109|t2={\"bar\"=109;\"foo\"=9}", 1, true) ~= nil
+              o2:find("|r2=OK:n=5:-2,9,100,9,98|t2={\"bar\"=98;\"foo\"=9}", 1, true) ~= nil
   local pass = sem_ok and inv and meta.okc == true and meta.res == meta.f and
                L.debug_stable(meta, dm) and comp_ok and run_ok and
                d.executed >= 2 and d.deopts == 0 and d.declined == 0 and
                d.replays == 0
-  L.crit(probe, "S5", "string_key_gets_sets_exact_once", pass,
+  L.crit(probe, "S4", "string_key_gets_sets_exact_once", pass,
     "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv) ..
     ";okc=" .. tostring(meta.okc) .. ";d_run=" .. L.fmt_entry(d) ..
     ";cerr=" .. tostring(meta.cerr))
@@ -352,7 +352,8 @@ L.guard(probe, "getupval_pure", function()
   local comp_ok = L.crit_entry_compile(probe, "S7", "getupval_compile", dm)
   local d = dm.d_run.entry
   local inv = o2:find("r1=OK:n=2:10,14|r2=OK:n=2:12,14|set=true|", 1, true) ~= nil and
-              o2:find("|r3=OK:n=2:23,40|set2=true|r4=ERR:|uvname=up", 1, true) ~= nil
+              o2:find("|r3=OK:n=2:23,40|set2=true|r4=ERR:", 1, true) ~= nil and
+              o2:find("|uvname=up", 1, true) ~= nil
   local pass = sem_ok and inv and meta.okc == true and meta.res == meta.f and
                L.debug_stable(meta, dm) and meta.upname == "up" and
                meta.upinitial == 7 and comp_ok and d.replays == 0
@@ -400,7 +401,7 @@ L.guard(probe, "setupval_reject", function()
                    (dcomp.replays or 0) == 0
   local no_entry = (drun.executed or 0) == 0 and (drun.replays or 0) == 0 and
                    (drun.compiled or 0) == 0
-  local pass = sem_ok and inv and rejected and no_entry and L.debug_stable(meta, dm)
+  local pass = sem_ok and inv and rejected and no_entry and L.debug_unchanged(meta, dm)
   L.crit(probe, "P9", "setupval_rejected_pre_effect", pass,
     "sem=" .. tostring(sem_ok) .. ";inv=" .. tostring(inv) ..
     ";okc=" .. tostring(meta.okc) .. ";err=" .. L.enc(tostring(meta.cerr or "")) ..
