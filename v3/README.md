@@ -9,18 +9,20 @@ self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
 Current integration branch is `v3-integ` at code/merge head
-`cbff66eebb76482a6bd74c200e559da6370e41ca` (tree
-`70944a898e189e0e632f6e2b96a8a46e6f4f3ca8`), after lead accepted W3 CP5 S1
-rtguard follow-up PASS (`v3/x64-cp5-verify` `5f13e011`, proof
-`v3/docs/XI_SSA_M10_RTGUARD_PROOF.md` `STATUS=PASS`) + tracker exact-SHA
-`GATE_VERDICT=PASS`, and `--no-ff` merged candidate
-`f2e433f64534d1d32aca66c25096043310347f22` (tree
-`2346012fb8ba473fc02f576aefd8159937dd13d9`, base `5d6701c3`) plus the verifier
-branch, preserving candidate/verifier blobs; earlier merged CP5 #2 M10 S1 is
-historical (`v3/x64-cp5-verify` `a4ca5cbf`, proof
-`v3/docs/XI_SSA_M10_PROOF.md` `STATUS=PASS`, candidate `5d6701c3`, merge
-`b64647e5` tree `85deabf3`; base `a7dbb4ca` tree `c080ad9c`); docs closeout is
-on top; org refs in `coord/lsremote_org.txt` (no push-state/count claim here). Historical post-M9
+`bde798f1767e1961f8ec6497538f19b275e90fa3` (tree
+`35564f525dae297ac1b893590b31677344fc1b2b`), after lead accepted W3 M11-S1
+PASS (`v3/x64-m11-verify` `a5e1d005`, proof
+`v3/docs/XI_SSA_M11_PROOF.md` `STATUS=PASS`, manifest 701 entries SHA
+`1ed7effd...`) + tracker exact-SHA `GATE_VERDICT=PASS`, and `--no-ff` merged
+candidate `dcf692a200fa3dd1f01c529fa09c912f03152a9a` (tree
+`e00cf014a971d2074153f6ad27168f0dd4eac0e5`, base `293fd699`) plus the verifier
+branch, preserving candidate/verifier blobs; earlier CP5 S1 rtguard follow-up
+(`f2e433f6`, W3 `5f13e011`, proof `XI_SSA_M10_RTGUARD_PROOF.md` `STATUS=PASS`,
+merge `cbff66ee` tree `70944a89`) and CP5 #2 M10 S1 (`5d6701c3`, W3 `a4ca5cbf`,
+merge `b64647e5` tree `85deabf3`; base `a7dbb4ca` tree `c080ad9c`) are
+historical (`e016b456` M11 Plan §4.4 same-blob preload blocker was fixed in
+`dcf692a2`); docs closeout is on top; org refs in `coord/lsremote_org.txt`
+(no push-state/count claim here). Historical post-M9
 fix merge head is `dc189f47d7340bf5aa8f89f91df15afed0b82e92` (tree
 `d5c1ba4a577fc8dbcedbccf73a8dcdf7b505c1ee`, W2 `75deb7cc` + W3 PASS `25aad098`).
 Historical audit2/lead docs
@@ -315,19 +317,22 @@ x2 = 134 (candidate-only 65/19/63/130/66x2=132; historical M7 tree
 results are recorded in `XI_SSA_POSTM9_FIX_PROOF.md`, `XI_SSA_M9_PROOF.md`,
 `XI_SSA_M8_PROOF.md`, `XI_SSA_M7_PROOF.md` and `XI_SSA_M6_PROOF.md`:
 
-- `test/v3/*.lua`: **71 scripts** (CP5 #2 M10 S1 merged/verified at
-  `b64647e5`; candidate/verifier `xi_ssa_m10.lua` + `v3/verify_m10/*`) =
+- `test/v3/*.lua`: **73 scripts** (M11-S1 merged/verified at `bde798f1`;
+  candidate `dcf692a2`/W3 `a5e1d005` + `v3/verify_m11/*`, historical
+  M10/rtguard `b64647e5`/`cbff66ee` 71 scripts / xi 25) =
   syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
-  ctfe 2, xi 25 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`,
+  ctfe 2, xi 27 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`,
   `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`,
   `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`,
   `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`, `xi_ssa_m7`,
   `xi_ssa_m7_diff`, `xi_ssa_m8`, `xi_ssa_m8_diff`, `xi_ssa_m9`,
   `xi_ssa_m9_diff`, `xi_ssa_postm9_fix`, `xi_ssa_postm9_fix_diff`,
-  `xi_ssa_m10`). Two are internal benchmarks (`pattern_bench.lua`,
-  `global_plus_microbench.lua`); default gate runs all 71 x default/`-joff`
-  (142 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` runs 69 x2 (138) and
-  skips the benchmarks; ASan selector 72 files x2 = 144. Historical post-M9
+  `xi_ssa_m10`, `xi_ssa_m11`, `xi_ssa_m11_diff`). Two are internal benchmarks (`pattern_bench.lua`,
+  `global_plus_microbench.lua`); default gate runs all 73 x default/`-joff`
+  (146 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0` covers test/v3 71 scripts x2 modes
+  and runs 71 x2 (142) and skips the benchmarks; ASan selector 74 files x2 = 148.
+  Historical M10/rtguard counts remain 71 scripts / xi 25 / quick 69 / default
+  142 / ASan 72 files x2 = 144; historical post-M9
   fix counts remain 70 scripts / xi 24 / quick 68 / default 140 / ASan
   71 files x2 = 142; historical M9 merged integration tree counts remain
   68 scripts / xi 22 / quick 66 / default 136 / ASan 69 files x2 = 138.
@@ -410,6 +415,7 @@ for every environment variable, timeout, ASan matrix exclusion, and CI job.
 | [`docs/XI_SSA_M7.md`](docs/XI_SSA_M7.md) / [`docs/XI_SSA_M7_PROOF.md`](docs/XI_SSA_M7_PROOF.md) | XI-SSA M7 bounded #3 numeric-string arithmetic coercion loop JIT slice (verified, merged `aaff9a1c`): frozen W2 candidate `defa2d93`, independent W3 verifier PASS `86a39224`; official `lj_strscan_num`/`lj_vm_foldarith`, guarded `IR_STRTO` (`IRT_NUM`) with exact arithmetic-PC snapshots, no string stores/returns/PHIs/keys/comparisons/`CAT`/`LEN`/calls/allocs, unchanged v4/format 2/flags/serializer; M2 eligible closed-loop coercion zero fallback/deopt (`executed=1`, `xi_insns>14`), gate `fallback_coercion` checksums 500500/249125, XI JIT trace_built=1/abort=0/blacklist/penalties=0 single loop trace/patch, `-joff` compile no trace; M7 diff 1447/0 dual-mode same SHA, trace 208/0, IR 470/0, source/docs 152/0, stress 830/0, ASan 65x2=130; lead integrated remote validation PASS; x64-only, no #2/#4/#5/default-promotion/full-3.0/performance claim |
 | [`docs/XI_SSA_M8.md`](docs/XI_SSA_M8.md) / [`docs/XI_SSA_M8_PROOF.md`](docs/XI_SSA_M8_PROOF.md) | XI-SSA M8 verified merged slice (merge `17008d55`; candidate `b9129a08`, W3 PASS `5414d086`, cleanup correction `394d733d`): bounded #2 `call_helper_loop` effect-free outer + pure numeric helper call via P0 pure-helper predicate/sidecar/M2 strict execution plus guarded JIT helper inline with runtime frame `SLOAD`/guarded `UREFC`/`ULOAD`/`EQ` at exact GETUPVAL source PC, official arithmetic IR/folding, no calls/allocs/stores/tables/strings/barriers/side traces, unchanged v4/format 2/flags/serializer; M2 zero fallback/deopt `executed=1`/`xi_insns=26015`, XI single loop trace (`ir=41`/`mcode=368`), gate checksums `46686`/`23316951`, noneligible effectful/call wrapper entry fallback fixes revision-1 replay FAIL; W3 diff `425/0` dual-mode stdout SHA `76eba05b…ce0e`, trace 153/0, IR 138/0, source/docs 139/0, pre-S2 46/0, full run.sh 66×2=132, stress 930/0, ASan 67×2=134, checkhook 32/0; rejects call+store/alloc/string and mixed/alloc/string_ops workloads honestly; no general call-frame/whole-call deopt, #4/#5/default-promotion/full-3.0/performance claim |
 | [`docs/XI_SSA_M9.md`](docs/XI_SSA_M9.md) / [`docs/XI_SSA_M9_PROOF.md`](docs/XI_SSA_M9_PROOF.md) | XI-SSA M9 verified merged slice (W2 frozen candidate `bddb91d5` tree `e605ab9b` branch `v3/x64-m9` base `fc35335e`; W3 exact-SHA PASS branch `v3/x64-m9-verify` HEAD `d1ffb97d` tree `911e5f9e`; W3 merge candidate `82036f62`; lead merge `a2b7c0db` tree `911e5f9e`; proof SHA-256 `046c8d5698a624c1b5e60fd8948f7083de96156a4ed68e0635f821a5b25f7962` `STATUS=PASS`): bounded #4 body-local fresh `TNEW` plain fixed array (`hbits==0`, fixed in-capacity keys, straight-line numeric loop, preceding-store forwarding; no escape/TDUP/dynamic keys/hash growth/calls/branches/PHIs with allocation/barriers/metamethods/strings/FFI/coroutines/varargs/child/nojit/ILOOP); source boundary only `src/lj_xi_jit.c` (+169/-11)/`src/lj_xi_lower.c` (+325/-28), unchanged `LXIR_VERSION=4`/`XIB1` format 2/flags/serializer and M8 reject literals; `table_alloc_loop.lua` unchanged; frozen manifest SHA `8e10206bc659a30269e0c9e7c8124b82b9e73d6cc9f90a1fea980d5c88d92eb0` entries 23/23, `gate_values.txt` SHA `59ce73579e4c90c6e145192e5a470662137d197e59ce8c13b43e0e67561b7a51`, pre-S2 evidence SHA `070be4716a77e3cfaf90574917d46b023eae55b28cd4114962184f80865f8c33`, independent diff SHA `2749243ad9dec9c093211cae55013693b2d2896a35a335c5a182a65ed6abe208`, track SHA `7a729a7ba3505c889b473fceb51b353fd1ce70a69a016d4a5faf6f58f6e671d1`; W3 build `LuaJIT 2.1.1798374001` SHA `c767cb3a...bc79`, gate points `0/1/2/100/101/102/1000/200000 -> 0/3/9/15150/15453/15759/1501500/299580`, M2 zero fallback/deopt `executed=1`/`xi_insns=19016/3800016`, XI JIT single loop trace `nins=32/nk=12/nexit=10/nsnap=10/mcode=410` patch PC5 `BC_LOOP(85)->BC_JLOOP(87)`, audits pre-S2 67/0/runtime 261/0/trace 271/0/IR 249/0/source-docs 148/0/manifest 47/0, M8/M7/M6/M5 153/138, 208/470, 1739/429, 904/163, diffs PASS default/`-joff` with M9 stdout SHA `3b7f2ced...01f`, stress 1020/0, determinism 300+50 + five run.sh, full run.sh 68x2=136, doc_check 0, platform/seed PASS, checkhook 36/0 probe 8/8, ASan/UBSan 69x2=138 PASS (0 ASan/LSan, 2555 recoverable UBSan tolerated, leak off, selfhost skipped), cleanup PASS; lead remote integration validation PASS (logs `coord/x64/lead_logs/m9_*`); no general #2/#4-general/#5/default-promotion/C4/C5/speedup/unified-IR/full-3.0/hook-aware-XI-mcode/selfhost-ASan/strict-zero-UB/ARM64/RV64 claim |
+| [`docs/XI_SSA_M11.md`](docs/XI_SSA_M11.md) / [`docs/XI_SSA_M11_PROOF.md`](docs/XI_SSA_M11_PROOF.md) | XI-SSA M11-S1 single-frame whole-function LXIR entry（W3 PASS + tracker PASS 后合并 `bde798f1`；candidate `dcf692a2` tree `e00cf014`, base `293fd699`; W3 `a5e1d005` proof `STATUS=PASS` SHA `1a1f8280...`, manifest 701 entries SHA `1ed7effd...`）：real VM entry in existing Lua frame（no C wrapper）、verifier-derived metadata、exact-PC deopt no replay、numeric raw table guards、whole-function CFG/args/returns、runtime marker not serialized and cleared on successful preload（`e016b456` Plan §4.4 blocker fixed）、scoped ASan-only PASS（combined ASan+UBSan baseline diagnostics FAIL not claimed）、no S2/default/C4/C5/unified-IR/full-3.0/performance claim |
 | [`docs/XI_SSA_POSTM9_FIX.md`](docs/XI_SSA_POSTM9_FIX.md) / [`docs/XI_SSA_POSTM9_FIX_PROOF.md`](docs/XI_SSA_POSTM9_FIX_PROOF.md) | Post-M9 correctness fix verified merged slice (merge `dc189f47`, tree `d5c1ba4a`; W2 candidate `75deb7cc` tree `930f9a3a`, W3 PASS `25aad098` tree `d5c1ba4a`, W3 merge candidate `986077d0` tree `7a275029`, base `4b43a13d`; proof SHA-256 `fade0e97...` `STATUS=PASS`, manifest `2678eeaf...` 26/26 checks 62/0, gate_values `bb09e900...`, diff test SHA `a4a1ed30...` checks 168 digest `d2959585` stdout SHA `3bc4e465...`): CORE-01 shared `lj_record_emit_checkhook_guard` under `LUAJIT_ENABLE_CHECKHOOK` after snapshot #0 before PHIs/body (default build compiled out/unchanged), CORE-03 NaN GT/GE unordered via `lj_ir_numcmp`, CORE-08 only redundant `lj_xi_jit.c:1125-1126` condition, BLD-02 manual `Makefile.dep` deps; source boundary 4 core files + new test/doc; `v3/verify_postm9_fix/*` + verifier diff; M9 historical bytes immutable; default clean build `LuaJIT 2.1.1798471361` SHA `09fc3c73...0e84e`, checkhook build SHA `1a4305a0...15588`; M0–M9/new tests and diffs PASS default/`-joff`; M9 audits trace 271/0, IR 249/0, pre-S2 261/0 & 67/0, M8/M7/M6/M5 153/138, 208/470, 1739/429, 904/163; checkhook gate 18/0, IR audit 35/0 (two hookmask guard chains rows 1-3/19-21 before first effect; ordinary/XI traces nins 35/38), probe 10/0 parity 4004/12005, store no-replay 210/21 table_c=20 hits 84/166; strict UBSan XI 54 ub0/all-probe 133 ub0, recover non-XI tolerated 1161/2428 `RECOVER_XI_SOURCE_UB_LOCATIONS=0`; optional ASan/repeat/stress/full run.sh deferred; no default/speedup/C4/C5/unified/full-3.0/hook-aware/selfhost-ASan/strict-zero-UB claim |
 | [`docs/SELFHOST_SEED_M0.md`](docs/SELFHOST_SEED_M0.md) / [`docs/SELFHOST_SEED_M0_PROOF.md`](docs/SELFHOST_SEED_M0_PROOF.md) | Standalone seed M0a (historical/archived) kernel/GC/roots, build-time SSA→C generator, ELF/linkage boundaries, caps and independent H-S1–H-S8 proof |
 | [`docs/SELFHOST_SEED_M0B.md`](docs/SELFHOST_SEED_M0B.md) / [`docs/SELFHOST_SEED_M0B_PROOF.md`](docs/SELFHOST_SEED_M0B_PROOF.md) | Standalone seed M0b (default): generic data-driven VM engine, guest IR schema, call frames/multi-return/closures/GC roots, caps and independent H-T1–H-T8 proof |

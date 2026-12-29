@@ -39,6 +39,78 @@ fail_line() {
 section() { echo; echo "=== $* ==="; }
 
 
+# M11-S1 verifier-owned manifest identity / exact-supersession authority.
+# This frozen verifier manifest is pinned by exact SHA-256 and is the ONLY
+# authority that may supersede the files changed by the single-frame M11-S1
+# whole-function LXIR execution slice relative to rtguard/M10. Historical
+# M10/rtguard/M8/M9/post-M9 manifest bytes remain immutable; mismatches are
+# fail-closed unless the explicit path list and exact new-manifest hash both
+# match. Documentation entries are not source/test authority and may change
+# in later docs closeout.
+M11_MANIFEST="$ROOT/v3/verify_m11/candidate_manifest.sha256"
+M11_MANIFEST_SHA=1ed7effd3485495329fb58c71871e5a0c484e26c1a300cd1653812b8be8ca245
+M11_FROZEN_VALID=0
+declare -A M11_NEWHASH=()
+if [ ! -f "$M11_MANIFEST" ]; then
+  fail_line "missing M11 verifier manifest: v3/verify_m11/candidate_manifest.sha256"
+elif [ ! -s "$M11_MANIFEST" ]; then
+  fail_line "empty M11 verifier manifest: v3/verify_m11/candidate_manifest.sha256"
+elif [ "$(sha256sum "$M11_MANIFEST" | awk '{print $1}')" != "$M11_MANIFEST_SHA" ]; then
+  fail_line "M11 verifier manifest SHA mismatch (must remain frozen)"
+elif ! grep -qx '# KIND=CANDIDATE' "$M11_MANIFEST" ||
+     ! grep -qx '# STATUS=FROZEN' "$M11_MANIFEST" ||
+     ! grep -qx '# COMMIT=dcf692a200fa3dd1f01c529fa09c912f03152a9a' "$M11_MANIFEST" ||
+     ! grep -qx '# TREE=e00cf014a971d2074153f6ad27168f0dd4eac0e5' "$M11_MANIFEST" ||
+     ! grep -qx '# RELVER=1798572682' "$M11_MANIFEST" ||
+     ! grep -qx '# BASE_COMMIT=293fd6999b246aa85f3e309ac99ffcb38d109565' "$M11_MANIFEST" ||
+     ! grep -qx '# BASE_TREE=1e16fa8b9ec479f9ab1f95c01d3552f98fab0cef' "$M11_MANIFEST" ||
+     ! grep -qx '# BASE_PIN=293fd6999b246aa85f3e309ac99ffcb38d109565' "$M11_MANIFEST" ||
+     ! grep -qx '# BASE_TREE_PIN=1e16fa8b9ec479f9ab1f95c01d3552f98fab0cef' "$M11_MANIFEST"; then
+  fail_line "M11 verifier manifest header/pin mismatch"
+else
+  m11_entries=0
+  m11_bad=0
+  declare -A M11_SEEN=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    if [[ ! "$line" =~ ^([0-9a-f]{64})'  '([^[:space:]]+)$ ]]; then
+      fail_line "malformed pinned M11 manifest line: $line"
+      m11_bad=1
+      continue
+    fi
+    hash="${BASH_REMATCH[1]}"; rel="${BASH_REMATCH[2]}"
+    if [ -n "${M11_SEEN[$rel]:-}" ]; then
+      fail_line "duplicate pinned M11 manifest path: $rel"
+      m11_bad=1
+    fi
+    M11_SEEN["$rel"]=1
+    M11_NEWHASH["$rel"]="$hash"
+    m11_entries=$((m11_entries + 1))
+    case "$rel" in
+      src/*|test/v3/*)
+        if [ ! -f "$ROOT/$rel" ]; then
+          fail_line "missing M11 manifest source/test file: $rel"
+          m11_bad=1
+        else
+          actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
+          if [ "$actual" != "$hash" ]; then
+            fail_line "M11 manifest source/test hash mismatch: $rel (got $actual want $hash)"
+            m11_bad=1
+          fi
+        fi
+        ;;
+    esac
+  done < "$M11_MANIFEST"
+  if [ "$m11_entries" -ne 701 ]; then
+    fail_line "M11 pinned manifest entry count=$m11_entries want=701"
+    m11_bad=1
+  fi
+  if [ "$m11_bad" -eq 0 ]; then
+    M11_FROZEN_VALID=1
+    echo "PASS M11 verifier manifest frozen identity (entries=$m11_entries, src/test exact, SHA pinned)"
+  fi
+fi
+
 # CP5 S1 runtime-target-guard follow-up manifest identity / supersession
 # authority. This new frozen verifier manifest is pinned by exact SHA-256 and
 # is the ONLY authority that may supersede the four files changed by the
@@ -92,8 +164,18 @@ else
         src/*|test/v3/*)
           actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
           if [ "$actual" != "$hash" ]; then
-            fail_line "rtguard manifest source/test hash mismatch: $rel (got $actual want $hash)"
-            rt_bad=1
+            rtg_superseded=0
+            case "$rel" in
+              src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/Makefile.dep|src/vm_x64.dasc) rtg_superseded=1 ;;
+            esac
+            if [ "$rtg_superseded" -eq 1 ] && [ "$M11_FROZEN_VALID" -eq 1 ] &&
+               [ -n "${M11_NEWHASH[$rel]:-}" ] &&
+               [ "${M11_NEWHASH[$rel]}" = "$actual" ]; then
+              echo "PASS rtguard manifest source/test superseded by exact M11 manifest hash: $rel"
+            else
+              fail_line "rtguard manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact M11 supersession required)"
+              rt_bad=1
+            fi
           fi
           ;;
       esac
@@ -112,12 +194,13 @@ fi
 # Final CP5 #2 M10 verifier manifest identity / exact-supersession authority.
 # The verifier manifest is pinned by exact SHA-256 (immutable across lead docs
 # closeout). Source and test entries must match the frozen candidate tree
-# except ONLY for the four paths changed by the bounded rtguard follow-up,
-# which require RTGUARD_FROZEN_VALID and the exact rtguard manifest hash.
-# Documentation entries may be updated by later docs closeout. Historical
-# M8/M9/post-M9 manifest mismatches are allowed ONLY for explicitly listed
-# paths and ONLY when the actual file exactly matches a valid frozen new
-# manifest hash (M10 or rtguard) for that path.
+# except ONLY for the four paths changed by the bounded rtguard follow-up or
+# the explicit M11-S1-superseded paths, which require the corresponding
+# RTGUARD_FROZEN_VALID/M11_FROZEN_VALID flag and the exact superseding
+# manifest hash. Documentation entries may be updated by later docs closeout.
+# Historical M8/M9/post-M9 manifest mismatches are allowed ONLY for explicitly
+# listed paths and ONLY when the actual file exactly matches a valid frozen
+# new manifest hash (M10, rtguard, or M11) for that path.
 M10_MANIFEST="$ROOT/v3/verify_m10/candidate_manifest.sha256"
 M10_MANIFEST_SHA=56f5c6e673557e036f30acfaad8e9514ed7c176658559fd0f46d54b0638e4a49
 M10_FROZEN_VALID=0
@@ -163,16 +246,23 @@ else
         else
           actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
           if [ "$actual" != "$hash" ]; then
-            m10_superseded=0
+            m10_new_ok=0
             case "$rel" in
-              src/lj_xi.h|src/lj_xi_jit.c|src/vm_x64.dasc|test/v3/xi_ssa_m10.lua) m10_superseded=1 ;;
+              src/lj_xi.h|src/lj_xi_jit.c|src/vm_x64.dasc|test/v3/xi_ssa_m10.lua)
+                if [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
+                   [ -n "${RT_NEWHASH[$rel]:-}" ] &&
+                   [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then m10_new_ok=1; fi ;;
             esac
-            if [ "$m10_superseded" -eq 1 ] && [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
-               [ -n "${RT_NEWHASH[$rel]:-}" ] &&
-               [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then
-              echo "PASS M10 frozen path superseded by exact rtguard manifest hash: $rel"
+            case "$rel" in
+              src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/Makefile.dep|src/vm_x64.dasc)
+                if [ "$M11_FROZEN_VALID" -eq 1 ] &&
+                   [ -n "${M11_NEWHASH[$rel]:-}" ] &&
+                   [ "${M11_NEWHASH[$rel]}" = "$actual" ]; then m10_new_ok=1; fi ;;
+            esac
+            if [ "$m10_new_ok" -eq 1 ]; then
+              echo "PASS M10 frozen path superseded by exact new manifest hash: $rel"
             else
-              fail_line "M10 manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact rtguard supersession required)"
+              fail_line "M10 manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact rtguard or M11 supersession required)"
               m10_bad=1
             fi
           fi
@@ -263,7 +353,7 @@ else
       if [ "$actual" != "$hash" ]; then
         postm9_superseded=0
         case "$rel" in
-          src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/lj_xi_ser.c|src/lj_xi_jit.c|src/lj_record.c|src/lj_trace.c|src/lj_jit.h)
+          src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c|src/lj_xi_ser.c|src/lj_xi_jit.c|src/lj_record.c|src/lj_trace.c|src/lj_jit.h|src/Makefile.dep)
             postm9_superseded=1 ;;
         esac
         p9_new_ok=0
@@ -273,6 +363,9 @@ else
         if [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
            [ -n "${RT_NEWHASH[$rel]:-}" ] &&
            [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then p9_new_ok=1; fi
+        if [ "$M11_FROZEN_VALID" -eq 1 ] &&
+           [ -n "${M11_NEWHASH[$rel]:-}" ] &&
+           [ "${M11_NEWHASH[$rel]}" = "$actual" ]; then p9_new_ok=1; fi
         if [ "$postm9_superseded" -eq 1 ] && [ "$p9_new_ok" -eq 1 ]; then
           echo "PASS post-M9 fix path superseded by exact new-manifest hash: $rel"
         else
@@ -430,6 +523,9 @@ else
         if [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
            [ -n "${RT_NEWHASH[$rel]:-}" ] &&
            [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+        if [ "$M11_FROZEN_VALID" -eq 1 ] &&
+           [ -n "${M11_NEWHASH[$rel]:-}" ] &&
+           [ "${M11_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
         if [ "$superseded" -eq 1 ] && [ "$new_ok" -eq 1 ]; then
           echo "PASS M8 frozen path superseded by exact valid new manifest hash: $rel"
         else
@@ -496,6 +592,9 @@ else
     if [ "$RTGUARD_FROZEN_VALID" -eq 1 ] &&
        [ -n "${RT_NEWHASH[$rel]:-}" ] &&
        [ "${RT_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+    if [ "$M11_FROZEN_VALID" -eq 1 ] &&
+       [ -n "${M11_NEWHASH[$rel]:-}" ] &&
+       [ "${M11_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
     if [ "$m9_superseded" -eq 1 ] && [ "$new_ok" -eq 1 ]; then
       echo "PASS M9 historical path superseded by exact valid new manifest hash: $rel"
     else
@@ -549,6 +648,8 @@ v3/docs/XI_SSA_POSTM9_FIX.md
 v3/docs/XI_SSA_POSTM9_FIX_PROOF.md
 v3/docs/XI_SSA_M10_PROOF.md
 v3/docs/XI_SSA_M10_RTGUARD_PROOF.md
+v3/docs/XI_SSA_M11.md
+v3/docs/XI_SSA_M11_PROOF.md
 v3/docs/ARM64_QEMU_VALIDATION.md
 v3/docs/ROUTE_REVIEW.md
 v3/docs/SELFHOST_SEED_M0.md
@@ -813,6 +914,52 @@ if [ -f "$ROOT/v3/verify_m10_rtguard/driver.sh" ] &&
   echo "PASS rtguard verifier harness present: v3/verify_m10_rtguard/driver.sh + manifest_check.sh + remote_probe.sh + probe_rtguard.lua"
 else
   fail_line "missing rtguard verifier harness files under v3/verify_m10_rtguard/"
+fi
+
+# M11-S1 proof / candidate test / verifier harness pins.
+if [ -f "$ROOT/v3/docs/XI_SSA_M11_PROOF.md" ]; then
+  m11_proof_sha=$(sha256sum "$ROOT/v3/docs/XI_SSA_M11_PROOF.md" | awk '{print $1}')
+  if [ "$m11_proof_sha" = "1a1f82808a98dd741f0b6ca3628dd05c6b74793ec5b761c7eaa9bec84786882b" ]; then
+    echo "PASS M11 proof immutable SHA: v3/docs/XI_SSA_M11_PROOF.md"
+  else
+    fail_line "M11 proof immutable SHA mismatch: got=$m11_proof_sha"
+  fi
+  if grep -q '^STATUS=PASS[[:space:]]*$' "$ROOT/v3/docs/XI_SSA_M11_PROOF.md"; then
+    echo "PASS M11 proof records STATUS=PASS"
+  else
+    fail_line "M11 proof does not record STATUS=PASS"
+  fi
+else
+  fail_line "missing required V3 doc: v3/docs/XI_SSA_M11_PROOF.md"
+fi
+if [ -f "$ROOT/v3/docs/XI_SSA_M11.md" ]; then
+  echo "PASS doc exists: v3/docs/XI_SSA_M11.md"
+else
+  fail_line "missing required V3 doc: v3/docs/XI_SSA_M11.md"
+fi
+if [ -f "$ROOT/test/v3/xi_ssa_m11.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m11.lua"
+else
+  fail_line "missing required V3 test: test/v3/xi_ssa_m11.lua"
+fi
+if [ -f "$ROOT/test/v3/xi_ssa_m11_diff.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m11_diff.lua"
+else
+  fail_line "missing required verifier-owned test: test/v3/xi_ssa_m11_diff.lua"
+fi
+m11_harness_ok=1
+for m11_rel in driver.sh manifest_check.sh freeze_manifest.sh mutation_selftest.sh \
+              compare_lanes.py remote_probe.sh remote_build.sh remote_legacy.sh \
+              remote_checkhook.sh remote_asan.sh remote_cleanup.sh probe_lib.lua \
+              probe_serial.lua probe_resume.lua probe_hooks.lua probe_mutation.lua \
+              probe_random.lua probe_reject.lua; do
+  if [ ! -f "$ROOT/v3/verify_m11/$m11_rel" ]; then
+    fail_line "missing M11 verifier harness file: v3/verify_m11/$m11_rel"
+    m11_harness_ok=0
+  fi
+done
+if [ "$m11_harness_ok" -eq 1 ]; then
+  echo "PASS M11 verifier harness present: v3/verify_m11/*"
 fi
 
 section "stale claims in V3 markdown docs"
