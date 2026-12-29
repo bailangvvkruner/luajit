@@ -237,6 +237,7 @@ static int xi_cf_caller_op_ok(BCOp op)
   case BC_JMP: case BC_LOOP:
   case BC_RET0: case BC_RET1: case BC_RET:
   case BC_UGET:
+  case BC_USETV: case BC_USETN: case BC_USETP:
     return 1;
   default:
     return 0;
@@ -259,6 +260,7 @@ static int xi_cf_callee_op_ok(BCOp op)
   case BC_IST: case BC_ISF: case BC_ISTC: case BC_ISFC:
   case BC_JMP: case BC_TSETV: case BC_TSETS: case BC_TSETB:
   case BC_TGETV: case BC_TGETS: case BC_TGETB:
+  case BC_USETV: case BC_USETN: case BC_USETP:
   case BC_RET0: case BC_RET1: case BC_RET:
     return 1;
   default:
@@ -371,8 +373,13 @@ static int xi_cf_scan_caller(lua_State *L, GCproto *pt, uint32_t *tok,
 	*eff_pc = i;  /* caller-owned table-store effect commit source PC */
       break;
     }
-    case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
-      *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "caller upvalue store rejected"; return 0;
+    case BC_USETV: case BC_USETN: case BC_USETP:
+      /* Numeric/primitive upvalue stores are official-recorder effects;
+      ** the callframe trace uses per-bytecode pre-instruction hook guards
+      ** so post-effect exits resume strictly at the next bytecode. */
+      break;
+    case BC_USETS:
+      *tok = XI_CF_REJ_UPVALUEJOIN; *msg = "caller string upvalue store rejected"; return 0;
     case BC_LOOP:
       break;
     case BC_FORI: case BC_FORL: case BC_ITERL:
@@ -448,9 +455,14 @@ static int xi_cf_scan_callee(lua_State *L, GCproto *pt, uint32_t *tok,
       *tok = XI_CF_REJ_VARARG; *msg = "callee vararg opcode rejected"; return 0;
     case BC_UGET:
       break;
-    case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
+    case BC_USETV: case BC_USETN: case BC_USETP:
+      /* Numeric/primitive callee upvalue mutation (P6) is recorded by the
+      ** official recorder with USTORE/OBAR barriers and pre-instruction
+      ** guards; string (GC) upvalue stores stay rejected pre-effect. */
+      break;
+    case BC_USETS:
       *tok = XI_CF_REJ_UPVALUEJOIN;
-      *msg = "callee upvalue store rejected in S1";
+      *msg = "callee string upvalue store rejected in S1";
       return 0;
     case BC_TNEW: case BC_TDUP: case BC_KSTR: case BC_KCDATA:
       *tok = XI_CF_REJ_ALLOC; *msg = "callee allocation/replacement rejected"; return 0;
