@@ -26,6 +26,12 @@ modified.
   the exact original function identity (no wrapper). Repeating opt-in on an
   already marked function returns the same identity without recompiling or
   incrementing `entry_compiled`.
+* A successful `xi.preload(f, blob)` clears the runtime-only M11 entry marker
+  and metadata registry for `f`, including the same-blob idempotent preload
+  path on an already opted-in function. Subsequent calls execute legacy
+  original bytecode without M11 entry execution or entry counters; opt-in can
+  later cleanly reattach the marker/metadata once. Failed or rejected preload
+  paths leave an existing marker/registry unchanged.
 * Rejection returns `nil, message`; rejected functions retain their original
   bytecode and semantics.
 * `xi.m11.stats()` exposes only the canonical entry counters:
@@ -109,10 +115,18 @@ frame is introduced.
 
 The entry marker and metadata are runtime-only. `xi.dump` continues to emit
 the existing format-2/version-4 XIB1 blob (and legacy v5 callframe still uses
-format 3), with serialized flags zero; `xi.preload` cannot activate M11 entry.
-Malformed or mutated blobs are rejected without changing target bytecode or
-semantics. Legacy M0-M10 APIs, wrappers, preload, and the verifier self-test
-remain unchanged.
+format 3), with serialized flags zero. A successful `xi.preload`
+(deserialize/preload path), including same-blob preload on an already
+M11-opted function, clears the runtime M11 marker and registry so the target
+remains a legacy sidecar and subsequent calls execute original bytecode; it
+never activates M11 entry from a blob and preserves preload return semantics,
+blob identity, and fresh-target non-activation. An in-memory verifier
+provenance bit set only after successful M11 opt-in (never serialized or
+accepted from a blob) may remain solely so an already verified sidecar can be
+re-dumped byte-identically; it cannot activate entry execution. Failed/rejected
+preload and malformed/mutated blobs leave existing marker/registry, target
+bytecode, and semantics unchanged. Legacy M0-M10 APIs, wrappers, preload, and
+the verifier self-test remain unchanged.
 
 ## W2 test and files
 

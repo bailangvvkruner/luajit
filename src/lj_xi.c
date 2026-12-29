@@ -108,6 +108,7 @@ static LJ_AINLINE int xi_m11_numval_ok(cTValue *o)
 
 static XIM11Entry *xi_m11_find(GCproto *pt, const LXIR *xi);
 static void xi_m11_registry_remove(global_State *g, GCproto *pt);
+static void xi_m11_clear_entry(global_State *g, GCproto *pt, LXIR *xi);
 static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
 			      char *err, size_t errsz);
 
@@ -1212,6 +1213,10 @@ static int xi_preload_lua(lua_State *L)
 	lua_pushliteral(L, "XI IR is not eligible for M8 helper-call/coercion/table-store loop JIT");
 	return 2;
       }
+      /* Plan 4.4: a successful preload clears the runtime-only M11 entry
+      ** marker and its metadata registry, even for the same-blob idempotent
+      ** path on an already opted-in function. */
+      xi_m11_clear_entry(G(L), pt, existing);
       lua_pushboolean(L, 1);
       return 1;
     }
@@ -1259,6 +1264,9 @@ static int xi_preload_lua(lua_State *L)
       return 2;
     }
   }
+  /* Any successful deserialize/preload path leaves a legacy-only sidecar:
+  ** clear any runtime M11 marker/registry entry for this prototype. */
+  xi_m11_clear_entry(G(L), pt, xi);
   lua_pushboolean(L, 1);
   return 1;
 }
@@ -1391,6 +1399,18 @@ static void xi_m11_registry_remove(global_State *g, GCproto *pt)
   }
 }
 
+static void xi_m11_clear_entry(global_State *g, GCproto *pt, LXIR *xi)
+{
+  xi_m11_registry_remove(g, pt);
+  if (xi) {
+    /* Clear the runtime entry marker only. XI_F_M11_VERIFIED is a
+    ** verifier-provenance bit, never serialized or trusted from a blob; it
+    ** cannot activate entry execution and remains solely so an in-memory
+    ** M11-admitted sidecar can still be re-dumped byte-identically. */
+    xi->flags &= ~XI_F_M11_ENTRY;
+  }
+}
+
 static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
 			      char *err, size_t errsz)
 {
@@ -1425,7 +1445,7 @@ static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
   e->meta = meta;
   e->next = xi_m11_entries;
   xi_m11_entries = e;
-  xi->flags |= XI_F_M11_ENTRY;
+  xi->flags |= XI_F_M11_ENTRY | XI_F_M11_VERIFIED;
   return 1;
 }
 
