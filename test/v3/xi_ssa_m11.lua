@@ -20,6 +20,11 @@ local function stats()
   return xi.m11.stats()
 end
 
+local function u32le(s, o)
+  local a, b, c, d = s:byte(o + 1, o + 4)
+  return a + b * 256 + c * 65536 + d * 16777216
+end
+
 local function check_reject(src, label)
   local f = fresh(src)
   local before = stats()
@@ -164,6 +169,183 @@ local s_key = stats()
 assert(s_key.entry_deopts >= 1 and s_key.entry_replays == 0 and
        s_key.entry_guard_failures >= 1, "string key pre-effect guard counters")
 
+-- P9 plan section 4.4: successful same-blob preload on an already M11-opted
+-- function clears the runtime-only marker and metadata registry; subsequent
+-- calls execute legacy original bytecode with no M11 entry counters, while
+-- preload return/blob identity/fresh non-activation stay intact and opt-in can
+-- cleanly reattach exactly once afterwards.
+local SRC_SAME_PRELOAD = [[
+local function f(t, x)
+  t[1] = t[1] + x
+  return t[1], x + 1
+end
+return f
+]]
+local f_same = fresh(SRC_SAME_PRELOAD)
+local s_same0 = stats()
+assert(xi.m11.optin(f_same) == f_same, "same-blob optin identity")
+local s_same1 = stats()
+assert(s_same1.entry_compiled == s_same0.entry_compiled + 1,
+       "same-blob optin compiled once")
+assert(s_same1.entry_rejected == s_same0.entry_rejected,
+       "same-blob optin not rejected")
+local t_same = { 10, 0 }
+local sa, sb = f_same(t_same, 2)
+assert(sa == 12 and sb == 3 and t_same[1] == 12,
+       "same-blob pre-optin M11 semantics")
+local s_same_pre = stats()
+assert(s_same_pre.entry_executed == s_same1.entry_executed + 1,
+       "same-blob pre-optin entry execution")
+local blob_same, berr_same = xi.dump(f_same)
+assert(type(blob_same) == "string" and #blob_same > 48,
+       "same-blob dump failed: " .. tostring(berr_same))
+assert(blob_same:sub(1, 4) == "XIB1" and u32le(blob_same, 4) == 2 and
+       u32le(blob_same, 8) == 4 and u32le(blob_same, 36) == 0,
+       "same-blob header must remain format 2 version 4 flags 0")
+local ok_same, res_same, err_same = pcall(xi.preload, f_same, blob_same)
+assert(ok_same and res_same == true,
+       "same-blob preload on opted target failed: " .. tostring(err_same))
+assert(xi.dump(f_same) == blob_same, "same-blob dump identity after preload")
+local s_same_clear = stats()
+assert(s_same_clear.entry_compiled == s_same_pre.entry_compiled and
+       s_same_clear.entry_rejected == s_same_pre.entry_rejected and
+       s_same_clear.entry_deopts == s_same_pre.entry_deopts,
+       "same-blob preload must not recompile/reject/deopt M11")
+local t_same2 = { 20, 0 }
+local sc, sd = f_same(t_same2, 3)
+assert(sc == 23 and sd == 4, "legacy semantics after same-blob preload")
+local s_same_legacy = stats()
+assert(s_same_legacy.entry_executed == s_same_clear.entry_executed and
+       s_same_legacy.entry_deopts == s_same_clear.entry_deopts and
+       s_same_legacy.entry_declined == s_same_clear.entry_declined and
+       s_same_legacy.entry_replays == 0,
+       "preload must clear marker/registry so calls use legacy bytecode")
+local t_same3 = { 30, 0 }
+local se, sf = f_same(t_same3, 4)
+assert(se == 34 and sf == 5 and
+       stats().entry_executed == s_same_legacy.entry_executed,
+       "second post-preload call remains legacy original bytecode")
+
+-- Fresh target with the same blob still preloads without activating M11 entry.
+local f_samefresh = fresh(SRC_SAME_PRELOAD)
+local ok_sfresh, res_sfresh, err_sfresh =
+  pcall(xi.preload, f_samefresh, blob_same)
+assert(ok_sfresh and res_sfresh == true,
+       "same-blob fresh preload failed: " .. tostring(err_sfresh))
+local s_fresh0 = stats()
+assert(f_samefresh({ 10, 0 }, 2) == 12 and f_samefresh({ 10, 0 }, 2) == 12,
+       "fresh preloaded semantics")
+local s_fresh1 = stats()
+assert(s_fresh1.entry_executed == s_fresh0.entry_executed and
+       s_fresh1.entry_compiled == s_fresh0.entry_compiled and
+       s_fresh1.entry_declined == s_fresh0.entry_declined and
+       s_fresh1.entry_replays == 0,
+       "fresh preload must not activate M11 entry")
+
+-- Re-opt-in after preload clear must attach/derive once, then be idempotent;
+-- a second same-blob preload clears the marker/registry again cleanly.
+local s_reopt0 = stats()
+assert(xi.m11.optin(f_same) == f_same, "re-optin after clear identity")
+local s_reopt1 = stats()
+assert(s_reopt1.entry_compiled == s_reopt0.entry_compiled + 1 and
+       s_reopt1.entry_rejected == s_reopt0.entry_rejected,
+       "re-optin after clear compiles exactly once")
+assert(xi.m11.optin(f_same) == f_same,
+       "re-optin after clear idempotent identity")
+assert(stats().entry_compiled == s_reopt1.entry_compiled,
+       "idempotent re-optin must not recompile")
+local s_rerun0 = stats()
+local ta = { 1, 0 }
+assert(f_same(ta, 1) == 2 and ta[1] == 2, "re-opted M11 semantics")
+local s_rerun1 = stats()
+assert(s_rerun1.entry_executed == s_rerun0.entry_executed + 1,
+       "re-opted target executes M11 entry")
+local ok_same2, res_same2, err_same2 = pcall(xi.preload, f_same, blob_same)
+assert(ok_same2 and res_same2 == true,
+       "second same-blob preload failed: " .. tostring(err_same2))
+local s_clear2 = stats()
+assert(f_same({ 5, 0 }, 2) == 7,
+       "legacy semantics after second same-blob preload")
+local s_legacy2 = stats()
+assert(s_legacy2.entry_executed == s_clear2.entry_executed and
+       xi.dump(f_same) == blob_same,
+       "second same-blob preload clears marker and preserves blob identity")
+
+-- Failed preload must leave an existing marker/registry unchanged and
+-- idempotent; failed preload on a fresh target must not leave stale state.
+local f_fail = fresh(SRC_SAME_PRELOAD)
+assert(xi.m11.optin(f_fail) == f_fail, "failed-preload optin identity")
+assert(f_fail({ 10, 0 }, 2) == 12, "failed-preload warm semantics")
+local s_fail0 = stats()
+local badblob = blob_same:sub(1, #blob_same - 1)
+local ok_fail, res_fail, err_fail = pcall(xi.preload, f_fail, badblob)
+assert(ok_fail and res_fail == nil and type(err_fail) == "string" and
+       #err_fail > 0, "bad preload must return nil+error")
+local s_fail1 = stats()
+assert(s_fail1.entry_compiled == s_fail0.entry_compiled and
+       s_fail1.entry_rejected == s_fail0.entry_rejected and
+       s_fail1.entry_deopts == s_fail0.entry_deopts,
+       "failed preload must not change marker counters")
+assert(xi.m11.optin(f_fail) == f_fail,
+       "failed preload preserves idempotent marker/registry")
+assert(stats().entry_compiled == s_fail0.entry_compiled,
+       "failed preload leaves marker/registry consistent")
+local tf = { 5, 0 }
+assert(f_fail(tf, 3) == 8 and tf[1] == 8, "failed-preload M11 semantics")
+assert(stats().entry_executed == s_fail1.entry_executed + 1,
+       "failed preload preserves M11 entry execution")
+local f_badfresh = fresh(SRC_SAME_PRELOAD)
+local ok_bf, res_bf, err_bf = pcall(xi.preload, f_badfresh, badblob)
+assert(ok_bf and res_bf == nil and type(err_bf) == "string" and #err_bf > 0,
+       "bad preload on fresh target must return nil+error")
+local s_bf0 = stats()
+assert(f_badfresh({ 1, 0 }, 2) == 3,
+       "failed fresh preload leaves legacy semantics")
+local s_bf1 = stats()
+assert(s_bf1.entry_executed == s_bf0.entry_executed and
+       s_bf1.entry_declined == s_bf0.entry_declined,
+       "failed fresh preload leaves no stale M11 marker/registry")
+assert(xi.m11.optin(f_badfresh) == f_badfresh,
+       "optin after failed fresh preload succeeds")
+local s_bf2 = stats()
+assert(s_bf2.entry_compiled == s_bf1.entry_compiled + 1 and
+       s_bf2.entry_rejected == s_bf1.entry_rejected,
+       "optin after failed fresh preload compiles cleanly")
+assert(f_badfresh({ 1, 0 }, 2) == 3,
+       "optin after failed fresh preload executes M11 semantics")
+assert(stats().entry_executed == s_bf2.entry_executed + 1,
+       "optin after failed fresh preload executes entry once")
+
+-- Rejected opt-in must not leave a stale M11 marker/registry.
+local f_opt_rej = fresh([[
+local function f(t, x)
+  local a = { x }
+  t[1] = a[1]
+  return t[1]
+end
+return f
+]])
+local s_or0 = stats()
+local ok_or, res_or, err_or = pcall(xi.m11.optin, f_opt_rej)
+assert(ok_or and res_or == nil and type(err_or) == "string" and #err_or > 0,
+       "unsupported allocation optin must reject")
+local s_or1 = stats()
+assert(s_or1.entry_rejected == s_or0.entry_rejected + 1 and
+       s_or1.entry_compiled == s_or0.entry_compiled,
+       "rejected optin not counted as compiled")
+local tor = { 0 }
+assert(f_opt_rej(tor, 5) == 5 and tor[1] == 5,
+       "rejected optin semantics remain original bytecode")
+local s_or2 = stats()
+assert(s_or2.entry_executed == s_or1.entry_executed and
+       s_or2.entry_declined == s_or1.entry_declined and
+       s_or2.entry_replays == 0,
+       "rejected optin leaves no stale M11 marker/registry")
+local ok_or2, res_or2, err_or2 = pcall(xi.m11.optin, f_opt_rej)
+assert(ok_or2 and res_or2 == nil and type(err_or2) == "string" and #err_or2 > 0,
+       "repeated rejected optin must reject without state corruption")
+xi.m11.statsreset()
+
 local f_val = fresh([[
 local function f(t, v)
   t[1] = v
@@ -216,10 +398,6 @@ assert(stats().entry_replays == 0, "no replay after rejects")
 -- P9/P10: runtime-only entry marker is never serialized; a legacy v4 blob
 -- from an M11-opted function preloads onto a fresh prototype without
 -- activating M11 entry, and serialized format 2/version 4 headers stay stable.
-local function u32le(s, o)
-  local a, b, c, d = s:byte(o + 1, o + 4)
-  return a + b * 256 + c * 65536 + d * 16777216
-end
 local blob, derr = xi.dump(f_branch)
 assert(type(blob) == "string" and #blob > 48,
        "M11 function dump failed: " .. tostring(derr))
