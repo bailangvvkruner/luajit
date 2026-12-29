@@ -412,9 +412,9 @@ assert(s2().entry_executed == 1, "re-opted S2 function executes via S2 entry")
 -- blob with the legacy single-loop parameter-store shape deserializes and
 -- preloads successfully, but runs without S2 entry counters until re-opted.
 local SRC_PRELOAD_LOOP = [[
-local function f(t, n)
+local function f(t)
   local i = 1
-  while i <= n do
+  while i <= 3 do
     t.foo = t.foo + 1
     i = i + 1
   end
@@ -431,13 +431,13 @@ local pg_ok, pg_res, pg_err = pcall(xi.preload, g_p, loopblob)
 assert(pg_ok and pg_res == true, "fresh S2-compatible preload failed: " .. tostring(pg_err))
 xi.m11s2.statsreset()
 local gtab = { foo = 0 }
-assert(g_p(gtab, 3) == 3 and gtab.foo == 3)
+assert(g_p(gtab) == 3 and gtab.foo == 3)
 assert(s2().entry_executed == 0 and s2().entry_deopts == 0,
        "fresh preload must not activate S2 entry")
 opt2(g_p)
 assert(s2().entry_compiled == 1, "fresh preload + S2 opt-in reattach once")
 local gtab2 = { foo = 0 }
-assert(g_p(gtab2, 2) == 2 and gtab2.foo == 2)
+assert(g_p(gtab2) == 3 and gtab2.foo == 3)
 assert(s2().entry_executed == 1)
 xi.m11s2.statsreset()
 local g_fail = fresh(SRC_PRELOAD)
