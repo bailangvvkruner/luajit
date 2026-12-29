@@ -822,7 +822,19 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
   }
   if ((format == XI_SER_FORMAT_V4 && version != LXIR_VERSION_V4) ||
       (format == XI_SER_FORMAT_V5 && version != LXIR_VERSION_V5)) {
-    xserr(err, errsz, "XI blob format/version mismatch");
+    /* Preserve the historical M5/libjit diagnostics while accepting the
+    ** new format-3/version-5 pair.  A format-3 blob still carrying the old
+    ** version-4 value is the legacy M5 format-field mutation case (format 3
+    ** was unsupported before v5); legacy format-2/version-mismatch keeps the
+    ** old LXIR version diagnostic.  Other cross-pairs report the combined
+    ** format/version mismatch.
+    */
+    if (format == XI_SER_FORMAT_V5 && version == LXIR_VERSION_V4)
+      xserr(err, errsz, "unsupported XI blob format");
+    else if (format == XI_SER_FORMAT_V4)
+      xserr(err, errsz, "XI blob LXIR version mismatch");
+    else
+      xserr(err, errsz, "XI blob format/version mismatch");
     return 0;
   }
   if (lxflags != 0) {
