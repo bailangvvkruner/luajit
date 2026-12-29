@@ -4903,6 +4903,21 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  cmp NARGS:RDd, RAd		// Check for missing parameters.
     |  jbe >3
     |2:
+    |.if JIT
+    |  cmp aword [PC-4+PC2PROTO(xi)], 0
+    |  je >1
+    |  mov L:RB, SAVE_L
+    |  mov L:RB->base, BASE
+    |  mov CARG1, L:RB
+    |.if not X64WIN
+    |  mov CARG2, BASE
+    |.endif
+    |  call extern lj_xi_callframe_entry_guard
+    |  mov L:RB, SAVE_L
+    |  mov BASE, L:RB->base
+    |  mov KBASE, [PC-4+PC2PROTO(k)]
+    |1:
+    |.endif
     if (op == BC_JFUNCF) {
       |  movzx RDd, PC_RD
       |  jmp =>BC_JLOOP
