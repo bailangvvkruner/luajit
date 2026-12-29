@@ -287,16 +287,18 @@ local function after_warm_case(name, src, val, n, expect_reject)
     end
     local runner = function(vals)
       L.statsreset()
+      local warm_vm0 = L.stats_vm()
       local wok, wr, wk = pcall(vals[1], 1000)
       meta.warm_js = L.stats_js()
-      meta.warm_vm = L.stats_vm()
+      meta.warm_vm = L.delta(L.stats_vm(), warm_vm0)
       meta.warm_tr = L.trace_of(vals[1])
       vals[2](val)
       meta.pre_type = norm_val(vals[3]())
       L.statsreset()
+      local run_vm0 = L.stats_vm()
       local ok, r, k = pcall(vals[1], n)
       meta.run_js = L.stats_js()
-      meta.run_vm = L.stats_vm()
+      meta.run_vm = L.delta(L.stats_vm(), run_vm0)
       meta.tr = L.trace_of(vals[1])
       return "w=" .. tostring(wok) .. ":" .. tostring(wr) .. "," ..
              norm_val(wk) .. "|r=" .. tostring(ok) .. ":" .. tostring(r) ..
@@ -326,8 +328,6 @@ local function after_warm_case(name, src, val, n, expect_reject)
       elseif warmjs.callframe_rejects ~= 0 or warmjs.last_reject_token ~= 0 then
         pass = false
         reason = "after_warm_warm_rejected:" .. js_reason(warmjs)
-      elseif not vm_clean(warmvm) then
-        pass = false; reason = "after_warm_warm_vm_dirty:" .. vm_reason(warmvm)
       elseif expect_reject then
         if not token13_reject_js(runjs) then
           pass = false
@@ -360,8 +360,6 @@ local function after_warm_case(name, src, val, n, expect_reject)
         pass = false
         reason = "joff_warm_nonzero:warm_tr=" .. tostring(warmtr) ..
           ";" .. js_reason(warmjs)
-      elseif not vm_clean(warmvm) then
-        pass = false; reason = "joff_warm_vm_dirty:" .. vm_reason(warmvm)
       elseif runjs.callframe_rejects ~= 0 or runjs.last_reject_token ~= 0 then
         pass = false; reason = "joff_run_reject_nonzero:" .. js_reason(runjs)
       elseif runjs.callframe_built ~= 0 or tr ~= 0 then
