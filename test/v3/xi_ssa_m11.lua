@@ -61,6 +61,9 @@ local e2 = stats()
 assert(e2.entry_executed >= 1, "entry executed counter")
 assert(e2.entry_replays == 0, "no replay")
 assert(e2.entry_compiled == e1.entry_compiled, "no recompile on run")
+assert(xi.m11.optin(f_end) == f_end, "idempotent opt-in identity")
+assert(stats().entry_compiled == e1.entry_compiled,
+       "idempotent opt-in must not count a recompile")
 
 -- P6: whole-function branches/returns, not a loop-only pattern.
 local f_branch = fresh([[
@@ -138,6 +141,47 @@ assert(s_pre.entry_replays == 0 and s_pre.entry_deopts >= 1,
        "pre-effect deopt recorded")
 assert(s_pre.entry_guard_failures >= 1, "pre-commit guard failure recorded")
 
+-- P5: runtime stores are restricted to numeric keys and primitive numeric
+-- values; string key/value mutation guards before effect and resumes exactly.
+local f_key = fresh([[
+local function f(t, k, x)
+  local a = t[k]
+  t[k] = (a or 0) + x
+  return t[k], t[1]
+end
+return f
+]])
+wrap = xi.m11.optin(f_key)
+assert(wrap == f_key, "key guard identity")
+local tk = { 10 }
+assert(f_key(tk, 1, 2) == 12 and tk[1] == 12, "numeric key warm")
+xi.m11.statsreset()
+local tb = { bad = 7 }
+local kv1, kv2 = f_key(tb, "bad", 3)
+assert(kv1 == 10 and kv2 == 7 and tb.bad == 10,
+       "string key store deopts before effect and bytecode finishes exactly once")
+local s_key = stats()
+assert(s_key.entry_deopts >= 1 and s_key.entry_replays == 0 and
+       s_key.entry_guard_failures >= 1, "string key pre-effect guard counters")
+
+local f_val = fresh([[
+local function f(t, v)
+  t[1] = v
+  return t[1]
+end
+return f
+]])
+wrap = xi.m11.optin(f_val)
+local tv = { 1 }
+assert(f_val(tv, 5) == 5 and tv[1] == 5, "numeric value warm")
+xi.m11.statsreset()
+local tv2 = { 1 }
+assert(f_val(tv2, "bad") == "bad" and tv2[1] == "bad",
+       "nonnumeric store value resumes in original bytecode")
+local s_val = stats()
+assert(s_val.entry_deopts >= 1 and s_val.entry_replays == 0 and
+       s_val.entry_guard_failures >= 1, "nonnumeric store value pre-effect guard")
+
 -- P9/P10: negative constructs reject pre-effect with non-empty reasons.
 local n0 = stats().entry_rejected
 check_reject([[
@@ -162,8 +206,44 @@ local up = 1
 local function f(t, x) up = up + x; return up end
 return f
 ]], "upvalue-write")
-assert(stats().entry_rejected >= n0 + 5, "all rejects counted")
+check_reject([[
+local function f(t) return "str" end
+return f
+]], "string-const")
+assert(stats().entry_rejected >= n0 + 6, "all rejects counted")
 assert(stats().entry_replays == 0, "no replay after rejects")
+
+-- P9/P10: runtime-only entry marker is never serialized; a legacy v4 blob
+-- from an M11-opted function preloads onto a fresh prototype without
+-- activating M11 entry, and serialized format 2/version 4 headers stay stable.
+local function u32le(s, o)
+  local a, b, c, d = s:byte(o + 1, o + 4)
+  return a + b * 256 + c * 65536 + d * 16777216
+end
+local blob, derr = xi.dump(f_branch)
+assert(type(blob) == "string" and #blob > 48,
+       "M11 function dump failed: " .. tostring(derr))
+assert(blob:sub(1, 4) == "XIB1" and u32le(blob, 4) == 2 and
+       u32le(blob, 8) == 4 and u32le(blob, 36) == 0,
+       "serialized header must remain XIB1 format 2 version 4 flags 0")
+local g = fresh([[
+local function f(a, b)
+  local x = a + b
+  if x > 10 then return x - 1, x + 2 else return x, x * 2 end
+end
+return f
+]])
+local p_ok, p_res, p_err = pcall(xi.preload, g, blob)
+assert(p_ok and p_res == true, "legacy v4 preload failed: " .. tostring(p_err))
+local pb = stats()
+local g1, g2 = g(7, 8)
+assert(g1 == 14 and g2 == 17, "preloaded function semantics")
+local pa = stats()
+assert(pa.entry_executed == pb.entry_executed and
+       pa.entry_compiled == pb.entry_compiled and pa.entry_deopts == pb.entry_deopts,
+       "preloaded blob must not activate M11 entry")
+local ga1, ga2 = g(2, 3)
+assert(ga1 == 5 and ga2 == 10, "preloaded function second call")
 
 -- Legacy v4/v5 APIs and -joff/default modes remain operational.
 local lfun = fresh([[
@@ -185,6 +265,11 @@ assert(type(w) == "function", "legacy compile intact: " .. tostring(werr))
 local lt = { 0 }
 local wa, wb = w(lt, 5)
 assert(type(wa) == "number" and wb == 5 and lt[1] == 5, "legacy wrapper semantics")
+-- Final normal-return call guarantees entry execution is exercised in both
+-- default and genuine -joff lanes.
+local q1, q2 = f_branch(3, 4)
+assert(q1 == 7 and q2 == 14, "final whole-function return")
+assert(stats().entry_executed >= 1, "final entry execution counted")
 print("M11_OK executed=" .. tostring(stats().entry_executed) ..
       " deopts=" .. tostring(stats().entry_deopts) ..
       " rejected=" .. tostring(stats().entry_rejected) ..

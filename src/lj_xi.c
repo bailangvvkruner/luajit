@@ -90,6 +90,22 @@ typedef struct XIM11Entry {
 static XIM11Stats xi_m11_stats;
 static XIM11Entry *xi_m11_entries;
 
+/* M11 raw-store guards: stores are restricted to numeric keys and primitive
+** numeric values, so they never require GC barriers, allocation, resize, or
+** invoke metamethod/coercion paths.
+*/
+static LJ_AINLINE int xi_m11_numkey_ok(cTValue *o)
+{
+  if (tvisint(o)) return 1;
+  if (tvisnum(o)) return !tvisnan(o);
+  return 0;
+}
+
+static LJ_AINLINE int xi_m11_numval_ok(cTValue *o)
+{
+  return tvisnumber(o);
+}
+
 static XIM11Entry *xi_m11_find(GCproto *pt, const LXIR *xi);
 static void xi_m11_registry_remove(global_State *g, GCproto *pt);
 static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
@@ -1416,14 +1432,42 @@ static int xi_m11_attach_meta(lua_State *L, GCproto *pt, LXIR *xi,
 /* Fail-closed metadata preflight. Check the complete per-op effect/commit
 ** ledger and PHI ranges against the verified IR before executing any op, so a
 ** metadata mismatch can never occur after a committed effect. */
+static uint16_t xi_m11_expected_guard(uint32_t op)
+{
+  switch (op) {
+  case XI_OP_TGETV:
+    return XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_KEY;
+  case XI_OP_TGETB:
+    return XI_M11_G_TAB|XI_M11_G_META;
+  case XI_OP_TSETV:
+    return XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_KEY|XI_M11_G_EXIST;
+  case XI_OP_TSETB:
+    return XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_EXIST;
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD:
+  case XI_OP_UNM:
+  case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+    return XI_M11_G_NUM;
+  case XI_OP_EQ: case XI_OP_NE:
+    return XI_M11_G_PRIM;
+  default:
+    return 0;
+  }
+}
+
 static int xi_m11_meta_preflight(const LXIR *xi, const XIM11Meta *meta,
 				 const XIBlock *blocks, const XIInsn *insns,
 				 const XIPhi *phis, const uint32_t *phiargs,
 				 const XIM11OpMeta *ops)
 {
   uint32_t i, j, k, neffects = 0, first_commit = XI_NO_EFFECT_PC;
+  uint64_t live[4] = { 0, 0, 0, 0 };
   if (xi->entry >= xi->nblocks || xi->ndefs > XI_M11_MAX_DEFS ||
       xi->framesize > 255)
+    return 0;
+  for (i = 0; i < xi->framesize && i < 256; i++)
+    live[i >> 6] |= (uint64_t)1 << (i & 63);
+  if (memcmp(meta->live_mask, live, sizeof(live)) != 0)
     return 0;
   for (i = 0; i < xi->nblocks; i++) {
     const XIBlock *bl = &blocks[i];
@@ -1449,6 +1493,7 @@ static int xi_m11_meta_preflight(const LXIR *xi, const XIM11Meta *meta,
       uint32_t commit = XI_NO_EFFECT_PC;
       if (om->op != in->op || om->srcpc != in->srcpc ||
 	  om->resume_pc != in->srcpc ||
+	  om->guard_mask != xi_m11_expected_guard(in->op) ||
 	  in->srcpc >= xi->proto_sizebc)
 	return 0;
       if (in->op == XI_OP_TSETV || in->op == XI_OP_TSETB) {
@@ -1716,14 +1761,14 @@ int lj_xi_m11_entry(lua_State *L, TValue *base)
 	if (tabref(t->metatable) != NULL)
 	  goto m11_store_deopt;
 	copyTV(L, &key, &vals[in->b]);
-	if (!xi_key_ok(&key))
+	if (!xi_m11_numkey_ok(&key) ||
+	    !xi_m11_numval_ok(&vals[in->imm]))
 	  goto m11_store_deopt;
 	ctv = lj_tab_get(L, t, &key);
 	if (ctv == niltv(L))
 	  goto m11_store_deopt;
 	dst = (TValue *)ctv;
 	copyTV(L, dst, &vals[in->imm]);
-	lj_gc_barriert(L, t, dst);
 	xi_m11_stats.effects++;
 	had_effect = 1;
 	break;
@@ -1745,13 +1790,14 @@ int lj_xi_m11_entry(lua_State *L, TValue *base)
 	t = tabV(btv);
 	if (tabref(t->metatable) != NULL)
 	  goto m11_store_deopt;
+	if (!xi_m11_numval_ok(&vals[in->b]))
+	  goto m11_store_deopt;
 	setintV(&key, (int32_t)in->imm);
 	ctv = lj_tab_get(L, t, &key);
 	if (ctv == niltv(L))
 	  goto m11_store_deopt;
 	dst = (TValue *)ctv;
 	copyTV(L, dst, &vals[in->b]);
-	lj_gc_barriert(L, t, dst);
 	xi_m11_stats.effects++;
 	had_effect = 1;
 	break;
@@ -1938,7 +1984,7 @@ static int xi_m11_optin_lua(lua_State *L)
 	"XI v5 callframe sidecar rejected by M11 opt-in");
     ent = xi_m11_find(pt, xi);
     if (ent && (xi->flags & XI_F_M11_ENTRY)) {
-      xi_m11_stats.compiled++;
+      /* Idempotent runtime opt-in: no wrapper/recompile/attach side effect. */
       lua_pushvalue(L, 1);
       return 1;
     }
