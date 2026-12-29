@@ -223,6 +223,7 @@ typedef struct LowerCtx {
   uint32_t nphis;
   uint32_t total_insns;
   int failed;
+  int m11;
   const XICallFrameReq *cfreq;
 } LowerCtx;
 
@@ -4026,8 +4027,11 @@ static uint32_t xi_expected_flags(lua_State *L, GCproto *pt, const LXIR *xi)
 
 void lj_xi_update_flags(lua_State *L, GCproto *pt, LXIR *xi)
 {
+  uint32_t m;
   if (!L || !pt || !xi) return;
-  xi->flags = xi_expected_flags(L, pt, xi);
+  m = xi->flags & XI_F_M11_ENTRY;
+  if (xi->version != LXIR_VERSION_V4) m = 0;
+  xi->flags = xi_expected_flags(L, pt, xi) | m;
 }
 
 /* -- Packing final LXIR -------------------------------------------------- */
@@ -4264,7 +4268,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
       xcs->caller_uv_hash = req->caller_uv_hash;
     }
   }
-  xi->flags = xi_expected_flags(L, c->pt, xi);
+  xi->flags = xi_expected_flags(L, c->pt, xi) |
+	      (c->m11 ? XI_F_M11_ENTRY : 0);
   if (!lj_xi_verify(L, c->pt, xi, verr, sizeof(verr))) {
     lj_mem_free(G(L), xi, total);
     {
@@ -4283,7 +4288,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
 
 static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
 			       char *err, size_t errsz,
-			       const XICallFrameReq *req)
+			       const XICallFrameReq *req, int m11)
 {
   const BCIns *bc;
   BCIns *nbcopy = NULL;
@@ -4307,6 +4312,7 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
   *out = NULL;
   memset(&c, 0, sizeof(c));
   c.L = L; c.pt = pt; c.err = err; c.errsz = errsz; c.cfreq = req;
+  c.m11 = m11;
   xivec_init(&c.phis, sizeof(TPhi));
   xivec_init(&c.phiargs, sizeof(uint32_t));
   xivec_init(&c.consts, sizeof(XIConst));
@@ -4861,7 +4867,13 @@ done:
 int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 			char *err, size_t errsz)
 {
-  return xi_compile_proto_ex(L, pt, out, err, errsz, NULL);
+  return xi_compile_proto_ex(L, pt, out, err, errsz, NULL, 0);
+}
+
+int lj_xi_compile_m11_proto(lua_State *L, GCproto *pt, LXIR **out,
+			    char *err, size_t errsz)
+{
+  return xi_compile_proto_ex(L, pt, out, err, errsz, NULL, 1);
 }
 
 int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
@@ -4873,7 +4885,7 @@ int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
     xierr(err, errsz, "missing callframe request");
     return 0;
   }
-  return xi_compile_proto_ex(L, pt, out, err, errsz, req);
+  return xi_compile_proto_ex(L, pt, out, err, errsz, req, 0);
 }
 
 /* -- M8 pure numeric helper predicate (shared by M2/API/JIT) ------------- */
@@ -5149,7 +5161,8 @@ static int xi_v_layout(VerifyCtx *v)
     return xi_vfail(v, "bad XI version");
   if (xi->version == LXIR_VERSION_V5) {
     if (xi->flags & ~XI_F_CALLFRAME) return xi_vfail(v, "bad XI flags");
-  } else if (xi->flags & ~(XI_F_JIT_ELIGIBLE|XI_F_M6_PARAM_STORE)) {
+  } else if (xi->flags & ~(XI_F_JIT_ELIGIBLE|XI_F_M6_PARAM_STORE|
+			    XI_F_M11_ENTRY)) {
     return xi_vfail(v, "bad XI flags");
   }
   if (xi->size < sizeof(LXIR)) return xi_vfail(v, "XI size too small");
@@ -6094,9 +6107,10 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			  dop[i] == XI_OP_MOV))
       local[i] = 1;
     else if (dkind[i] == 2 && dop[i] == XI_OP_PARAM &&
-		     xi->nloops == 1 &&
 		     dimm[i] < xi->numparams &&
-		     (preq_calc[dimm[i]] & XI_PREQ_TAB) != 0)
+		     (preq_calc[dimm[i]] & XI_PREQ_TAB) != 0 &&
+		     (xi->nloops == 1 ||
+		      (xi->flags & XI_F_M11_ENTRY) != 0))
       local[i] = 1;
     else if (dkind[i] == 1)
       local[i] = 1;
@@ -6278,7 +6292,7 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   /* Transient flags are never serialized: lj_xi_ser.c verifies with flags
   ** cleared, then recomputes them via lj_xi_update_flags(). Nonzero flags
   ** must exactly match freshly derived eligibility and parameter-store bit. */
-  if (xi->flags != 0 && xi->flags != xi_expected_flags(L, pt, xi))
+  if ((xi->flags & ~XI_F_M11_ENTRY) != xi_expected_flags(L, pt, xi))
     do { xi_vfail(&v, "bad JIT eligibility flag"); goto done; } while (0);
   ok = 1;
 done:
@@ -6302,6 +6316,211 @@ done:
   if (lqueue) lj_mem_freevec(G(L), lqueue, ndefs ? ndefs : 1, uint32_t);
   if (insn_seen) lj_mem_freevec(G(L), insn_seen, xi->ninsns ? xi->ninsns : 1, uint8_t);
   return ok;
+}
+
+/* -- M11-S1 verifier-derived whole-function execution metadata ----------- */
+
+/* Derive conservative per-op guard/effect/commit/resume metadata from an
+** already verified v4 LXIR and prove every admitted opcode's exact source-PC
+** resume mapping and effect boundary. M11 rejects allocations/calls/upvalues/
+** string-key ops; only raw table reads and existing-slot raw stores remain.
+*/
+int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+		     XIM11Meta *meta, char *err, size_t errsz)
+{
+  const XIBlock *blocks;
+  const XIInsn *insns;
+  const XIConst *consts;
+  const uint32_t *opargs;
+  XIM11OpMeta *ops;
+  uint32_t i, s, neffects = 0, first_commit = XI_NO_EFFECT_PC;
+  if (err && errsz) err[0] = '\0';
+  if (!pt || !xi || !meta) {
+    xierr(err, errsz, "M11 metadata arguments invalid");
+    return 0;
+  }
+  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION_V4 ||
+      xi->ncallsites != 0 || xi->size < sizeof(LXIR)) {
+    xierr(err, errsz, "M11 requires verified v4 LXIR");
+    return 0;
+  }
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
+		   PROTO_NOJIT|PROTO_ILOOP)) {
+    xierr(err, errsz, "M11 prototype has unsupported flags");
+    return 0;
+  }
+  if (xi->ndefs > XI_M11_MAX_DEFS || xi->framesize > 255 ||
+      xi->framesize < xi->numparams || xi->ninsns > LXIR_MAX_INSNS ||
+      xi->proto_sizebc != (uint32_t)pt->sizebc) {
+    xierr(err, errsz, "M11 frame/def limit or prototype mismatch");
+    return 0;
+  }
+  blocks = xi_blocks(xi);
+  insns = xi_insns(xi);
+  consts = xi_consts(xi);
+  opargs = xi_opargs(xi);
+  meta->magic = XI_M11_META_MAGIC;
+  meta->ninsns = xi->ninsns;
+  meta->ndefs = xi->ndefs;
+  meta->framesize = xi->framesize;
+  meta->numparams = xi->numparams;
+  meta->nblocks = xi->nblocks;
+  meta->neffects = 0;
+  meta->first_effect_commit_pc = XI_NO_EFFECT_PC;
+  meta->live_mask[0] = meta->live_mask[1] = 0;
+  meta->live_mask[2] = meta->live_mask[3] = 0;
+  for (s = 0; s < xi->framesize && s < 256; s++)
+    meta->live_mask[s >> 6] |= (uint64_t)1 << (s & 63);
+  ops = xi_m11_ops(meta);
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t j;
+    if (bl->first_insn > xi->ninsns ||
+	bl->ninsns > xi->ninsns - bl->first_insn) {
+      xierr(err, errsz, "M11 block instruction range invalid");
+      return 0;
+    }
+    if (bl->nphis > XI_M11_MAX_PHIS) {
+      xierr(err, errsz, "M11 block PHI count exceeds runtime limit");
+      return 0;
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      XIM11OpMeta *om = &ops[bl->first_insn + j];
+      BCOp bcop;
+      uint16_t guards = 0;
+      uint8_t fx = XI_M11_FX_NONE;
+      uint32_t commit = XI_NO_EFFECT_PC;
+      if (in->srcpc >= xi->proto_sizebc) {
+	xierr(err, errsz, "M11 source pc out of range");
+	return 0;
+      }
+      bcop = bc_op(lj_xi_norm_bc(L, pt, in->srcpc));
+      switch (in->op) {
+      case XI_OP_PARAM:
+	if (in->def >= xi->ndefs || in->imm >= xi->numparams) goto bad_meta;
+	break;
+      case XI_OP_CONST:
+	if (in->def >= xi->ndefs || in->imm >= xi->nconsts) goto bad_meta;
+	if (consts[in->imm].tag == XI_C_STR) {
+	  xierr(err, errsz, "M11 string constants unsupported");
+	  return 0;
+	}
+	break;
+      case XI_OP_MOV:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_NOT:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_TGETV:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs || bcop != BC_TGETV) goto bad_meta;
+	guards = XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_KEY;
+	break;
+      case XI_OP_TGETB:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->imm > 0xffu || bcop != BC_TGETB) goto bad_meta;
+	guards = XI_M11_G_TAB|XI_M11_G_META;
+	break;
+      case XI_OP_TSETV:
+	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
+	    in->imm >= xi->ndefs || bcop != BC_TSETV) goto bad_meta;
+	guards = XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_KEY|XI_M11_G_EXIST;
+	fx = XI_M11_FX_TABLE_STORE;
+	if (in->srcpc + 1 >= xi->proto_sizebc) {
+	  xierr(err, errsz, "M11 table store has no legal commit pc");
+	  return 0;
+	}
+	commit = in->srcpc + 1;
+	break;
+      case XI_OP_TSETB:
+	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
+	    in->imm > 0xffu || bcop != BC_TSETB) goto bad_meta;
+	guards = XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_EXIST;
+	fx = XI_M11_FX_TABLE_STORE;
+	if (in->srcpc + 1 >= xi->proto_sizebc) {
+	  xierr(err, errsz, "M11 table store has no legal commit pc");
+	  return 0;
+	}
+	commit = in->srcpc + 1;
+	break;
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs) goto bad_meta;
+	guards = XI_M11_G_NUM;
+	break;
+      case XI_OP_UNM:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) goto bad_meta;
+	guards = XI_M11_G_NUM;
+	break;
+      case XI_OP_EQ: case XI_OP_NE:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs) goto bad_meta;
+	guards = XI_M11_G_PRIM;
+	break;
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs) goto bad_meta;
+	guards = XI_M11_G_NUM;
+	break;
+      case XI_OP_BR:
+	break;
+      case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+	if (in->a >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_RET0:
+	if (bcop != BC_RET0) goto bad_ret;
+	fx = XI_M11_FX_RETURN;
+	break;
+      case XI_OP_RET1:
+	if (in->a >= xi->ndefs || bcop != BC_RET1) goto bad_ret;
+	fx = XI_M11_FX_RETURN;
+	break;
+      case XI_OP_RETN: {
+	uint32_t k;
+	if (in->imm < 2 || in->imm > 256 || in->imm > xi->framesize ||
+	    in->a > xi->nopargs ||
+	    (uint64_t)in->a + in->imm > xi->nopargs) goto bad_ret;
+	for (k = 0; k < in->imm; k++) {
+	  if (opargs[in->a + k] >= xi->ndefs) goto bad_ret;
+	}
+	if (bcop != BC_RET) goto bad_ret;
+	fx = XI_M11_FX_RETURN;
+	break;
+	}
+      case XI_OP_TNEW: case XI_OP_TDUP:
+      case XI_OP_TGETS: case XI_OP_TSETS:
+      case XI_OP_GETUPVAL: case XI_OP_SETUPVAL: case XI_OP_CALL:
+	xierr(err, errsz, "M11 unsupported opcode (allocation/call/upvalue/string)");
+	return 0;
+      default:
+	xierr(err, errsz, "M11 unknown opcode");
+	return 0;
+      }
+      om->srcpc = in->srcpc;
+      om->resume_pc = in->srcpc;
+      om->commit_pc = commit;
+      om->guard_mask = guards;
+      om->effect_class = fx;
+      om->op = (uint8_t)in->op;
+      if (fx == XI_M11_FX_TABLE_STORE) {
+	if (neffects == 0 || commit < first_commit) first_commit = commit;
+	neffects++;
+      }
+      continue;
+    bad_ret:
+      xierr(err, errsz, "M11 return source-PC mapping invalid");
+      return 0;
+    bad_meta:
+      xierr(err, errsz, "M11 operand metadata invalid");
+      return 0;
+    }
+  }
+  meta->neffects = neffects;
+  meta->first_effect_commit_pc = first_commit;
+  return 1;
 }
 
 /* -- Verifier negative selftest ------------------------------------------ */
