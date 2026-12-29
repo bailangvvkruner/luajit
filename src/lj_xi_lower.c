@@ -529,6 +529,28 @@ static int xi_validate_data(LowerCtx *c, uint32_t pc, BCIns ins)
       return 0;
     }
     return xi_check_slot(c, a);
+  case BC_USETV:
+    if (a >= c->pt->sizeuv) {
+      xierr(c->err, c->errsz, "upvalue index out of range");
+      return 0;
+    }
+    return xi_check_slot(c, d);
+  case BC_USETN:
+    if (a >= c->pt->sizeuv) {
+      xierr(c->err, c->errsz, "upvalue index out of range");
+      return 0;
+    }
+    return xi_knum(c->pt, d, &num, c->err, c->errsz);
+  case BC_USETP:
+    if (a >= c->pt->sizeuv) {
+      xierr(c->err, c->errsz, "upvalue index out of range");
+      return 0;
+    }
+    if (d > 2) {
+      xierr(c->err, c->errsz, "bad USETP constant");
+      return 0;
+    }
+    return 1;
   case BC_CALL: {
     uint32_t nb = bc_b(ins), nc = bc_c(ins);
     uint32_t nargs, argbase;
@@ -739,6 +761,11 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
 		 df, pc)) return 0;
     xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
+  case BC_USETV: case BC_USETN: case BC_USETP:
+    /* v5 callframe admission marker: numeric/primitive upvalue stores are
+    ** executed and guarded by the official recorder/VM path; the LXIR v5
+    ** sidecar carries admission metadata and does not execute in M2/XI. */
+    return 1;
   case BC_CALL: {
     uint32_t nb = bc_b(ins), nc = bc_c(ins);
     uint32_t nargs = nc - 1, k, first = c->opargs.n;
@@ -4318,7 +4345,9 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
   /* Pass A: validate opcodes and paired JMP structure. */
   for (pc = 1; pc < nbc; ) {
     BCOp op = bc_op(bc[pc]);
-    if (!xi_op_supported(op)) {
+    if (!xi_op_supported(op) &&
+	!(c.cfreq && (op == BC_USETV || op == BC_USETN ||
+		      op == BC_USETP))) {
       xierr(err, errsz, "unsupported bytecode opcode");
       goto done;
     }
@@ -4391,7 +4420,9 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
       pc++;
     } else if (bc_isret(op)) {
       pc++;
-    } else if (op == BC_LOOP || xi_op_supported(op)) {
+    } else if (op == BC_LOOP || xi_op_supported(op) ||
+	       (c.cfreq && (op == BC_USETV || op == BC_USETN ||
+			    op == BC_USETP))) {
       pc++;
     } else {
       xierr(err, errsz, "unsupported bytecode opcode");
@@ -4623,8 +4654,9 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
 	  uint32_t d = bc_d(ins), s;
 	  for (s = a; s <= d; s++)
 	    wmask[(size_t)i*wordslots + s/64] |= (uint64_t)1 << (s%64);
-	} else if (op == BC_TSETV || op == BC_TSETS || op == BC_TSETB) {
-	  /* Table store writes no register slot. */
+	} else if (op == BC_TSETV || op == BC_TSETS || op == BC_TSETB ||
+		   op == BC_USETV || op == BC_USETN || op == BC_USETP) {
+	  /* Table/upvalue stores write no register slot. */
 	} else if (op == BC_CALL) {
 	  if (bc_b(ins) == 2) {
 	    if (a >= nslots) { xierr(err, errsz, "bad write slot"); goto done; }

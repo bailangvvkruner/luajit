@@ -2375,7 +2375,8 @@ void lj_record_ins(jit_State *J)
   */
   if (J->xi_callframe) {
     BCOp eop = bc_op(*pc);
-    if ((eop == BC_TSETV || eop == BC_TSETS || eop == BC_TSETB) &&
+    if ((eop == BC_TSETV || eop == BC_TSETS || eop == BC_TSETB ||
+	 eop == BC_USETV || eop == BC_USETN || eop == BC_USETP) &&
 	J->pt && pc >= proto_bc(J->pt) &&
 	pc < proto_bc(J->pt) + J->pt->sizebc) {
       J->xi_effect_epoch++;

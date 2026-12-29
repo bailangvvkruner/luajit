@@ -410,28 +410,6 @@ return f
     token = 8, pfx = "XI_CF_REJ_ALLOC",
   },
   {
-    name = "callee_upvalue_store",
-    src = [[
-local bias = 0
-local function helper(x)
-  bias = bias + 1
-  return x + bias
-end
-local function f(n)
-  local i = 1
-  local acc = 0
-  while i <= n do
-    acc = acc + helper(i)
-    i = i + 1
-  end
-  return acc
-end
-return f
-]],
-    args = function() return { 100 } end,
-    token = 13, pfx = "XI_CF_REJ_UPVALUEJOIN",
-  },
-  {
     name = "callee_param_store",
     src = [[
 local function helper(t, x)
@@ -853,6 +831,106 @@ return f
        "extra callee args NARGS_CHANGE token")
   end
   eq(f(40), want, "extra callee args reject preserves semantics")
+end
+
+-- 12. P6 accepted numeric upvalue mutation and pre-effect closure swap.
+do
+  reset_jit()
+  local src = [[
+local counter = 0
+local function helper(x)
+  counter = counter + 1
+  return x + counter
+end
+local function f(n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc
+end
+local function get() return counter end
+return f, get
+]]
+  local f, get = fresh(src, "m10_uset")
+  local of, geto = fresh(src, "m10_uset_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "callee upvalue store compile identity: " .. tostring(err))
+  local want = of(100)
+  local got = f(100)
+  eq(got, want, "callee upvalue store semantics parity")
+  eq(get(), 100, "callee upvalue store once per iteration")
+  eq(geto(), 100, "callee upvalue store oracle counter")
+  if jit_on then
+    ck(ju.funcinfo(f).trace ~= 0, "callee upvalue store trace built")
+    ck(xi.jit.stats().last_reject_token == 0,
+       "callee upvalue store no reject token")
+  end
+  local want2 = of(100)
+  local got2 = f(100)
+  eq(got2, want2, "callee upvalue store second call parity")
+  eq(get(), 200, "callee upvalue store second call once")
+end
+do
+  reset_jit()
+  local src = [[
+local function make_helper(tag)
+  local counter = 0
+  local function helper(x)
+    counter = counter + 1
+    return x * 3 + tag
+  end
+  local function get() return counter end
+  return helper, get
+end
+local function make_caller(h)
+  local helper = h
+  local function caller(n)
+    local i = 1
+    local acc = 0
+    while i <= n do
+      acc = acc + helper(i)
+      i = i + 1
+    end
+    return acc
+  end
+  local function sethelper(v) helper = v end
+  return caller, sethelper
+end
+return make_helper, make_caller
+]]
+  local mk_h, mk_c = fresh(src, "m10_swap")
+  local mk_ho, mk_co = fresh(src, "m10_swap_oracle")
+  local h1, get1 = mk_h(1)
+  local h2, get2 = mk_h(10)
+  local f, setf = mk_c(h1)
+  local h1o, get1o = mk_ho(1)
+  local h2o, get2o = mk_ho(10)
+  local of, setfo = mk_co(h1o)
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "closure swap compile identity: " .. tostring(err))
+  local want = of(80)
+  local got = f(80)
+  eq(got, want, "closure swap warm semantics parity")
+  eq(get1(), 80, "closure swap warm old helper once per iteration")
+  setf(h2); setfo(h2o)
+  local want2 = of(80)
+  local got2 = f(80)
+  eq(got2, want2, "closure swap after warm parity")
+  eq(get1(), 80, "closure swap after warm old helper not re-mutated")
+  eq(get2(), 80, "closure swap after warm new helper once per iteration")
+  eq(get1o(), 80, "closure swap oracle old helper not re-mutated")
+  eq(get2o(), 80, "closure swap oracle new helper once per iteration")
+  if jit_on then
+    ck(xi.jit.stats().last_reject_token == 0,
+       "closure swap no reject token")
+  end
 end
 
 if failures == 0 then
