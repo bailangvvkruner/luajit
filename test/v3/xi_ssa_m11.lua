@@ -158,7 +158,7 @@ assert(f_key(tk, 1, 2) == 12 and tk[1] == 12, "numeric key warm")
 xi.m11.statsreset()
 local tb = { bad = 7 }
 local kv1, kv2 = f_key(tb, "bad", 3)
-assert(kv1 == 10 and kv2 == 7 and tb.bad == 10,
+assert(kv1 == 10 and kv2 == nil and tb.bad == 10 and tb[1] == nil,
        "string key store deopts before effect and bytecode finishes exactly once")
 local s_key = stats()
 assert(s_key.entry_deopts >= 1 and s_key.entry_replays == 0 and
