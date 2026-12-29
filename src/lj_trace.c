@@ -398,6 +398,10 @@ void lj_trace_initstate(global_State *g)
   jit_State *J = G2J(g);
   TValue *tv;
   J->xi_trace = 0;
+  J->xi_callframe = 0;
+  J->xi_effect_epoch = 0;
+  J->xi_effect_proto = NULL;
+  J->xi_effect_pc = 0xffffffffu;
   J->xi_tmp = NULL;
   J->xi_tmpsz = 0;
 
@@ -585,6 +589,10 @@ static void trace_start(jit_State *J)
   J->needsnap = 0;
   J->bcskip = 0;
   J->xi_trace = 0;
+  J->xi_callframe = 0;
+  J->xi_effect_epoch = 0;
+  J->xi_effect_proto = NULL;
+  J->xi_effect_pc = 0xffffffffu;
   J->xi_tmp = NULL;
   J->xi_tmpsz = 0;
   J->guardemit.irt = 0;

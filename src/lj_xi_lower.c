@@ -223,6 +223,7 @@ typedef struct LowerCtx {
   uint32_t nphis;
   uint32_t total_insns;
   int failed;
+  const XICallFrameReq *cfreq;
 } LowerCtx;
 
 static void lower_seterr(LowerCtx *c, const char *msg)
@@ -528,6 +529,28 @@ static int xi_validate_data(LowerCtx *c, uint32_t pc, BCIns ins)
       return 0;
     }
     return xi_check_slot(c, a);
+  case BC_USETV:
+    if (a >= c->pt->sizeuv) {
+      xierr(c->err, c->errsz, "upvalue index out of range");
+      return 0;
+    }
+    return xi_check_slot(c, d);
+  case BC_USETN:
+    if (a >= c->pt->sizeuv) {
+      xierr(c->err, c->errsz, "upvalue index out of range");
+      return 0;
+    }
+    return xi_knum(c->pt, d, &num, c->err, c->errsz);
+  case BC_USETP:
+    if (a >= c->pt->sizeuv) {
+      xierr(c->err, c->errsz, "upvalue index out of range");
+      return 0;
+    }
+    if (d > 2) {
+      xierr(c->err, c->errsz, "bad USETP constant");
+      return 0;
+    }
+    return 1;
   case BC_CALL: {
     uint32_t nb = bc_b(ins), nc = bc_c(ins);
     uint32_t nargs, argbase;
@@ -738,6 +761,24 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
 		 df, pc)) return 0;
     xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
+  case BC_USETV: case BC_USETN: case BC_USETP: {
+    uint32_t val;
+    if (op == BC_USETV) {
+      val = c->current_def[df];
+    } else if (op == BC_USETN) {
+      if (!xi_knum(c->pt, df, &num, c->err, c->errsz)) {
+	c->failed = 1; return 0;
+      }
+      val = xi_emit_const(c, b, XI_C_NUM, num, pc);
+      if (val == XI_NODEF) return 0;
+    } else {
+      if (df > 2) { xierr(c->err, c->errsz, "bad USETP constant"); return 0; }
+      val = xi_emit_const(c, b, (uint8_t)df, (lua_Number)0, pc);
+      if (val == XI_NODEF) return 0;
+    }
+    return xi_emit(c, b, XI_OP_SETUPVAL, XI_NODEF, val, XI_NODEF,
+		   a, pc);
+  }
   case BC_CALL: {
     uint32_t nb = bc_b(ins), nc = bc_c(ins);
     uint32_t nargs = nc - 1, k, first = c->opargs.n;
@@ -3976,6 +4017,7 @@ static int xi_uses_param_store(lua_State *L, const LXIR *xi)
 static uint32_t xi_expected_flags(lua_State *L, GCproto *pt, const LXIR *xi)
 {
   uint32_t flags;
+  if (xi->version == LXIR_VERSION_V5) return XI_F_CALLFRAME;
   if (!xi_compute_eligibility(L, pt, xi)) return 0;
   flags = XI_F_JIT_ELIGIBLE;
   if (xi_uses_param_store(L, xi)) flags |= XI_F_M6_PARAM_STORE;
@@ -3997,6 +4039,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   size_t pos;
   uint32_t off_blocks, off_insns, off_phis, off_phiargs, off_preds;
   uint32_t off_consts, off_opargs, off_paramreq, off_defslots, off_loops;
+  uint32_t off_callsites = 0;
+  const XICallFrameReq *req = c->cfreq;
   LXIR *xi = NULL;
   XIBlock *xb;
   XIInsn *xins;
@@ -4005,6 +4049,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   XIConst *xco;
   XIDefSlot *xds;
   XILoop *xlp;
+  XICallSite *xcs = NULL;
   XIVec loops;
   uint32_t ic;
   size_t total, base_total;
@@ -4059,7 +4104,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xi = (LXIR *)lj_mem_new(L, (GCSize)total);
   memset(xi, 0, total);
   xi->magic = LXIR_MAGIC;
-  xi->version = LXIR_VERSION;
+  xi->version = req ? LXIR_VERSION_V5 : LXIR_VERSION;
   xi->flags = 0;
   xi->size = (uint32_t)total;
   xi->numparams = c->nparams;
@@ -4077,6 +4122,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xi->nopargs = c->opargs.n;
   xi->ndefslots = c->defslots.n;
   xi->nloops = 0;
+  xi->ncallsites = 0;
+  xi->off_callsites = 0;
   xi->off_blocks = off_blocks;
   xi->off_insns = off_insns;
   xi->off_phis = off_phis;
@@ -4180,6 +4227,43 @@ static int xi_pack(LowerCtx *c, LXIR **out)
     }
   }
   xivec_free(L, &loops);
+  if (req) {
+    uint32_t nc = req->has_callsite ? 1u : 0u;
+    size_t aligned = xi_align_pos(total);
+    size_t new_total = aligned + (size_t)nc * sizeof(XICallSite);
+    if (new_total > (size_t)0xffffffffu || new_total > (size_t)LJ_MAX_MEM) {
+      lj_mem_free(G(L), xi, total);
+      lower_seterr(c, "XI allocation too large");
+      return 0;
+    }
+    if (new_total > total) {
+      xi = (LXIR *)lj_mem_realloc(L, xi, (GCSize)total, (GCSize)new_total);
+      total = new_total;
+    }
+    xi->size = (uint32_t)total;
+    xi->ncallsites = nc;
+    xi->off_callsites = (uint32_t)aligned;
+    off_callsites = (uint32_t)aligned;
+    if (nc) {
+      xcs = (XICallSite *)((char *)xi + off_callsites);
+      memset(xcs, 0, sizeof(*xcs));
+      xcs->call_srcpc = req->call_srcpc;
+      xcs->ret_srcpc = req->ret_srcpc;
+      xcs->nresults = req->nresults;
+      xcs->nargs = req->nargs;
+      xcs->effect_class = req->effect_class;
+      xcs->effect_commit_pc = req->effect_commit_pc;
+      xcs->reject_token = req->reject_token;
+      xcs->callee_version = req->callee_version;
+      xcs->callee_flags = req->callee_flags;
+      xcs->callee_sizebc = req->callee_sizebc;
+      xcs->callee_sizekgc = req->callee_sizekgc;
+      xcs->callee_numparams = req->callee_numparams;
+      xcs->callee_framesize = req->callee_framesize;
+      xcs->callee_fp = req->callee_fp;
+      xcs->caller_uv_hash = req->caller_uv_hash;
+    }
+  }
   xi->flags = xi_expected_flags(L, c->pt, xi);
   if (!lj_xi_verify(L, c->pt, xi, verr, sizeof(verr))) {
     lj_mem_free(G(L), xi, total);
@@ -4197,8 +4281,9 @@ static int xi_pack(LowerCtx *c, LXIR **out)
 
 /* -- Public compile entry ------------------------------------------------ */
 
-int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
-			char *err, size_t errsz)
+static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
+			       char *err, size_t errsz,
+			       const XICallFrameReq *req)
 {
   const BCIns *bc;
   BCIns *nbcopy = NULL;
@@ -4221,7 +4306,7 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
   if (err && errsz) err[0] = '\0';
   *out = NULL;
   memset(&c, 0, sizeof(c));
-  c.L = L; c.pt = pt; c.err = err; c.errsz = errsz;
+  c.L = L; c.pt = pt; c.err = err; c.errsz = errsz; c.cfreq = req;
   xivec_init(&c.phis, sizeof(TPhi));
   xivec_init(&c.phiargs, sizeof(uint32_t));
   xivec_init(&c.consts, sizeof(XIConst));
@@ -4273,7 +4358,9 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
   /* Pass A: validate opcodes and paired JMP structure. */
   for (pc = 1; pc < nbc; ) {
     BCOp op = bc_op(bc[pc]);
-    if (!xi_op_supported(op)) {
+    if (!xi_op_supported(op) &&
+	!(c.cfreq && (op == BC_USETV || op == BC_USETN ||
+		      op == BC_USETP))) {
       xierr(err, errsz, "unsupported bytecode opcode");
       goto done;
     }
@@ -4346,7 +4433,9 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
       pc++;
     } else if (bc_isret(op)) {
       pc++;
-    } else if (op == BC_LOOP || xi_op_supported(op)) {
+    } else if (op == BC_LOOP || xi_op_supported(op) ||
+	       (c.cfreq && (op == BC_USETV || op == BC_USETN ||
+			    op == BC_USETP))) {
       pc++;
     } else {
       xierr(err, errsz, "unsupported bytecode opcode");
@@ -4578,8 +4667,9 @@ int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 	  uint32_t d = bc_d(ins), s;
 	  for (s = a; s <= d; s++)
 	    wmask[(size_t)i*wordslots + s/64] |= (uint64_t)1 << (s%64);
-	} else if (op == BC_TSETV || op == BC_TSETS || op == BC_TSETB) {
-	  /* Table store writes no register slot. */
+	} else if (op == BC_TSETV || op == BC_TSETS || op == BC_TSETB ||
+		   op == BC_USETV || op == BC_USETN || op == BC_USETP) {
+	  /* Table/upvalue stores write no register slot. */
 	} else if (op == BC_CALL) {
 	  if (bc_b(ins) == 2) {
 	    if (a >= nslots) { xierr(err, errsz, "bad write slot"); goto done; }
@@ -4768,6 +4858,23 @@ done:
   return ok;
 }
 
+int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
+			char *err, size_t errsz)
+{
+  return xi_compile_proto_ex(L, pt, out, err, errsz, NULL);
+}
+
+int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
+			    const XICallFrameReq *req, LXIR **out,
+			    char *err, size_t errsz)
+{
+  if (!req) {
+    if (out) *out = NULL;
+    xierr(err, errsz, "missing callframe request");
+    return 0;
+  }
+  return xi_compile_proto_ex(L, pt, out, err, errsz, req);
+}
 
 /* -- M8 pure numeric helper predicate (shared by M2/API/JIT) ------------- */
 
@@ -4807,7 +4914,7 @@ static int xi_helper_sidecar_ok(GCproto *pt, const LXIR *xi)
   uint32_t ndefs, i, j, seen = 0, nilconst = XI_NODEF;
   int havenil = 0, retseen = 0;
   if (!pt || !xi || !xi_helper_proto_ok(pt)) return 0;
-  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION ||
+  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION_V4 ||
       xi->flags != 0 || xi->size < sizeof(LXIR))
     return 0;
   if (xi->numparams != (uint32_t)pt->numparams ||
@@ -5038,9 +5145,13 @@ static int xi_v_layout(VerifyCtx *v)
   if (!xi) return xi_vfail(v, "null XI IR");
   if (!v->pt) return xi_vfail(v, "null prototype");
   if (xi->magic != LXIR_MAGIC) return xi_vfail(v, "bad XI magic");
-  if (xi->version != LXIR_VERSION) return xi_vfail(v, "bad XI version");
-  if (xi->flags & ~(XI_F_JIT_ELIGIBLE|XI_F_M6_PARAM_STORE))
+  if (xi->version != LXIR_VERSION_V4 && xi->version != LXIR_VERSION_V5)
+    return xi_vfail(v, "bad XI version");
+  if (xi->version == LXIR_VERSION_V5) {
+    if (xi->flags & ~XI_F_CALLFRAME) return xi_vfail(v, "bad XI flags");
+  } else if (xi->flags & ~(XI_F_JIT_ELIGIBLE|XI_F_M6_PARAM_STORE)) {
     return xi_vfail(v, "bad XI flags");
+  }
   if (xi->size < sizeof(LXIR)) return xi_vfail(v, "XI size too small");
   if (xi->nblocks < 1 || xi->nblocks > LXIR_MAX_BLOCKS)
     return xi_vfail(v, "XI block count out of limits");
@@ -5062,6 +5173,10 @@ static int xi_v_layout(VerifyCtx *v)
     return xi_vfail(v, "bad defslot count");
   if (xi->nloops > LXIR_MAX_LOOPS || xi->nloops > xi->nblocks*2)
     return xi_vfail(v, "XI loop count out of limits");
+  if (xi->version != LXIR_VERSION_V5 && xi->ncallsites != 0)
+    return xi_vfail(v, "v5 call-site count in legacy sidecar");
+  if (xi->ncallsites > LXIR_MAX_CALLSITES)
+    return xi_vfail(v, "v5 call-site count out of limits");
   if (xi->framesize > 255 || xi->numparams > xi->framesize)
     return xi_vfail(v, "bad frame/parameter layout");
   if (xi->proto_sizebc < 2 || xi->proto_sizebc != v->pt->sizebc)
@@ -5111,6 +5226,13 @@ static int xi_v_layout(VerifyCtx *v)
   off = (uint32_t)pos;
   if (xi->off_loops != off) return xi_vfail(v, "bad loops offset");
   pos += (size_t)xi->nloops * sizeof(XILoop);
+  if (xi->version == LXIR_VERSION_V5) {
+    pos = xi_align_pos(pos);
+    off = (uint32_t)pos;
+    if (xi->off_callsites != off)
+      return xi_vfail(v, "bad callsites offset");
+    pos += (size_t)xi->ncallsites * sizeof(XICallSite);
+  }
   if (pos > 0xffffffffu || (uint32_t)pos != xi->size)
     return xi_vfail(v, "XI size does not match layout");
   return 1;
@@ -5261,7 +5383,8 @@ static int xi_v_expected_defslot(VerifyCtx *v, const XIInsn *in,
 	(bcop >= BC_ADDNV && bcop <= BC_MODNV) ||
 	bcop == BC_ISEQN || bcop == BC_ISNEN ||
 	bcop == BC_ISEQS || bcop == BC_ISNES ||
-	bcop == BC_ISEQP || bcop == BC_ISNEP) {
+	bcop == BC_ISEQP || bcop == BC_ISNEP ||
+	bcop == BC_USETN || bcop == BC_USETP) {
       *slot = XI_NOSLOT; *nslots = 0;
       return 1;
     }
@@ -5354,6 +5477,12 @@ static int xi_v_expected_defslot(VerifyCtx *v, const XIInsn *in,
       *slot = a; *nslots = 1; return 1;
     }
     *msg = "bad GETUPVAL source opcode"; return 0;
+  case XI_OP_SETUPVAL:
+    if ((bcop == BC_USETV || bcop == BC_USETN || bcop == BC_USETP) &&
+	in->imm < v->pt->sizeuv) {
+      *slot = XI_NOSLOT; *nslots = 0; return 1;
+    }
+    *msg = "bad SETUPVAL source opcode"; return 0;
   case XI_OP_CALL:
     if (bcop == BC_CALL && bc_b(ins) == 2 && a < xi->framesize) {
       *slot = a; *nslots = 1; return 1;
@@ -5402,6 +5531,69 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   v.preds = xi_preds(xi);
   v.consts = xi_consts(xi);
   v.opargs = xi_opargs(xi);
+
+  /* Validate v5 call-site rows and their matching XI_OP_CALL instructions. */
+  if (xi->version == LXIR_VERSION_V5) {
+    const XICallSite *cs = xi_callsites(xi);
+    uint32_t ci, ncalls = 0;
+    if (xi->ncallsites > 1u)
+      return xi_vfail(&v, "v5 S1 accepts at most one call site");
+    for (i = 0; i < n; i++) {
+      const XIBlock *b = &v.blocks[i];
+      for (j = 0; j < b->ninsns; j++) {
+	const XIInsn *in = &v.insns[b->first_insn + j];
+	if (in->op == XI_OP_CALL) ncalls++;
+      }
+    }
+    if (xi->ncallsites == 0) {
+      if (ncalls != 0)
+	return xi_vfail(&v, "v5 callee has an undeclared call");
+    } else {
+      uint32_t found = 0;
+      BCIns cins;
+      BCOp cop;
+      if (ncalls != 1)
+	return xi_vfail(&v, "v5 caller call count mismatch");
+      cs = &cs[0];
+      if (cs->call_srcpc >= xi->proto_sizebc ||
+	  cs->ret_srcpc != cs->call_srcpc + 1u ||
+	  cs->ret_srcpc >= xi->proto_sizebc)
+	return xi_vfail(&v, "bad v5 call source pc");
+      cins = lj_xi_norm_bc(L, pt, cs->call_srcpc);
+      cop = bc_op(cins);
+      if (cop != BC_CALL || bc_b(cins) != 2u ||
+	  cs->nresults != 1u || bc_c(cins) == 0u ||
+	  cs->nargs != (uint32_t)bc_c(cins) - 1u)
+	return xi_vfail(&v, "bad v5 call source opcode/arity");
+      for (ci = 0; ci < n; ci++) {
+	const XIBlock *b = &v.blocks[ci];
+	for (j = 0; j < b->ninsns; j++) {
+	  const XIInsn *in = &v.insns[b->first_insn + j];
+	  if (in->op == XI_OP_CALL &&
+	      in->srcpc == cs->call_srcpc &&
+	      in->imm == cs->nargs)
+	    found++;
+	}
+      }
+      if (found != 1u)
+	return xi_vfail(&v, "v5 call-site instruction mismatch");
+      if (cs->reject_token != 0 ||
+	  cs->caller_uv_hash == 0 ||
+	  cs->callee_version != LXIR_VERSION_V5 ||
+	  cs->callee_flags != 0 ||
+	  cs->callee_sizebc < 2u ||
+	  cs->callee_numparams > cs->callee_framesize ||
+	  cs->callee_framesize > 255u ||
+	  cs->effect_class > XI_CF_FX_TABLE_STORE)
+	return xi_vfail(&v, "bad v5 call-site callee metadata");
+      if (cs->effect_class == XI_CF_FX_NONE) {
+	if (cs->effect_commit_pc != XI_NO_EFFECT_PC)
+	  return xi_vfail(&v, "bad v5 call-site effect pc");
+      } else if (cs->effect_commit_pc >= pt->sizebc) {
+	return xi_vfail(&v, "bad v5 call-site effect pc");
+      }
+    }
+  }
 
   /* Validate constant pool (string constants reference proto KGc strings). */
   for (i = 0; i < xi->nconsts; i++) {
@@ -5596,6 +5788,15 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	  if (in->imm > 0xffu)
 	    do { xi_vfail(&v, "bad table store byte key"); goto done; } while (0);
 	}
+      } else if (op == XI_OP_SETUPVAL) {
+	if (in->def != XI_NODEF)
+	  do { xi_vfail(&v, "SETUPVAL has def"); goto done; } while (0);
+	if (in->a >= ndefs)
+	  do { xi_vfail(&v, "SETUPVAL value operand out of range"); goto done; } while (0);
+	if (in->b != XI_NODEF)
+	  do { xi_vfail(&v, "bad SETUPVAL operand field"); goto done; } while (0);
+	if (in->imm >= v.pt->sizeuv)
+	  do { xi_vfail(&v, "SETUPVAL upvalue index out of range"); goto done; } while (0);
       } else if (op == XI_OP_CALL) {
 	uint32_t ak;
 	if (in->a >= ndefs)
@@ -5826,6 +6027,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	uses[nu++] = in->a; uses[nu++] = in->b; uses[nu++] = in->imm;
       } else if (op == XI_OP_TSETS || op == XI_OP_TSETB) {
 	uses[nu++] = in->a; uses[nu++] = in->b;
+      } else if (op == XI_OP_SETUPVAL) {
+	uses[nu++] = in->a;
       }
       for (k = 0; k < nu; k++) {
 	uint32_t d = uses[k];
@@ -5891,7 +6094,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			  dop[i] == XI_OP_MOV))
       local[i] = 1;
     else if (dkind[i] == 2 && dop[i] == XI_OP_PARAM &&
-		     xi->nloops == 1 && dimm[i] < xi->numparams &&
+		     xi->nloops == 1 &&
+		     dimm[i] < xi->numparams &&
 		     (preq_calc[dimm[i]] & XI_PREQ_TAB) != 0)
       local[i] = 1;
     else if (dkind[i] == 1)
@@ -6038,6 +6242,9 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			   op == XI_OP_TSETB) {
 	  if ((dtype[in->a] & XI_T_TAB) == 0)
 	    do { xi_vfail(&v, "bad table store base type"); goto done; } while (0);
+	} else if (op == XI_OP_SETUPVAL) {
+	  if (dtype[in->a] == 0)
+	    do { xi_vfail(&v, "bad SETUPVAL value type"); goto done; } while (0);
 	} else if (op == XI_OP_GETUPVAL ||
 		   (op == XI_OP_CALL && in->def != XI_NODEF)) {
 	  if (dtype[in->def] != XI_T_ANY)
