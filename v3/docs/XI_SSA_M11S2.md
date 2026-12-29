@@ -39,7 +39,10 @@ remain zero, and nonzero blob flags are rejected as before.
   `xi.m11s2.optin` rejects a function actively marked by S1. Cross-API
   rejection returns `nil, message` and leaves the existing marker, registry,
   metadata, and execution behavior intact; neither surface silently downgrades
-  or activates both.
+  or activates both. After a successful same-blob clear of an S1 sidecar only
+  the S1 verified provenance bit remains; S2 opt-in may then attach to that
+  verified legacy sidecar (for example the numeric-loop parameter-order case)
+  without changing its serialized bytes.
 * Rejection returns `nil, message`; rejected functions retain their original
   bytecode and semantics.
 
@@ -58,6 +61,22 @@ remain zero, and nonzero blob flags are rejected as before.
   verification/metadata (for example string-only ordered comparisons or
   non-loop parameter-table string-key loops) fail closed during legacy
   preload without partial attachment.
+* Parameter-guard metadata verification is consistent across cross-mode
+  provenance without changing serialized preq bytes. Legacy v4 sidecars with
+  ordered comparisons against parameters store the exact legacy requirement
+  derivation (for example `XI_PREQ_NUM` on `LT`/`LE`/`GT`/`GE` operands).
+  S2-compiled sidecars store the exact S2 derivation, which relaxes those
+  ordered-comparison parameter requirements so string operands are admitted.
+  Under S2 provenance verification accepts either exact source-derived
+  requirement table (`s2 = 0` or `s2 = 1`), while static type inference uses
+  the exact S2 table and runtime per-op guards remain fail-closed. A stored
+  table matching neither exact derivation is rejected as malformed metadata.
+  Thus a legacy-preloaded sidecar remains byte-identical across S2 opt-in,
+  `xi.dump`, same-blob preload/clear, and re-opt-in; an S2-compiled
+  parameter-relational sidecar likewise supports byte-identical same-blob
+  dump/preload/clear/re-opt-in. Fresh zero-flag preload of an S2-compiled
+  blob whose stored preq differs from the legacy derivation fails closed
+  without attaching a sidecar or corrupting the target.
 * The runtime provenance bits (`XI_F_M11_VERIFIED`,
   `XI_F_M11S2_VERIFIED`) may remain only so an in-memory sidecar can be
   re-dumped byte-identically; they never activate entry execution and are
@@ -120,7 +139,10 @@ and def-slot ranges, CFG/PHI ranges, source PCs, exact expected guard masks,
 admitted opcodes, string constant/key kgc indices/types, upvalue index
 bounds, exact store/return effect ledger and commit/resume PCs, and live-slot
 mask. Any mismatch increments S2 `entry_declined` and falls back to original
-bytecode before any effect.
+bytecode before any effect. Verifier parameter-guard cross-checks accept only
+the exact legacy or exact S2 requirement derivation under S2 provenance, as
+described in the Plan 4.4 compatibility section, and reject all other stored
+paramreq values.
 
 The S2 entry executes over the real Lua frame using local definition/slot
 images. On a guard decline after earlier committed stores, it materializes

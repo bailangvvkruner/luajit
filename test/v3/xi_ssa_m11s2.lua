@@ -3,6 +3,7 @@
 -- exact-PC deopt, effect-once, coexistence, preload clearing, fail-closed
 -- negatives, and default/-joff identical behavior (tested by run.sh).
 local xi = require("jit.xi")
+local bit = require("bit")
 assert(type(xi) == "table")
 assert(type(xi.m11s2) == "table")
 assert(type(xi.m11s2.optin) == "function")
@@ -47,6 +48,51 @@ end
 local function u32le(s, o)
   local a, b, c, d = s:byte(o + 1, o + 4)
   return a + b * 256 + c * 65536 + d * 16777216
+end
+
+local function put_u32le(s, o, v)
+  local bytes = {}
+  for i = 0, 3 do
+    bytes[#bytes + 1] = string.char(bit.band(bit.rshift(v, i * 8), 0xff))
+  end
+  return s:sub(1, o) .. table.concat(bytes) .. s:sub(o + 5)
+end
+
+local function crc32(s)
+  local crc = 0xffffffff
+  for i = 1, #s do
+    crc = bit.bxor(crc, s:byte(i))
+    for _ = 1, 8 do
+      local lsb = bit.band(crc, 1)
+      crc = bit.rshift(crc, 1)
+      if lsb ~= 0 then crc = bit.bxor(crc, 0xedb88320) end
+    end
+  end
+  return bit.bxor(crc, 0xffffffff)
+end
+
+local function fix_crc(blob)
+  local c = crc32(blob:sub(49))
+  if c < 0 then c = c + 4294967296 end
+  return put_u32le(blob, 16, c)
+end
+
+-- Compute the 0-based payload offset of the serialized paramreq byte array
+-- from the XIB1 v4 header/count layout without changing the format.
+local function paramreq_offset(blob)
+  local function count(i) return u32le(blob, 48 + i * 4) end
+  local offset = 48 + 44 +
+    count(1) * 44 + count(2) * 28 + count(3) * 16 +
+    count(4) * 4 + count(5) * 4 + count(6) * 16 + count(8) * 4
+  return offset, u32le(blob, 28)
+end
+
+local function mutate_last_paramreq(blob, value)
+  local off, np = paramreq_offset(blob)
+  assert(np >= 1 and off + np <= #blob, "bad paramreq blob layout")
+  local pos = off + np  -- 1-based position of last paramreq byte
+  local out = blob:sub(1, pos - 1) .. string.char(value) .. blob:sub(pos + 1)
+  return fix_crc(out)
 end
 
 xi.m11.statsreset()
@@ -492,6 +538,217 @@ assert(rg_ok and rg_res == nil and type(rg_err) == "string" and #rg_err > 0,
 assert(s2().entry_compiled == 0 and s2().entry_executed == 0,
        "fresh preload failure must not activate S2 entry")
 
+-- Regression for tracker p10/p13 parameter-guard cross-mode provenance:
+-- a legacy-preloaded numeric-loop v4 sidecar with parameter ordered compare
+-- stores legacy preq NUM while S2 verification derives no NUM; S2 opt-in
+-- must accept, execute, preserve byte-identical dump, same-blob clear, and
+-- post-clear S2 counters zero; S1-clear -> S2 optin route must also work.
+local SRC_LOOP_PARAM = [[
+local function f(t, n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    t[1] = t[1] + i
+    acc = acc + i
+    i = i + 1
+  end
+  return acc, t[1]
+end
+return f
+]]
+local function assert_loop_call(fn, t0, n, wa, wt, label)
+  local t = { [1] = t0 }
+  local a, b = fn(t, n)
+  assert(a == wa and b == wt and t[1] == wt, label .. ": loop result parity")
+end
+local function dump_equal(fn, blob, label)
+  local b, e = xi.dump(fn)
+  assert(type(b) == "string" and b == blob,
+         label .. ": byte-identical dump (err=" .. tostring(e) .. ")")
+end
+local function preload_same_blob(fn, blob, label)
+  local okc, r, e = pcall(xi.preload, fn, blob)
+  assert(okc and r == true, label .. ": preload failed: " .. tostring(e))
+end
+
+xi.m11.statsreset()
+xi.m11s2.statsreset()
+local f_lp = fresh(SRC_LOOP_PARAM)
+local blob_lp, lp_err = xi.dump(f_lp)
+assert(type(blob_lp) == "string" and #blob_lp > 48,
+       "loop dump: " .. tostring(lp_err))
+assert(u32le(blob_lp, 36) == 0, "legacy loop blob flags must be zero")
+local lp_ok, lp_res = pcall(xi.preload, f_lp, blob_lp)
+assert(lp_ok and lp_res == true, "fresh legacy preload of numeric loop failed")
+assert(s2().entry_compiled == 0 and s2().entry_executed == 0,
+       "fresh legacy preload must not activate S2")
+opt2(f_lp)
+assert(s2().entry_compiled == 1)
+assert_loop_call(f_lp, 10, 3, 6, 16, "legacy sidecar S2 call")
+assert(s2().entry_executed == 1)
+dump_equal(f_lp, blob_lp, "legacy sidecar after S2 optin")
+preload_same_blob(f_lp, blob_lp, "legacy sidecar same-blob clear")
+xi.m11s2.statsreset()
+assert_loop_call(f_lp, 20, 2, 3, 23, "legacy sidecar post-clear call")
+assert(s2().entry_executed == 0 and s2().entry_compiled == 0 and
+       s2().entry_deopts == 0 and s2().entry_rejected == 0,
+       "same-blob clear must remove S2 entry and leave post-clear S2 stats zero")
+dump_equal(f_lp, blob_lp, "legacy sidecar after clear")
+opt2(f_lp)
+assert(s2().entry_compiled == 1)
+assert_loop_call(f_lp, 30, 2, 3, 33, "legacy sidecar re-optin call")
+assert(s2().entry_executed == 1)
+dump_equal(f_lp, blob_lp, "legacy sidecar after re-optin")
+preload_same_blob(f_lp, blob_lp, "legacy sidecar second clear")
+local lp_clear_exec = s2().entry_executed
+assert_loop_call(f_lp, 40, 1, 1, 41, "legacy sidecar second post-clear call")
+assert(s2().entry_executed == lp_clear_exec,
+       "second clear must not execute S2 entry")
+dump_equal(f_lp, blob_lp, "legacy sidecar after second clear")
+
+local f_s1_lp = fresh(SRC_LOOP_PARAM)
+local blob_s1_lp = assert(xi.dump(f_s1_lp))
+assert(xi.m11.optin(f_s1_lp) == f_s1_lp, "S1 optin numeric loop failed")
+assert(xi.dump(f_s1_lp) == blob_s1_lp, "S1 optin dump identity")
+preload_same_blob(f_s1_lp, blob_s1_lp, "S1 same-blob clear")
+local s1_clear_compiled = s2().entry_compiled
+opt2(f_s1_lp)
+assert(s2().entry_compiled == s1_clear_compiled + 1,
+       "S2 optin after S1 clear failed")
+local s1_clear_exec = s2().entry_executed
+assert_loop_call(f_s1_lp, 50, 2, 3, 53, "S1-clear S2 optin call")
+assert(s2().entry_executed == s1_clear_exec + 1,
+       "S2 entry must execute after S1 clear + S2 optin")
+dump_equal(f_s1_lp, blob_s1_lp, "S1-clear + S2 optin dump")
+preload_same_blob(f_s1_lp, blob_s1_lp, "S1-clear + S2 optin same-blob clear")
+local s1_clear_post = s2().entry_executed
+assert_loop_call(f_s1_lp, 60, 1, 1, 61, "S1-clear post-clear call")
+assert(s2().entry_executed == s1_clear_post,
+       "S1-clear same-blob clear must remove S2 entry")
+dump_equal(f_s1_lp, blob_s1_lp, "S1-clear final dump")
+
+-- S2-compiled param-relational sidecar (stored S2 preq differs from legacy)
+-- supports byte-identical same-blob dump/preload/clear and re-opt-in; fresh
+-- unmarked preload remains fail-closed.
+local f_s2_lp = fresh(SRC_LOOP_PARAM)
+opt2(f_s2_lp)
+local blob_s2_lp = assert(xi.dump(f_s2_lp))
+assert(blob_s2_lp ~= blob_s1_lp,
+       "S2-compiled numeric loop preq bytes must differ from legacy")
+local s2_lp_before = s2().entry_executed
+assert_loop_call(f_s2_lp, 10, 2, 3, 13, "S2-compiled numeric loop call")
+assert(s2().entry_executed == s2_lp_before + 1)
+preload_same_blob(f_s2_lp, blob_s2_lp, "S2-compiled numeric loop clear")
+local s2_lp_after_clear = s2().entry_executed
+assert_loop_call(f_s2_lp, 20, 1, 1, 21, "S2-compiled numeric loop post-clear")
+assert(s2().entry_executed == s2_lp_after_clear)
+dump_equal(f_s2_lp, blob_s2_lp, "S2-compiled numeric loop after clear")
+opt2(f_s2_lp)
+assert_loop_call(f_s2_lp, 30, 2, 3, 33, "S2-compiled numeric loop reoptin")
+dump_equal(f_s2_lp, blob_s2_lp, "S2-compiled numeric loop after reoptin")
+local g_s2_lp = fresh(SRC_LOOP_PARAM)
+local gs2_c, gs2_e = s2().entry_compiled, s2().entry_executed
+local gs2_r, gs2_j = s2().entry_rejected, s2().entry_deopts
+local gs2_ok, gs2_res, gs2_err = pcall(xi.preload, g_s2_lp, blob_s2_lp)
+assert(gs2_ok and gs2_res == nil and type(gs2_err) == "string" and
+       #gs2_err > 0, "fresh S2-preq blob preload must fail closed")
+assert(s2().entry_compiled == gs2_c and s2().entry_executed == gs2_e and
+       s2().entry_rejected == gs2_r and s2().entry_deopts == gs2_j,
+       "fresh S2-preq failure must not change S2 stats")
+assert_loop_call(g_s2_lp, 40, 1, 1, 41, "fresh S2-preq target legacy call")
+assert(s2().entry_executed == gs2_e,
+       "fresh S2-preq failure must not activate S2 entry")
+
+-- S2-only parameter relational shape: S2 sidecar same-blob clear/re-optin
+-- works including parameter preq differences; fresh preload fails closed.
+local SRC_PARAM_REL = [[
+local function f(a, b)
+  return a < b, a <= b, a > b, a >= b
+end
+return f
+]]
+local f_pr = fresh(SRC_PARAM_REL)
+opt2(f_pr)
+local blob_pr = assert(xi.dump(f_pr))
+local lt, le, gt, ge = f_pr("10", "2")
+assert(lt == true and le == true and gt == false and ge == false)
+lt, le, gt, ge = f_pr(1, 2)
+assert(lt == true and le == true and gt == false and ge == false)
+local pr_exec = s2().entry_executed
+preload_same_blob(f_pr, blob_pr, "S2 param relational same-blob clear")
+local pr_comp, pr_rej = s2().entry_compiled, s2().entry_rejected
+local pr_dep = s2().entry_deopts
+assert(s2().entry_executed == pr_exec,
+       "S2 param relational same-blob clear must not execute entry")
+lt, le, gt, ge = f_pr("abc", "abd")
+assert(lt == true and le == true and gt == false and ge == false)
+assert(s2().entry_executed == pr_exec and s2().entry_compiled == pr_comp and
+       s2().entry_rejected == pr_rej and s2().entry_deopts == pr_dep,
+       "S2 param relational post-clear call must leave S2 stats unchanged")
+dump_equal(f_pr, blob_pr, "S2 param relational after clear")
+opt2(f_pr)
+assert(s2().entry_compiled == pr_comp + 1)
+lt, le, gt, ge = f_pr("abc", "abc")
+assert(lt == false and le == true and gt == false and ge == true)
+assert(s2().entry_executed == pr_exec + 1)
+dump_equal(f_pr, blob_pr, "S2 param relational after reoptin")
+local g_pr = fresh(SRC_PARAM_REL)
+local gpr_c, gpr_e = s2().entry_compiled, s2().entry_executed
+local gpr_r, gpr_j = s2().entry_rejected, s2().entry_deopts
+local gpr_ok, gpr_res, gpr_err = pcall(xi.preload, g_pr, blob_pr)
+assert(gpr_ok and gpr_res == nil and type(gpr_err) == "string" and
+       #gpr_err > 0, "fresh S2-only param relational preload must fail closed")
+assert(s2().entry_compiled == gpr_c and s2().entry_executed == gpr_e and
+       s2().entry_rejected == gpr_r and s2().entry_deopts == gpr_j,
+       "fresh param relational failure must not change S2 stats")
+local gpr_call_exec = s2().entry_executed
+lt, le, gt, ge = g_pr("10", "2")
+assert(lt == true and le == true and gt == false and ge == false)
+assert(s2().entry_executed == gpr_call_exec and
+       s2().entry_compiled == gpr_c,
+       "fresh param relational failure must not activate S2 entry")
+opt2(g_pr)
+assert(s2().entry_compiled == gpr_c + 1)
+dump_equal(g_pr, blob_pr, "fresh param relational after optin")
+
+-- Malformed paramreq metadata (neither exact legacy nor exact S2 derivation)
+-- is rejected fail-closed by fresh preload and does not corrupt an active S2
+-- sidecar or its marker/metadata.
+local bad_preq_blob = mutate_last_paramreq(blob_s1_lp, 3)
+assert(bad_preq_blob ~= blob_s1_lp)
+local g_bad = fresh(SRC_LOOP_PARAM)
+local bad_c, bad_e = s2().entry_compiled, s2().entry_executed
+local bad_r, bad_j = s2().entry_rejected, s2().entry_deopts
+local bad_ok, bad_res, bad_err = pcall(xi.preload, g_bad, bad_preq_blob)
+assert(bad_ok and bad_res == nil and type(bad_err) == "string" and
+       bad_err:find("bad parameter guard metadata", 1, true),
+       "malformed paramreq failed wrong: " .. tostring(bad_err))
+assert(s2().entry_compiled == bad_c and s2().entry_executed == bad_e and
+       s2().entry_rejected == bad_r and s2().entry_deopts == bad_j,
+       "malformed paramreq failure must not change S2 stats")
+local g_bad_t = { [1] = 1 }
+local g_bad_a, g_bad_b = g_bad(g_bad_t, 2)
+assert(g_bad_a == 3 and g_bad_b == 4 and g_bad_t[1] == 4 and
+       s2().entry_executed == bad_e,
+       "failed malformed preload target must stay unmarked")
+
+local f_bad_active = fresh(SRC_LOOP_PARAM)
+opt2(f_bad_active)
+local bad_active_blob = assert(xi.dump(f_bad_active))
+local fba_c, fba_e = s2().entry_compiled, s2().entry_executed
+local fba_ok, fba_res, fba_err = pcall(xi.preload, f_bad_active, bad_preq_blob)
+assert(fba_ok and fba_res == nil and type(fba_err) == "string" and #fba_err > 0,
+       "mismatched malformed preload on active S2 target must reject")
+assert(xi.dump(f_bad_active) == bad_active_blob,
+       "failed malformed preload must preserve active S2 dump")
+local fba_call_exec = s2().entry_executed
+assert_loop_call(f_bad_active, 5, 1, 1, 6, "active S2 after malformed preload")
+assert(s2().entry_executed == fba_call_exec + 1 and
+       s2().entry_compiled == fba_c and fba_e == fba_call_exec,
+       "failed malformed preload must preserve active S2 marker/registry")
+
+xi.m11.statsreset()
+xi.m11s2.statsreset()
 assert(s2().entry_replays == 0, "S2 never replays")
 assert(s1().entry_replays == 0, "legacy S1 never replays")
 print("M11S2_OK compiled=" .. tostring(s2().entry_compiled) ..
