@@ -171,9 +171,11 @@ return f
 ]])
 opt2(f_tsets)
 local ts = { foo = 1, bar = 2 }
+xi.m11s2.statsreset()
 assert(f_tsets(ts, 42) == 42 and ts.foo == 42 and ts.bar == 2)
 assert(f_tsets(ts, false) == false and ts.foo == false)
 assert(f_tsets(ts, nil) == nil)
+assert(s2().entry_deopts == 0, "numeric/boolean/nil scalar stores are accepted")
 xi.m11s2.statsreset()
 local ts_bad = { foo = 1 }
 assert(f_tsets(ts_bad, "str-value") == "str-value" and ts_bad.foo == "str-value")
@@ -193,6 +195,7 @@ return f
 opt2(f_tgets)
 local tg = { foo = 9 }
 assert(f_tgets(tg) == 9)
+assert(f_tgets({}) == nil)
 xi.m11s2.statsreset()
 local tg_mt = setmetatable({}, { __index = function() return 99 end })
 assert(f_tgets(tg_mt) == 99)
@@ -220,6 +223,18 @@ xi.m11s2.statsreset()
 local ok_nan, nan_res = pcall(f_tgetv, tv, 0/0)
 assert(ok_nan and nan_res == nil)
 assert(s2().entry_deopts >= 1 and s2().entry_replays == 0)
+
+local f_tsetb = fresh([[
+local function f(t, v) t[1] = v; return t[1] end
+return f
+]])
+opt2(f_tsetb)
+local tsb = { 1 }
+assert(f_tsetb(tsb, true) == true and tsb[1] == true)
+assert(f_tsetb(tsb, nil) == nil and tsb[1] == nil)
+xi.m11s2.statsreset()
+assert(f_tsetb(tsb, 7) == 7)
+assert(s2().entry_deopts == 0, "S2 TSETB numeric/boolean/nil scalar accepted")
 
 local f_tsetv = fresh([[
 local function f(t, k, v) t[k] = v end
@@ -291,6 +306,19 @@ assert(up_add(3) == 10)
 up_set(9)
 assert(up_add(3) == 12, "GETUPVAL must read live upvalue value")
 assert(up_eq("hello") == true and up_lt("hellp") == true)
+local up_read, up_tbl = fresh([[
+local t = { foo = 8, ["k"] = 9 }
+local function read(x) return t.foo, t[x] end
+return read, t
+]])
+opt2(up_read)
+local ur1, ur2 = up_read("k")
+assert(ur1 == 8 and ur2 == 9)
+up_tbl.foo = 12
+up_tbl.k = 13
+ur1, ur2 = up_read("k")
+assert(ur1 == 12 and ur2 == 13,
+       "GETUPVAL-rooted table reads must observe live table contents")
 reject2([[
 local n = 1
 local function f(x) n = x; return n end
