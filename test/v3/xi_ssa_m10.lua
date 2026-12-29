@@ -677,6 +677,79 @@ do
   eq(ef, eo, "hooks error/traceback parity after trace")
 end
 
+-- 10. Weak-table / finalizer argument guards: sidecar compiles, but trace
+-- admission rejects pre-effect with explicit WEAK_GC token 9; results exact,
+-- no blacklist/penalty, and -joff runs identically.
+do
+  reset_jit()
+  local src = [[
+local function helper(t) return (t[1] or 0) + 1 end
+local function f(t, n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(t)
+    i = i + 1
+  end
+  return acc
+end
+return f
+]]
+  local f = fresh(src, "m10_weak")
+  local of = fresh(src, "m10_weak")
+  nojit(of)
+  local weak = setmetatable({}, { __mode = "v" })
+  local want = of(weak, 300)
+  reset_stats()
+  local res, cerr = xi.jit.compile_callframe(f)
+  ck(res == f, "weak compile accepted runtime guard shape: " .. tostring(cerr))
+  local v0 = get_vm()
+  local got = f(weak, 300)
+  eq(got, want, "weak runtime result parity")
+  local vmd = delta(get_vm(), v0)
+  ck(vmd.black == 0 and vmd.penalty == 0,
+     "weak runtime no blacklist/penalty")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 9, "weak runtime WEAK_GC token")
+  end
+end
+do
+  reset_jit()
+  local src = [[
+local function helper(u) return (u.x or 0) + 1 end
+local function f(u, n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(u)
+    i = i + 1
+  end
+  return acc
+end
+return f
+]]
+  local f = fresh(src, "m10_finalizer")
+  local of = fresh(src, "m10_finalizer")
+  nojit(of)
+  local u = newproxy(true)
+  getmetatable(u).__index = function() return 5 end
+  getmetatable(u).__gc = function() end
+  local want = of(u, 300)
+  reset_stats()
+  local res, cerr = xi.jit.compile_callframe(f)
+  ck(res == f, "finalizer compile accepted runtime guard shape: " ..
+                tostring(cerr))
+  local v0 = get_vm()
+  local got = f(u, 300)
+  eq(got, want, "finalizer runtime result parity")
+  local vmd = delta(get_vm(), v0)
+  ck(vmd.black == 0 and vmd.penalty == 0,
+     "finalizer runtime no blacklist/penalty")
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 9, "finalizer runtime WEAK_GC token")
+  end
+end
+
 if failures == 0 then
   print("PASS xi_ssa_m10")
 else
