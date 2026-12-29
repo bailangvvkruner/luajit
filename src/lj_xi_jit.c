@@ -1738,7 +1738,7 @@ void lj_xi_callframe_entry_guard(lua_State *L, TValue *base)
   LXIR *xi;
   const XICallSite *cs;
   BCReg callbase;
-  uint32_t tok = XI_CF_REJ_NONE, dummy, uv;
+  uint32_t tok = XI_CF_REJ_NONE;
   if (!L || !base) return;
   L->base = base;
   fn = curr_func(L);
@@ -1757,8 +1757,7 @@ void lj_xi_callframe_entry_guard(lua_State *L, TValue *base)
     if (bc_op(cins) != BC_CALL) return;
     callbase = (BCReg)bc_a(cins);
   }
-  cfn = xi_cf_resolve_fn(L, fn, pt, cs->call_srcpc, &uv);
-  (void)dummy;
+  cfn = xi_cf_resolve_fn(L, fn, pt, cs->call_srcpc, NULL);
   if (xi_cf_scope_reject(L, pt, fn, cfn, cs, callbase, &tok, 1)) {
     xi_jit_stats.callframe_rejects++;
     xi_jit_stats.last_reject_token = tok;
