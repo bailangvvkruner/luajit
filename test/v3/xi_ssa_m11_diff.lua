@@ -8,7 +8,7 @@
 -- and deterministic randomized cases.
 local info = debug.getinfo(1, "S")
 local dir = info.source:match("@(.*/)") or "./"
-local L = dofile(dir .. "../verify_m11/probe_lib.lua")
+local L = dofile(dir .. "../../v3/verify_m11/probe_lib.lua")
 L.disable_harness_jit(debug.getinfo(1, "f").func)
 local jitmod = require("jit")
 local function nojit(f)
@@ -499,13 +499,13 @@ return f
     local c = cases[i]
     local label = "diff_neg_" .. c.name
     local vals = pack(fresh(label, c.src))
-    local ok, err = L.compile_entry(vals[1])
-    expect(ok == false and L.is_reject_error(err),
-           "negative_reject_" .. c.name, tostring(err))
-    local got = c.run(vals)
+    local okc, _res, cerr = L.compile_entry(vals[1])
+    expect(okc == false and L.is_reject_error(cerr),
+           "negative_reject_" .. c.name, tostring(cerr))
+    local got = c.run(vals.n > 1 and vals or vals[1])
     local ovals = pack(fresh(label, c.src))
     nojit(ovals[1])
-    local want = c.run(ovals)
+    local want = c.run(ovals.n > 1 and ovals or ovals[1])
     expect(got == want, "negative_oracle_parity_" .. c.name, got)
     if c.want then expect(got == c.want, "negative_exact_" .. c.name, got) end
     if c.prefix then
