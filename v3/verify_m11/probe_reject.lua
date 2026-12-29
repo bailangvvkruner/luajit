@@ -233,10 +233,28 @@ return f
     expect_prefix = "r=ERR:",
     extra_check = function(o2) return o2:find("|t={1=11}", 1, true) ~= nil end,
   },
+  {
+    name = "error_call",
+    phase = "P9",
+    src = [[
+local function f(t, x)
+  t[1] = t[1] + 1
+  error("p9_rej_error")
+end
+return f
+]],
+    runner = function(vals)
+      local t = { 10 }
+      local r = pcall_capture(vals[1], t, 7)
+      return "r=" .. r .. "|t=" .. L.stable(t, {}, 0)
+    end,
+    expect_prefix = "r=ERR:",
+    extra_check = function(o2) return o2:find("|t={1=11}", 1, true) ~= nil end,
+  },
 }
 
 local function prepare_compile(meta)
-  return function(vals)
+  return function(vals, _o1, dmeta)
     local f = vals[1]
     meta.f = f
     meta.i0 = debug.getinfo(f, "S")
@@ -249,6 +267,7 @@ local function prepare_compile(meta)
     meta.global0 = rawget(_G, "M11_REJ_GLOBAL_VERIFY")
     local okc, res, cerr = L.compile_entry(f)
     meta.okc = okc; meta.res = res; meta.cerr = cerr
+    L.record_compile(dmeta, f, okc, res, cerr)
     meta.i1 = debug.getinfo(f, "S")
     meta.dump1 = string.dump(f)
     meta.global1 = rawget(_G, "M11_REJ_GLOBAL_VERIFY")

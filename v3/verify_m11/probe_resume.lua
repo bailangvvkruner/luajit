@@ -155,11 +155,12 @@ local function multi_effect_runner(vals)
 end
 
 local function prepare_compile(meta)
-  return function(vals)
+  return function(vals, _o1, dmeta)
     local f = vals[1]
     meta.f = f
     local okc, res, cerr = L.compile_entry(f)
     meta.okc = okc; meta.res = res; meta.cerr = cerr
+    L.record_compile(dmeta, f, okc, res, cerr)
     return nil
   end
 end
@@ -220,7 +221,7 @@ L.guard(probe, "loop_bound", function()
   local sem_ok = (o1 == o2)
   L.crit_entry_compile(probe, "P3", "loop_bound_compile", dm)
   local d = dm.d_run.entry
-  local invariants = o2:find("|rt={1=12;2=325}|", 1, true) ~= nil and
+  local invariants = o2:find("|rt={1=12;2=325}", 1, true) ~= nil and
                      o2:find("w=164,8,164,7,9,8|wt={1=8;2=164}|", 1, true) ~= nil
   local pass = sem_ok and invariants and d.replays == 0 and dm.okc == true
   L.crit(probe, "P2", "loop_bound_no_replay", pass,

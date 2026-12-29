@@ -92,6 +92,11 @@ local function mutate_byte(s, pos, x)
   return s:sub(1, pos - 1) .. string.char(b) .. s:sub(pos + 1)
 end
 
+local function fresh_fn(label, src)
+  local vals = L.fresh(probe, label, src)
+  return vals[1]
+end
+
 -- Legacy v4 blob produced by legacy xi.compile must remain byte-compatible,
 -- preload onto a fresh function as legacy-only and never activate M11 entry.
 L.guard(probe, "legacy_v4_blob", function()
@@ -115,7 +120,7 @@ L.guard(probe, "legacy_v4_blob", function()
       local blob2 = L.xi.dump(f)
       meta.blob2 = blob2
       meta.hdr = blob_header(blob)
-      local g = L.fresh(probe, "p10_v4_g", SRC_V4)
+      local g = fresh_fn("p10_v4_g", SRC_V4)
       meta.g = g
       meta.gdump0 = string.dump(g)
       local okp, rp, perr = pcall(L.xi.preload, g, blob)
@@ -176,15 +181,16 @@ L.guard(probe, "entry_dump_no_activation", function()
   local meta = {}
   local prepare = nil
   if not L.is_oracle then
-    prepare = function(vals)
+    prepare = function(vals, _o1, dmeta)
       local f = vals[1]
       meta.f = f
       local okc, res, cerr = L.compile_entry(f)
       meta.okc = okc; meta.res = res; meta.cerr = cerr
+      L.record_compile(dmeta, f, okc, res, cerr)
       local blob, derr = L.xi.dump(f)
       meta.blob = blob; meta.derr = derr
       meta.hdr = blob_header(blob)
-      local g = L.fresh(probe, "p10_entry_dump_g", SRC_V4)
+      local g = fresh_fn("p10_entry_dump_g", SRC_V4)
       meta.g = g
       meta.gdump0 = string.dump(g)
       local okp, rp, perr = pcall(L.xi.preload, g, blob)
@@ -238,7 +244,7 @@ L.guard(probe, "legacy_v5_blob", function()
       local blob, derr = L.xi.dump(f)
       meta.blob = blob; meta.derr = derr
       meta.hdr = blob_header(blob)
-      local g = L.fresh(probe, "p10_v5_g", SRC_V5)
+      local g = fresh_fn("p10_v5_g", SRC_V5)
       meta.g = g
       meta.gdump0 = string.dump(g)
       local okp, rp, perr = pcall(L.xi_jit.preload_callframe, g, blob)
@@ -312,7 +318,7 @@ L.guard(probe, "malformed_metadata", function()
       local all_dump_ok = true
       for i = 1, #muts do
         local name, bad = muts[i][1], muts[i][2]
-        local g = L.fresh(probe, "p10_bad_" .. name, SRC_V4)
+        local g = fresh_fn("p10_bad_" .. name, SRC_V4)
         local d0 = string.dump(g)
         local okp, rp, perr = pcall(L.xi.preload, g, bad)
         local rejected = okp and (rp == nil or rp == false) and
@@ -320,7 +326,7 @@ L.guard(probe, "malformed_metadata", function()
         if not rejected then all_rejected = false end
         if string.dump(g) ~= d0 then all_dump_ok = false end
         local cap = pcall_capture(g, { 0 }, 3)
-        local want = pcall_capture(L.fresh(probe, "p10_bad_ref", SRC_V4),
+        local want = pcall_capture(fresh_fn("p10_bad_ref", SRC_V4),
                                    { 0 }, 3)
         if cap ~= want then all_sem_ok = false end
         -- rejected target must not gain any serialized sidecar that differs

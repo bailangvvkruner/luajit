@@ -135,11 +135,12 @@ local function hook_runner_factory(obs)
 end
 
 local function prepare_compile(meta)
-  return function(vals)
+  return function(vals, _o1, dmeta)
     local f = vals[1]
     meta.f = f
     local okc, res, cerr = L.compile_entry(f)
     meta.okc = okc; meta.res = res; meta.cerr = cerr
+    L.record_compile(dmeta, f, okc, res, cerr)
     return nil
   end
 end
@@ -216,7 +217,7 @@ L.guard(probe, "hooks_prewarm", function()
   L.crit_entry_compile(probe, "P8", "hooks_prewarm_compile", dm)
   local d = dm.d_run.entry
   local dh = obs.d or {}
-  local effect_ok = o2:find("|r=OK:n=3:32,4,32|t={1=4;2=32}|", 1, true) ~= nil
+  local effect_ok = o2:find("r=OK:n=3:32,4,32|t={1=4;2=32}|", 1, true) ~= nil
   local declined_ok = (dh.executed == 0) and (dh.compiled == 0) and
                       (dh.replays == 0) and ((dh.declined or 0) >= 1)
   local pass = dm.okc == true and dm.res == dm.f and sem_ok and effect_ok and

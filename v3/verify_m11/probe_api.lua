@@ -72,7 +72,7 @@ L.guard(probe, "entry_identity", function()
   local meta = {}
   local prepare = nil
   if not L.is_oracle then
-    prepare = function(vals)
+    prepare = function(vals, _o1, dmeta)
       local f = vals[1]
       meta.f = f
       local i0 = debug.getinfo(f, "S")
@@ -83,6 +83,7 @@ L.guard(probe, "entry_identity", function()
       meta.dump0 = string.dump(f)
       local okc, res, cerr = L.compile_entry(f)
       meta.okc = okc; meta.res = res; meta.cerr = cerr
+      L.record_compile(dmeta, f, okc, res, cerr)
       local i1 = debug.getinfo(f, "S")
       meta.what1 = i1 and i1.what or "nil"
       meta.line1 = i1 and i1.linedefined or -1

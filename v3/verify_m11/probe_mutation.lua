@@ -195,11 +195,12 @@ local function table_replace_runner(vals)
 end
 
 local function prepare_compile(meta)
-  return function(vals)
+  return function(vals, _o1, dmeta)
     local f = vals[1]
     meta.f = f
     local okc, res, cerr = L.compile_entry(f)
     meta.okc = okc; meta.res = res; meta.cerr = cerr
+    L.record_compile(dmeta, f, okc, res, cerr)
     return nil
   end
 end

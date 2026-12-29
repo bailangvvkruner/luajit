@@ -73,7 +73,7 @@ local function f(t, u, a, b, n, mode)
   return acc, t[1], t[2], u[1], p, q, i
 end
 return f
-]], c1, c2, c3, m0, c1, c2, c3, op1, op2, m1, k, c4)
+]], c1, c2, m0, k, c3, c4, op1, op2, m1, k, op1)
   return {
     idx = idx,
     src = src,
@@ -137,10 +137,11 @@ for idx = 1, 32 do
     local meta = {}
     local prepare = nil
     if not L.is_oracle then
-      prepare = function(vals)
+      prepare = function(vals, _o1, dmeta)
         local f = vals[1]
         meta.f = f
         meta.okc, meta.res, meta.cerr = L.compile_entry(f)
+        L.record_compile(dmeta, f, meta.okc, meta.res, meta.cerr)
         return nil
       end
     end

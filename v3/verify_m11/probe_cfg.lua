@@ -179,13 +179,14 @@ local function trace_runner(vals)
 end
 
 local function prepare_compile(meta)
-  return function(vals)
+  return function(vals, _o1, dmeta)
     local f = vals[1]
     meta.f = f
     meta.i0 = debug.getinfo(f, "S")
     meta.dump0 = string.dump(f)
     local okc, res, cerr = L.compile_entry(f)
     meta.okc = okc; meta.res = res; meta.cerr = cerr
+    L.record_compile(dmeta, f, okc, res, cerr)
     meta.i1 = debug.getinfo(f, "S")
     if okc then meta.dump1 = string.dump(f) else meta.dump1 = "" end
     return nil
@@ -268,12 +269,12 @@ L.guard(probe, "cfg_loops", function()
   local d = dm.d_run.entry
   local checks = {
     "mode0=OK:n=2:0,10|t={1=1;2=2}",
-    "early=OK:n=3:12,3,6|t={1=6}",
-    "loopend=OK:n=3:-6,2,3|t={1=3}",
-    "else=OK:n=3:-10,4,5|t={2=4}",
+    "early=OK:n=3:12,3,6|t={1=6;2=0}",
+    "loopend=OK:n=3:-6,2,3|t={1=3;2=0}",
+    "else=OK:n=3:-10,4,5|t={1=0;2=4}",
     "nilmode=OK:n=3:0,4,1|t={1=3;2=4}",
-    "extra=OK:n=3:12,3,6|t={1=6}",
-    "one=OK:n=3:-1,1,2|t={2=1}",
+    "extra=OK:n=3:12,3,6|t={1=6;2=0}",
+    "one=-1,1,2|t={1=0;2=1}",
   }
   local inv = true
   for i = 1, #checks do

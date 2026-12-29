@@ -575,6 +575,14 @@ function M._call_runner(runner, vals)
   return runner(vals)
 end
 
+function M.record_compile(dmeta, f, okc, res, cerr)
+  if type(dmeta) ~= "table" then return end
+  dmeta.f = f
+  dmeta.okc = okc
+  dmeta.res = res
+  dmeta.cerr = cerr
+end
+
 -- Shared two-pass runner. Pass 1 is a fresh JIT-off local bytecode oracle.
 -- Pass 2 is a fresh chunk under the lane policy with optional prepare hook
 -- (which attaches the M11 opt-in sidecar). Both runner invocations happen at
@@ -596,7 +604,7 @@ function M.dual_run(probe, label, src, runner, prepare)
     local runvals = vals
     local prep = nil
     if pass == 2 and prepare then
-      prep = prepare(vals, outs[1])
+      prep = prepare(vals, outs[1], meta)
       if prep ~= nil then runvals = prep end
     end
     local st1 = {

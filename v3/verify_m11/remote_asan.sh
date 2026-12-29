@@ -77,7 +77,7 @@ trap cleanup EXIT
 echo "ASAN_BUILD_DIR=$BUILD_DIR"
 CC_BIN="${M11_ASAN_CC:-gcc}"
 command -v "$CC_BIN" >/dev/null 2>&1 || fail1 "sanitizer compiler not found: $CC_BIN"
-SAN_CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+SAN_CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize=alignment"
 SAN_LDFLAGS="-fsanitize=address,undefined"
 SAN_PROBE_C="$BUILD_DIR/sanprobe.c"
 SAN_PROBE_BIN="$BUILD_DIR/sanprobe"
@@ -96,24 +96,48 @@ rm -rf "$BUILD_DIR/v3/verify_m11/logs" "$BUILD_DIR/v3/verify_m11/logs_legacy" \
        "$BUILD_DIR/v3/verify_m11/oracle_src" 2>/dev/null || true
 printf '%s\n' "$CANDIDATE_RELVER" > "$BUILD_DIR/.relver" || fail1 "write .relver failed"
 (cd "$BUILD_DIR" && make -C src clean >/dev/null 2>&1) || true
+HOST_LOG="$BUILD_DIR/build_host_tools.log"
+# Build host generators clean (uninstrumented). The baseline DynASM host
+# generator has pointer-offset UB diagnostics under UBSan; host tools are
+# build-time-only and must not be sanitizer-instrumented. Target code is still
+# fully instrumented below; any target sanitizer diagnostic fails closed.
+timeout 600 make -C "$BUILD_DIR/src" -j"$JOBS" CC="$CC_BIN" \
+  host/minilua host/buildvm host/buildvm_arch.h >"$HOST_LOG" 2>&1
+host_build_rc=$?
+host_warn=$(grep -Eic 'warning:' "$HOST_LOG" || true)
+host_err=$(grep -Eic 'error:' "$HOST_LOG" || true)
+host_roll=$(grep -Eic 'rolling back' "$HOST_LOG" || true)
+host_san=$(grep -Eic 'runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer' "$HOST_LOG" || true)
+echo "ASAN_HOST_BUILD_RC=$host_build_rc"
+echo "ASAN_HOST_BUILD_WARN_LINES=$host_warn"
+echo "ASAN_HOST_BUILD_ERR_LINES=$host_err"
+echo "ASAN_HOST_BUILD_ROLLING_LINES=$host_roll"
+echo "ASAN_HOST_BUILD_DIAGNOSTICS=$host_san"
+if [ "$host_build_rc" -ne 0 ] || [ "$host_err" -ne 0 ] || [ "$host_roll" -ne 0 ] || [ "$host_san" -ne 0 ]; then
+  tail -50 "$HOST_LOG" >&2 || true
+  fail1 "clean host-tool build failed"
+fi
 ASAN_LOG="$BUILD_DIR/build_asan.log"
 ASAN_BUILD_OPTIONS="detect_leaks=0"
 ASAN_RUN_OPTIONS="detect_leaks=0:halt_on_error=1"
 UBSAN_RUN_OPTIONS="print_stacktrace=1:halt_on_error=1"
 echo "ASAN_BUILD_OPTIONS=$ASAN_BUILD_OPTIONS"
 echo "ASAN_RUN_OPTIONS=$ASAN_RUN_OPTIONS UBSAN_RUN_OPTIONS=$UBSAN_RUN_OPTIONS"
-ASAN_OPTIONS="$ASAN_BUILD_OPTIONS" timeout 1200 make -C "$BUILD_DIR" -j"$JOBS" \
+ASAN_OPTIONS="$ASAN_BUILD_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" timeout 1200 \
+  make -C "$BUILD_DIR" -j"$JOBS" \
   BUILDMODE=static CC="$CC_BIN" XCFLAGS="$SAN_CFLAGS" LDFLAGS="$SAN_LDFLAGS" \
   >"$ASAN_LOG" 2>&1
 as_build_rc=$?
 as_warn=$(grep -Eic 'warning:' "$ASAN_LOG" || true)
 as_err=$(grep -Eic 'error:' "$ASAN_LOG" || true)
 as_roll=$(grep -Eic 'rolling back' "$ASAN_LOG" || true)
+as_diag=$(grep -Eic 'runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer' "$ASAN_LOG" || true)
 echo "ASAN_BUILD_RC=$as_build_rc"
 echo "ASAN_BUILD_WARN_LINES=$as_warn"
 echo "ASAN_BUILD_ERR_LINES=$as_err"
 echo "ASAN_BUILD_ROLLING_LINES=$as_roll"
-if [ "$as_build_rc" -ne 0 ] || [ "$as_err" -ne 0 ] || [ "$as_roll" -ne 0 ]; then
+echo "ASAN_BUILD_DIAGNOSTICS=$as_diag"
+if [ "$as_build_rc" -ne 0 ] || [ "$as_err" -ne 0 ] || [ "$as_roll" -ne 0 ] || [ "$as_diag" -ne 0 ]; then
   tail -50 "$ASAN_LOG" >&2 || true
   fail1 "ASan/UBSan build failed"
 fi

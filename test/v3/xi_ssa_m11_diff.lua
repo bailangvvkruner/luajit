@@ -627,7 +627,7 @@ local function f(t, u, a, b, n, mode)
   return acc, t[1], t[2], u[1], p, q, i
 end
 return f
-]], c1, c2, m0, c1, c1, c2, o1, o2, m1, k, c3)
+]], c1, c2, m0, k, c3, c2, o1, o2, m1, k, o1)
     local label = "diff_rand_" .. idx
     local f = fresh(label, src)
     local ok, err = compile(f)
