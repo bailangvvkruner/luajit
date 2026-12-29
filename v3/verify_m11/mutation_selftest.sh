@@ -327,6 +327,17 @@ def missing_log(d):
     os.remove(os.path.join(d, "oracle", "probe_mutation.log"))
 mutate("missing_oracle_log", missing_log)
 
+def noise_line(d):
+    p = os.path.join(d, "default", "probe_api.log")
+    edit(p, lambda s: s + "unexpected noise\n")
+mutate("unexpected_non_m11_stdout", noise_line)
+
+def joff_only_hook(d):
+    p = os.path.join(d, "joff", "probe_api.log")
+    edit(p, lambda s: s + "M11_HOOK\tprobe_api\thk_joffonly\tkey\t" +
+         enc("x") + "\n")
+mutate("joff_only_hook_key", joff_only_hook)
+
 print("MUTATION_COMPARATOR_OK mutations=%d harness_tests=%d" % (mutations, tests))
 PY
 comp_rc=$?

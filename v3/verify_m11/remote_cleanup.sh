@@ -143,13 +143,24 @@ scan_proc() {
   proc_matches=0
   proc_detail=""
   local self_pid=$$
-  local parent_pid=$PPID
   local f pid cmd
+  # Exclude self and the complete ancestor chain (owbuild ssh -> sh -c ->
+  # timeout -> bash cleanup script) so command lines carrying this workspace
+  # path cannot self-match. Never excludes unrelated processes.
+  declare -A ancestor=()
+  local ap="$self_pid" ap_pp ap_guard=0
+  while [ -n "$ap" ] && [ "$ap" -gt 1 ] && [ "$ap_guard" -lt 64 ]; do
+    ancestor["$ap"]=1
+    ap_guard=$((ap_guard + 1))
+    ap_pp="$(awk '/^PPid:/{print $2; exit}' "/proc/$ap/status" 2>/dev/null || true)"
+    if [ -z "$ap_pp" ] || [ "$ap_pp" = "0" ] || [ "$ap_pp" = "$ap" ]; then break; fi
+    ap="$ap_pp"
+  done
   for f in /proc/[0-9]*/cmdline; do
     [ -r "$f" ] || continue
     pid="${f#/proc/}"
     pid="${pid%/cmdline}"
-    if [ "$pid" = "$self_pid" ] || [ "$pid" = "$parent_pid" ]; then
+    if [ -n "${ancestor[$pid]+x}" ]; then
       continue
     fi
     cmd="$(tr '\0' ' ' < "$f" 2>/dev/null || true)"

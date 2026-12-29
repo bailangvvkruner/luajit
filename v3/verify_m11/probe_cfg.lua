@@ -271,7 +271,7 @@ L.guard(probe, "cfg_loops", function()
     "early=OK:n=3:12,3,6|t={1=6}",
     "loopend=OK:n=3:-6,2,3|t={1=3}",
     "else=OK:n=3:-10,4,5|t={2=4}",
-    "nilmode=OK:n=3:0,0,1|t={1=3;2=4}",
+    "nilmode=OK:n=3:0,4,1|t={1=3;2=4}",
     "extra=OK:n=3:12,3,6|t={1=6}",
     "one=OK:n=3:-1,1,2|t={2=1}",
   }

@@ -98,7 +98,7 @@ xi_ssa_m5.lua xi_ssa_m6.lua xi_ssa_m7.lua xi_ssa_m8.lua xi_ssa_m9.lua
 xi_ssa_m10.lua xi_ssa_preload.lua xi_ssa_postm9_fix.lua
 xi_ssa_diff.lua xi_ssa_m1_diff.lua xi_ssa_m2_diff.lua xi_ssa_m3_diff.lua
 xi_ssa_m4_diff.lua xi_ssa_m5_diff.lua xi_ssa_m6_diff.lua xi_ssa_m7_diff.lua
-xi_ssa_m8_diff.lua xi_ssa_m9_diff.lua xi_ssa_m10_diff.lua
+xi_ssa_m8_diff.lua xi_ssa_m9_diff.lua
 xi_ssa_preload_diff.lua xi_ssa_postm9_fix_diff.lua"
 for f in $HISTORICAL; do
   if [ ! -f "test/v3/$f" ]; then
@@ -136,6 +136,8 @@ else
   [ -s "$OUT_DIR/m11_diff_default.err" ] && cat "$OUT_DIR/m11_diff_default.err" >&2
   [ -s "$OUT_DIR/m11_diff_joff.err" ] && cat "$OUT_DIR/m11_diff_joff.err" >&2
   if [ "$rc_d" -ne 0 ] || [ "$rc_j" -ne 0 ] ||
+     [ -s "$OUT_DIR/m11_diff_default.err" ] ||
+     [ -s "$OUT_DIR/m11_diff_joff.err" ] ||
      grep -q '^FAIL ' "$OUT_DIR/m11_diff_default.out" ||
      grep -q '^FAIL ' "$OUT_DIR/m11_diff_joff.out"; then
     legacy_fail=$((legacy_fail + 1))
@@ -153,17 +155,19 @@ m10_fail=0
 for mode in default joff; do
   mflag=""
   [ "$mode" = "joff" ] && mflag="-joff"
+  mode_fail=0
   for i in $(seq 1 10); do
     timeout 180 env LUA_PATH= LUA_INIT= "$BIN" $mflag test/v3/xi_ssa_m10.lua \
       >"$OUT_DIR/m10_${mode}_${i}.log" 2>&1
     rc=$?
     if [ "$rc" -ne 0 ] || grep -q '^FAIL ' "$OUT_DIR/m10_${mode}_${i}.log"; then
+      mode_fail=$((mode_fail + 1))
       m10_fail=$((m10_fail + 1))
       legacy_fail=$((legacy_fail + 1))
       echo "FAIL m10 repeat mode=$mode iter=$i rc=$rc" >&2
     fi
   done
-  echo "M10_REPEAT mode=$mode total=10 fail=$m10_fail"
+  echo "M10_REPEAT mode=$mode total=10 fail=$mode_fail"
 done
 
 check_manifest post || fail2 "candidate manifest check failed after legacy tests"

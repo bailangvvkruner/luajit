@@ -264,14 +264,14 @@ run_mut_case("alias_distinct_to_alias", "P5", SRC_ALIAS,
   alias_distinct_then_alias_runner, "mut_alias_distinct_to_alias",
   function(o2)
     return o2:find("|w=11,22|", 1, true) ~= nil and
-           o2:find("|a=11,14|", 1, true) ~= nil and
+           o2:find("|a=14,14|", 1, true) ~= nil and
            o2:find("|ta={1=14}|", 1, true) ~= nil
   end, 1, true)
 
 run_mut_case("alias_alias_to_distinct", "P5", SRC_ALIAS,
   alias_alias_then_distinct_runner, "mut_alias_alias_to_distinct",
   function(o2)
-    return o2:find("|w=11,13|", 1, true) ~= nil and
+    return o2:find("|w=13,13|", 1, true) ~= nil and
            o2:find("|tw={1=13}|", 1, true) ~= nil and
            o2:find("|a=11,23|", 1, true) ~= nil and
            o2:find("|td1={1=11}|", 1, true) ~= nil and

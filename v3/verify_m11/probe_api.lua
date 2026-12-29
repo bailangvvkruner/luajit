@@ -127,17 +127,12 @@ L.guard(probe, "entry_identity", function()
   L.info(probe, "entry_identity_compile", L.fmt_entry(dm.d_compile.entry))
   L.info(probe, "entry_identity_run", L.fmt_entry(dm.d_run.entry))
   L.info(probe, "entry_identity_raw", L.fmt_raw_stats(dm.entry_run_snapshot.raw))
-  if not (comp_ok and run_ok) then
-    return
-  end
-  if L.is_default then
-    if dm.d_run.entry.compiled ~= nil and dm.d_run.entry.compiled ~= 0 then
-      L.crit(probe, "P1", "entry_no_recompile_on_run", false,
-        "run_compiled_nonzero:" .. L.fmt_entry(dm.d_run.entry))
-    else
-      L.crit(probe, "P1", "entry_no_recompile_on_run", true, "run_compiled_zero")
-    end
-  end
+  local recompile_zero = dm.d_run.entry.compiled ~= nil and
+                         dm.d_run.entry.compiled == 0
+  L.crit(probe, "P1", "entry_no_recompile_on_run",
+    comp_ok and run_ok and recompile_zero,
+    "comp_ok=" .. tostring(comp_ok) .. ";run_ok=" .. tostring(run_ok) ..
+    ";d_run=" .. L.fmt_entry(dm.d_run.entry))
 end)
 
 -- P1: unattached plain control function behaves identically and does not

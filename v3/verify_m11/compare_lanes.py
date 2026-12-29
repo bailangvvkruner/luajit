@@ -104,6 +104,9 @@ def parse_log(path):
         if not line.startswith("M11_"):
             if line.strip().startswith("M11_"):
                 res.malformed.append("%s:%d leading whitespace" % (path, lineno))
+            elif line.strip() != "":
+                res.malformed.append("%s:%d unexpected non-M11 line" %
+                                     (path, lineno))
             continue
         parts = line.split("\t")
         kind = parts[0]
@@ -315,10 +318,13 @@ def compare_probe(probe, dirs, lanenames, reasons):
         name = key[1]
         if name.endswith("_trace") or name.endswith("_stats") or name.endswith("_entry"):
             continue
-        if key not in pj.hook:
+        if key not in pd.hook:
+            fail(reasons, "%s default missing hook key %s/%s/%s" %
+                 (probe, key[0], key[1], key[2]))
+        elif key not in pj.hook:
             fail(reasons, "%s joff missing hook key %s/%s/%s" %
                  (probe, key[0], key[1], key[2]))
-        elif key in pd.hook and pd.hook[key] != pj.hook[key]:
+        elif pd.hook[key] != pj.hook[key]:
             fail(reasons, "%s default/joff hook mismatch %s/%s/%s default=%r joff=%r" %
                  (probe, key[0], key[1], key[2], pd.hook[key], pj.hook[key]))
 
