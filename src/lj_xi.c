@@ -1432,7 +1432,6 @@ int lj_xi_m11_entry(lua_State *L, TValue *base)
   const XIPhi *phis;
   const uint32_t *phiargs;
   const XIConst *consts;
-  const uint32_t *opargs;
   XIM11OpMeta *ops;
   TValue vals[XI_M11_MAX_DEFS];
   TValue slots[256];
@@ -1480,7 +1479,6 @@ int lj_xi_m11_entry(lua_State *L, TValue *base)
   phis = xi_phis(xi);
   phiargs = xi_phiargs(xi);
   consts = xi_consts(xi);
-  opargs = xi_opargs(xi);
   ops = xi_m11_ops(meta);
   ndefs = xi->ndefs;
   framesize = xi->framesize;
@@ -1815,13 +1813,21 @@ int lj_xi_m11_entry(lua_State *L, TValue *base)
       goto m11_deopt;
     }
   m11_term:
-    if (next_edge >= bl->nsucc || bl->succ[next_edge] >= xi->nblocks ||
-	bl->succ_pred[next_edge] >= bl->npreds) {
-      resume_pc = last_pc;
-      goto m11_deopt;
+    {
+      uint32_t tgt;
+      if (next_edge >= bl->nsucc) {
+	resume_pc = last_pc;
+	goto m11_deopt;
+      }
+      tgt = bl->succ[next_edge];
+      if (tgt >= xi->nblocks ||
+	  bl->succ_pred[next_edge] >= blocks[tgt].npreds) {
+	resume_pc = last_pc;
+	goto m11_deopt;
+      }
+      predidx = bl->succ_pred[next_edge];
+      bcur = tgt;
     }
-    predidx = bl->succ_pred[next_edge];
-    bcur = bl->succ[next_edge];
   }
 m11_deopt:
   if (resume_pc == 0 || resume_pc >= xi->proto_sizebc)

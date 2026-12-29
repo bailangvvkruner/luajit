@@ -70,7 +70,7 @@ local function f(a, b)
 end
 return f
 ]])
-wrap = xi.m11.optin(f_branch)
+local wrap = xi.m11.optin(f_branch)
 assert(wrap == f_branch, "branch identity")
 local br1, br2 = f_branch(7, 8)
 assert(br1 == 14 and br2 == 17, "true branch")
