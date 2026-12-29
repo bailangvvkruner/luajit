@@ -59,9 +59,9 @@ local function compile(f)
   return okc and res == f, cerr
 end
 local function oracle_of(src, label)
-  local f = fresh(label, src)
+  local f, a, b = fresh(label, src)
   nojit(f)
-  return f
+  return f, a, b
 end
 
 -- 1. Effect then arithmetic guard failure: exact once + live state/table.
