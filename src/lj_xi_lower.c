@@ -1177,7 +1177,7 @@ done:
 ** of the entry guard metadata itself, so the verifier can cross-check it.
 */
 static int xi_compute_param_reqs(lua_State *L, const LXIR *xi, uint8_t *preq,
-				 char *err, size_t errsz)
+				 char *err, size_t errsz, int s2)
 {
   const XIBlock *blocks = xi_blocks(xi);
   const XIInsn *insns = xi_insns(xi);
@@ -1253,9 +1253,14 @@ static int xi_compute_param_reqs(lua_State *L, const LXIR *xi, uint8_t *preq,
       switch (in->op) {
       case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
       case XI_OP_DIV: case XI_OP_MOD:
-      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
 	XI_ADDREQ(in->a, XI_PREQ_NUM);
 	XI_ADDREQ(in->b, XI_PREQ_NUM);
+	break;
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	if (!s2) {
+	  XI_ADDREQ(in->a, XI_PREQ_NUM);
+	  XI_ADDREQ(in->b, XI_PREQ_NUM);
+	}
 	break;
       case XI_OP_UNM:
 	XI_ADDREQ(in->a, XI_PREQ_NUM);
@@ -4029,7 +4034,8 @@ void lj_xi_update_flags(lua_State *L, GCproto *pt, LXIR *xi)
 {
   uint32_t m;
   if (!L || !pt || !xi) return;
-  m = xi->flags & (XI_F_M11_ENTRY | XI_F_M11_VERIFIED);
+  m = xi->flags & (XI_F_M11_ENTRY | XI_F_M11_VERIFIED |
+		   XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED);
   if (xi->version != LXIR_VERSION_V4) m = 0;
   xi->flags = xi_expected_flags(L, pt, xi) | m;
 }
@@ -4192,7 +4198,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   {
     char reqerr[128];
     if (!xi_compute_param_reqs(L, xi, xi_paramreq_mut(xi),
-			       reqerr, sizeof(reqerr))) {
+			       reqerr, sizeof(reqerr), c->m11 == 2)) {
       lj_mem_free(G(L), xi, total);
       lower_seterr(c, reqerr[0] ? reqerr : "XI parameter guard analysis failed");
       return 0;
@@ -4269,7 +4275,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
     }
   }
   xi->flags = xi_expected_flags(L, c->pt, xi) |
-	      (c->m11 ? (XI_F_M11_ENTRY | XI_F_M11_VERIFIED) : 0);
+	      (c->m11 == 1 ? (XI_F_M11_ENTRY | XI_F_M11_VERIFIED) :
+	       c->m11 == 2 ? (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED) : 0);
   if (!lj_xi_verify(L, c->pt, xi, verr, sizeof(verr))) {
     lj_mem_free(G(L), xi, total);
     {
@@ -4876,6 +4883,12 @@ int lj_xi_compile_m11_proto(lua_State *L, GCproto *pt, LXIR **out,
   return xi_compile_proto_ex(L, pt, out, err, errsz, NULL, 1);
 }
 
+int lj_xi_compile_m11s2_proto(lua_State *L, GCproto *pt, LXIR **out,
+			     char *err, size_t errsz)
+{
+  return xi_compile_proto_ex(L, pt, out, err, errsz, NULL, 2);
+}
+
 int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
 			    const XICallFrameReq *req, LXIR **out,
 			    char *err, size_t errsz)
@@ -5162,7 +5175,8 @@ static int xi_v_layout(VerifyCtx *v)
   if (xi->version == LXIR_VERSION_V5) {
     if (xi->flags & ~XI_F_CALLFRAME) return xi_vfail(v, "bad XI flags");
   } else if (xi->flags & ~(XI_F_JIT_ELIGIBLE|XI_F_M6_PARAM_STORE|
-			    XI_F_M11_ENTRY|XI_F_M11_VERIFIED)) {
+			    XI_F_M11_ENTRY|XI_F_M11_VERIFIED|
+			    XI_F_M11S2_ENTRY|XI_F_M11S2_VERIFIED)) {
     return xi_vfail(v, "bad XI flags");
   }
   if (xi->size < sizeof(LXIR)) return xi_vfail(v, "XI size too small");
@@ -5261,7 +5275,7 @@ static int xi_v_compute_idom(VerifyCtx *v, uint32_t **out_idom)
   uint32_t *stack_b = NULL, *post = NULL, *rpo = NULL, *rpo_pos = NULL;
   uint8_t *stack_e = NULL, *vis = NULL;
   uint32_t *idom = NULL;
-  uint32_t top = 0, post_n = 0, i, iter, changed;
+  uint32_t top = 0, post_n = 0, i, iter, changed = 0;
   int ok = 0;
   stack_b = lj_mem_newvec(L, n, uint32_t);
   post = lj_mem_newvec(L, n, uint32_t);
@@ -5529,12 +5543,13 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   uint8_t *insn_seen = NULL;
   uint64_t depcount = 0, depcur = 0;
   uint32_t words;
-  int ok = 0;
+  int ok = 0, s2 = 0;
   memset(&v, 0, sizeof(v));
   v.L = L; v.pt = pt; v.xi = xi; v.err = err; v.errsz = errsz;
   if (err && errsz) err[0] = '\0';
   if (!pt) return xi_vfail(&v, "null prototype");
   if (!xi_v_layout(&v)) return 0;
+  s2 = (xi->flags & (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED)) != 0;
   n = xi->nblocks;
   ndefs = xi->ndefs;
   v.blocks = xi_blocks(xi);
@@ -6082,17 +6097,43 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
     }
   }
 
-  /* Entry parameter guard metadata must match derived requirements. */
+  /* Entry parameter guard metadata must match an exact derived requirement
+  ** table. S2 verification accepts either the exact S2 derivation (used for
+  ** S2-compiled sidecars) or the exact legacy derivation (stored in legacy v4
+  ** sidecars before runtime-only S2 opt-in), since S2 relaxes ordered-
+  ** comparison parameter requirements to allow string operands. Static type
+  ** analysis below always uses preq_calc from the exact S2 derivation, and
+  ** runtime per-op guards remain fail-closed. Any other stored preq is
+  ** rejected as malformed metadata.
+  */
   {
     char reqerr[128];
-    if (!xi_compute_param_reqs(L, xi, preq_calc, reqerr, sizeof(reqerr)))
+    int matched = 1;
+    if (!xi_compute_param_reqs(L, xi, preq_calc, reqerr, sizeof(reqerr), s2))
       do { xi_vfail(&v, reqerr[0] ? reqerr : "parameter guard analysis failed"); goto done; } while (0);
     for (i = 0; i < xi->numparams; i++) {
       if (preq_calc[i] == (XI_PREQ_NUM|XI_PREQ_TAB))
 	do { xi_vfail(&v, "conflicting parameter requirements"); goto done; } while (0);
-      if (preq_calc[i] != xi_paramreq(xi)[i])
-	do { xi_vfail(&v, "bad parameter guard metadata"); goto done; } while (0);
+      if (preq_calc[i] != xi_paramreq(xi)[i]) matched = 0;
     }
+    if (!matched && s2) {
+      uint32_t np = xi->numparams ? xi->numparams : 1u;
+      uint8_t *preq_legacy = lj_mem_newvec(L, np, uint8_t);
+      memset(preq_legacy, 0, np);
+      reqerr[0] = '\0';
+      if (xi_compute_param_reqs(L, xi, preq_legacy, reqerr, sizeof(reqerr), 0)) {
+	matched = 1;
+	for (i = 0; i < xi->numparams; i++) {
+	  if (preq_legacy[i] != xi_paramreq(xi)[i]) {
+	    matched = 0;
+	    break;
+	  }
+	}
+      }
+      lj_mem_freevec(G(L), preq_legacy, np, uint8_t);
+    }
+    if (!matched)
+      do { xi_vfail(&v, "bad parameter guard metadata"); goto done; } while (0);
   }
 
   /* Local table provenance (must be TNEW/TDUP, propagated through MOV and
@@ -6110,7 +6151,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 		     dimm[i] < xi->numparams &&
 		     (preq_calc[dimm[i]] & XI_PREQ_TAB) != 0 &&
 		     (xi->nloops == 1 ||
-		      (xi->flags & (XI_F_M11_ENTRY|XI_F_M11_VERIFIED)) != 0))
+		      (xi->flags & (XI_F_M11_ENTRY|XI_F_M11_VERIFIED|
+				    XI_F_M11S2_ENTRY|XI_F_M11S2_VERIFIED)) != 0))
       local[i] = 1;
     else if (dkind[i] == 1)
       local[i] = 1;
@@ -6275,7 +6317,12 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	    do { xi_vfail(&v, "bad UNM operand type"); goto done; } while (0);
 	} else if (op == XI_OP_LT || op == XI_OP_LE ||
 		   op == XI_OP_GT || op == XI_OP_GE) {
-	  if ((dtype[in->a] & XI_T_NUM) == 0 ||
+	  if (s2) {
+	    if ((dtype[in->a] & (XI_T_NUM|XI_T_STR)) == 0 ||
+		(dtype[in->b] & (XI_T_NUM|XI_T_STR)) == 0 ||
+		dtype[in->def] != XI_T_BOOL)
+	      do { xi_vfail(&v, "bad ordered comparison type"); goto done; } while (0);
+	  } else if ((dtype[in->a] & XI_T_NUM) == 0 ||
 	      (dtype[in->b] & XI_T_NUM) == 0 ||
 	      dtype[in->def] != XI_T_BOOL)
 	    do { xi_vfail(&v, "bad ordered comparison type"); goto done; } while (0);
@@ -6295,7 +6342,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   ** M11 runtime/verifier-only bits are ignored by this legacy eligibility
   ** comparison and are never serialized. */
   {
-    uint32_t flags = xi->flags & ~(XI_F_M11_ENTRY | XI_F_M11_VERIFIED);
+    uint32_t flags = xi->flags & ~(XI_F_M11_ENTRY | XI_F_M11_VERIFIED |
+				   XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED);
     if (flags != 0 && flags != xi_expected_flags(L, pt, xi))
       do { xi_vfail(&v, "bad JIT eligibility flag"); goto done; } while (0);
   }
@@ -6323,15 +6371,26 @@ done:
   return ok;
 }
 
-/* -- M11-S1 verifier-derived whole-function execution metadata ----------- */
+/* -- M11-S1 / M11-S2 verifier-derived whole-function metadata ---------- */
 
 /* Derive conservative per-op guard/effect/commit/resume metadata from an
 ** already verified v4 LXIR and prove every admitted opcode's exact source-PC
-** resume mapping and effect boundary. M11 rejects allocations/calls/upvalues/
-** string-key ops; only raw table reads and existing-slot raw stores remain.
+** resume mapping and effect boundary. Legacy M11-S1 (s2 == 0) rejects
+** allocations/calls/upvalues/string-key ops and string constants. M11-S2
+** (s2 != 0) admits the bounded generalized subset over the same v4 opcodes:
+** string constants, primitive/string equality, ordered string comparisons,
+** raw string-key table reads/existing-slot stores, dynamic primitive/string
+** keys and read-only upvalue reads. No allocation/GC/metamethod/error op is
+** admitted by either mode.
 */
-int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
-		     XIM11Meta *meta, char *err, size_t errsz)
+static int xi_m11_derive_str_ok(GCproto *pt, uint32_t idx)
+{
+  if (!pt || idx >= (uint32_t)pt->sizekgc) return 0;
+  return xi_kgc(pt, idx)->gch.gct == ~LJ_TSTR;
+}
+
+static int xi_m11_derive_impl(lua_State *L, GCproto *pt, const LXIR *xi,
+			      XIM11Meta *meta, char *err, size_t errsz, int s2)
 {
   const XIBlock *blocks;
   const XIInsn *insns;
@@ -6364,7 +6423,7 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
   insns = xi_insns(xi);
   consts = xi_consts(xi);
   opargs = xi_opargs(xi);
-  meta->magic = XI_M11_META_MAGIC;
+  meta->magic = s2 ? XI_M11S2_META_MAGIC : XI_M11_META_MAGIC;
   meta->ninsns = xi->ninsns;
   meta->ndefs = xi->ndefs;
   meta->framesize = xi->framesize;
@@ -6408,8 +6467,11 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
       case XI_OP_CONST:
 	if (in->def >= xi->ndefs || in->imm >= xi->nconsts) goto bad_meta;
 	if (consts[in->imm].tag == XI_C_STR) {
-	  xierr(err, errsz, "M11 string constants unsupported");
-	  return 0;
+	  if (!s2) {
+	    xierr(err, errsz, "M11 string constants unsupported");
+	    return 0;
+	  }
+	  if (!xi_m11_derive_str_ok(pt, consts[in->imm].idx)) goto bad_meta;
 	}
 	break;
       case XI_OP_MOV:
@@ -6422,6 +6484,14 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
 	    in->b >= xi->ndefs || bcop != BC_TGETV) goto bad_meta;
 	guards = XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_KEY;
+	if (s2) guards |= XI_M11_G_STRKEY;
+	break;
+      case XI_OP_TGETS:
+	if (!s2) goto bad_unsupported;
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    !xi_m11_derive_str_ok(pt, in->imm) || bcop != BC_TGETS)
+	  goto bad_meta;
+	guards = XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_STR;
 	break;
       case XI_OP_TGETB:
 	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
@@ -6432,6 +6502,21 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
 	    in->imm >= xi->ndefs || bcop != BC_TSETV) goto bad_meta;
 	guards = XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_KEY|XI_M11_G_EXIST;
+	if (s2) guards |= XI_M11_G_STRKEY|XI_M11_G_SCALARVAL;
+	fx = XI_M11_FX_TABLE_STORE;
+	if (in->srcpc + 1 >= xi->proto_sizebc) {
+	  xierr(err, errsz, "M11 table store has no legal commit pc");
+	  return 0;
+	}
+	commit = in->srcpc + 1;
+	break;
+      case XI_OP_TSETS:
+	if (!s2) goto bad_unsupported;
+	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
+	    !xi_m11_derive_str_ok(pt, in->imm) || bcop != BC_TSETS)
+	  goto bad_meta;
+	guards = XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_EXIST|
+		 XI_M11_G_STR|XI_M11_G_SCALARVAL;
 	fx = XI_M11_FX_TABLE_STORE;
 	if (in->srcpc + 1 >= xi->proto_sizebc) {
 	  xierr(err, errsz, "M11 table store has no legal commit pc");
@@ -6443,12 +6528,20 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	if (in->a >= xi->ndefs || in->b >= xi->ndefs ||
 	    in->imm > 0xffu || bcop != BC_TSETB) goto bad_meta;
 	guards = XI_M11_G_TAB|XI_M11_G_META|XI_M11_G_EXIST;
+	if (s2) guards |= XI_M11_G_SCALARVAL;
 	fx = XI_M11_FX_TABLE_STORE;
 	if (in->srcpc + 1 >= xi->proto_sizebc) {
 	  xierr(err, errsz, "M11 table store has no legal commit pc");
 	  return 0;
 	}
 	commit = in->srcpc + 1;
+	break;
+      case XI_OP_GETUPVAL:
+	if (!s2) goto bad_unsupported;
+	if (in->def >= xi->ndefs || in->imm >= (uint32_t)pt->sizeuv ||
+	    in->a != XI_NODEF || in->b != XI_NODEF || bcop != BC_UGET)
+	  goto bad_meta;
+	guards = XI_M11_G_UPVAL;
 	break;
       case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
       case XI_OP_DIV: case XI_OP_MOD:
@@ -6469,6 +6562,7 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
 	    in->b >= xi->ndefs) goto bad_meta;
 	guards = XI_M11_G_NUM;
+	if (s2) guards |= XI_M11_G_STRCMP;
 	break;
       case XI_OP_BR:
 	break;
@@ -6496,10 +6590,8 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	break;
 	}
       case XI_OP_TNEW: case XI_OP_TDUP:
-      case XI_OP_TGETS: case XI_OP_TSETS:
-      case XI_OP_GETUPVAL: case XI_OP_SETUPVAL: case XI_OP_CALL:
-	xierr(err, errsz, "M11 unsupported opcode (allocation/call/upvalue/string)");
-	return 0;
+      case XI_OP_SETUPVAL: case XI_OP_CALL:
+	goto bad_unsupported;
       default:
 	xierr(err, errsz, "M11 unknown opcode");
 	return 0;
@@ -6515,6 +6607,9 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	neffects++;
       }
       continue;
+    bad_unsupported:
+      xierr(err, errsz, "M11 unsupported opcode (allocation/call/upvalue/string)");
+      return 0;
     bad_ret:
       xierr(err, errsz, "M11 return source-PC mapping invalid");
       return 0;
@@ -6526,6 +6621,18 @@ int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
   meta->neffects = neffects;
   meta->first_effect_commit_pc = first_commit;
   return 1;
+}
+
+int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+		     XIM11Meta *meta, char *err, size_t errsz)
+{
+  return xi_m11_derive_impl(L, pt, xi, meta, err, errsz, 0);
+}
+
+int lj_xi_m11s2_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+		       XIM11Meta *meta, char *err, size_t errsz)
+{
+  return xi_m11_derive_impl(L, pt, xi, meta, err, errsz, 1);
 }
 
 /* -- Verifier negative selftest ------------------------------------------ */
