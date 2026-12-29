@@ -58,3 +58,31 @@ combined ASan+UBSan PASS.
 diagnostic script is `remote_asan_combined.sh`; if rerun on a candidate it is
 expected to FAIL on the same unchanged baseline UBSan diagnostics and is
 recorded in verifier logs separately from the ASan-only gate result.
+
+## Rerun on replacement candidate dcf692a2
+
+The preserved combined wide diagnostic script (`remote_asan_combined.sh`) was
+independently rerun on replacement candidate
+`dcf692a200fa3dd1f01c529fa09c912f03152a9a` (tree
+`e00cf014a971d2074153f6ad27168f0dd4eac0e5`, relver `1798572682`) and recorded
+in `coord/x64/m11_verify_logs/059_preserved_combined_asan_ubsan_wide_failure_dcf692a2.log`.
+It built and ran with `ASAN_COMBINED_SCOPE=address+undefined`, clean
+uninstrumented host tools, `-fno-sanitize=alignment`, target build rc0 with
+`ASAN_BUILD_DIAGNOSTICS=0`, and selftest `true`; combined binary SHA-256
+`896972a6693f817ca816f56cedecd611bd4cf30a38911ff4bb5d512d1e4c2b85`.
+The wide combined run still FAILS closed (`OWBUILD_ASAN_COMBINED_RC=1`) on the
+same unchanged baseline diagnostics and observed zero AddressSanitizer
+diagnostics:
+
+- `src/lj_parse.c:1493:12` null-pointer `union GCobj` member access in
+  default and `-joff` `probe_cfg`;
+- `src/lj_func.c:153:46` left shift of `49174` by 24 places in `int` in
+  default and `-joff` `xi_ssa_m2` smoke.
+
+The combined wide gate is therefore **NOT PASS** and is never claimed PASS.
+The official M11-S1 scoped AddressSanitizer-only gate
+(`coord/x64/m11_verify_logs/058_remote_asan_only_dcf692a2.log`) is separate and
+passes: all 8 probes default/`-joff` (84/84 criteria each), strict comparator
+PASS, verifier diff parity, selftest, and key legacy smoke m0/m1/m2/preload/m10
+default/`-joff`, with zero AddressSanitizer diagnostics and zero non-baseline
+failures.
