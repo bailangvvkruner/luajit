@@ -217,8 +217,8 @@ assert(s2().entry_deopts >= 1 and s2().entry_replays == 0)
 xi.m11s2.statsreset()
 assert(f_tgetv(tv, "10") == 44)
 xi.m11s2.statsreset()
-local ok_nan = pcall(f_tgetv, tv, 0/0)
-assert(not ok_nan)
+local ok_nan, nan_res = pcall(f_tgetv, tv, 0/0)
+assert(ok_nan and nan_res == nil)
 assert(s2().entry_deopts >= 1 and s2().entry_replays == 0)
 
 local f_tsetv = fresh([[
