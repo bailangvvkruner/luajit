@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Verifier-owned M11-S1 scoped ASan/UBSan gate. Runs inside
-# owbuild-builder:bookworm container, workspace luajit3_x64_m11_verify.
-# Builds an isolated static ASan+UBSan copy of the frozen candidate, runs the
-# full M11 three-lane probe comparator, verifier diff default/-joff, selftest,
-# and key legacy smoke tests. Fails closed on any sanitizer diagnostic.
+# Verifier-owned M11-S1 scoped AddressSanitizer-only memory-safety gate per
+# lead decision 004 (not a waiver: combined ASan+UBSan wide run still FAILS due
+# pre-existing unchanged baseline diagnostics, recorded separately). Runs
+# inside owbuild-builder:bookworm container, workspace
+# luajit3_x64_m11_verify. Builds an isolated static ASan-only target with clean
+# uninstrumented host tools, detect_leaks=0, no UBSan diagnostic pass/fail
+# gate; requires all 8 probes default/-joff, verifier diff parity, selftest and
+# key legacy smoke to pass with zero ASan diagnostics/diff/criteria failures.
 set -u
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -77,8 +80,8 @@ trap cleanup EXIT
 echo "ASAN_BUILD_DIR=$BUILD_DIR"
 CC_BIN="${M11_ASAN_CC:-gcc}"
 command -v "$CC_BIN" >/dev/null 2>&1 || fail1 "sanitizer compiler not found: $CC_BIN"
-SAN_CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize=alignment"
-SAN_LDFLAGS="-fsanitize=address,undefined"
+SAN_CFLAGS="-fsanitize=address -fno-omit-frame-pointer"
+SAN_LDFLAGS="-fsanitize=address"
 SAN_PROBE_C="$BUILD_DIR/sanprobe.c"
 SAN_PROBE_BIN="$BUILD_DIR/sanprobe"
 printf 'int main(void){return 0;}\n' > "$SAN_PROBE_C"
@@ -93,21 +96,21 @@ for item in Makefile src dynasm v3 test; do
 done
 rm -rf "$BUILD_DIR/v3/verify_m11/logs" "$BUILD_DIR/v3/verify_m11/logs_legacy" \
        "$BUILD_DIR/v3/verify_m11/logs_checkhook" "$BUILD_DIR/v3/verify_m11/logs_asan" \
+       "$BUILD_DIR/v3/verify_m11/logs_asan_combined" \
        "$BUILD_DIR/v3/verify_m11/oracle_src" 2>/dev/null || true
 printf '%s\n' "$CANDIDATE_RELVER" > "$BUILD_DIR/.relver" || fail1 "write .relver failed"
 (cd "$BUILD_DIR" && make -C src clean >/dev/null 2>&1) || true
 HOST_LOG="$BUILD_DIR/build_host_tools.log"
-# Build host generators clean (uninstrumented). The baseline DynASM host
-# generator has pointer-offset UB diagnostics under UBSan; host tools are
-# build-time-only and must not be sanitizer-instrumented. Target code is still
-# fully instrumented below; any target sanitizer diagnostic fails closed.
+# Build host generators clean uninstrumented (build-time only); target code
+# below is instrumented with AddressSanitizer only and must have zero ASan
+# diagnostics. UBSan is NOT enabled in this official scoped gate.
 timeout 600 make -C "$BUILD_DIR/src" -j"$JOBS" CC="$CC_BIN" \
   host/minilua host/buildvm host/buildvm_arch.h >"$HOST_LOG" 2>&1
 host_build_rc=$?
 host_warn=$(grep -Eic 'warning:' "$HOST_LOG" || true)
 host_err=$(grep -Eic 'error:' "$HOST_LOG" || true)
 host_roll=$(grep -Eic 'rolling back' "$HOST_LOG" || true)
-host_san=$(grep -Eic 'runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer' "$HOST_LOG" || true)
+host_san=$(grep -Eic 'AddressSanitizer|LeakSanitizer' "$HOST_LOG" || true)
 echo "ASAN_HOST_BUILD_RC=$host_build_rc"
 echo "ASAN_HOST_BUILD_WARN_LINES=$host_warn"
 echo "ASAN_HOST_BUILD_ERR_LINES=$host_err"
@@ -120,10 +123,10 @@ fi
 ASAN_LOG="$BUILD_DIR/build_asan.log"
 ASAN_BUILD_OPTIONS="detect_leaks=0"
 ASAN_RUN_OPTIONS="detect_leaks=0:halt_on_error=1"
-UBSAN_RUN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+echo "ASAN_SCOPE=address-only"
 echo "ASAN_BUILD_OPTIONS=$ASAN_BUILD_OPTIONS"
-echo "ASAN_RUN_OPTIONS=$ASAN_RUN_OPTIONS UBSAN_RUN_OPTIONS=$UBSAN_RUN_OPTIONS"
-ASAN_OPTIONS="$ASAN_BUILD_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" timeout 1200 \
+echo "ASAN_RUN_OPTIONS=$ASAN_RUN_OPTIONS"
+ASAN_OPTIONS="$ASAN_BUILD_OPTIONS" timeout 1200 \
   make -C "$BUILD_DIR" -j"$JOBS" \
   BUILDMODE=static CC="$CC_BIN" XCFLAGS="$SAN_CFLAGS" LDFLAGS="$SAN_LDFLAGS" \
   >"$ASAN_LOG" 2>&1
@@ -131,7 +134,7 @@ as_build_rc=$?
 as_warn=$(grep -Eic 'warning:' "$ASAN_LOG" || true)
 as_err=$(grep -Eic 'error:' "$ASAN_LOG" || true)
 as_roll=$(grep -Eic 'rolling back' "$ASAN_LOG" || true)
-as_diag=$(grep -Eic 'runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer' "$ASAN_LOG" || true)
+as_diag=$(grep -Eic 'AddressSanitizer|LeakSanitizer' "$ASAN_LOG" || true)
 echo "ASAN_BUILD_RC=$as_build_rc"
 echo "ASAN_BUILD_WARN_LINES=$as_warn"
 echo "ASAN_BUILD_ERR_LINES=$as_err"
@@ -139,11 +142,11 @@ echo "ASAN_BUILD_ROLLING_LINES=$as_roll"
 echo "ASAN_BUILD_DIAGNOSTICS=$as_diag"
 if [ "$as_build_rc" -ne 0 ] || [ "$as_err" -ne 0 ] || [ "$as_roll" -ne 0 ] || [ "$as_diag" -ne 0 ]; then
   tail -50 "$ASAN_LOG" >&2 || true
-  fail1 "ASan/UBSan build failed"
+  fail1 "ASan-only build failed"
 fi
 ASAN_BIN="$BUILD_DIR/src/luajit"
 [ -x "$ASAN_BIN" ] || fail1 "ASan binary missing"
-ASAN_VERSION="$(ASAN_OPTIONS="$ASAN_RUN_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" "$ASAN_BIN" -v 2>&1 || true)"
+ASAN_VERSION="$(ASAN_OPTIONS="$ASAN_RUN_OPTIONS" "$ASAN_BIN" -v 2>&1 || true)"
 echo "ASAN_LUA_VERSION=$ASAN_VERSION"
 echo "ASAN_LUA_SHA256=$(sha256sum "$ASAN_BIN" | awk '{print $1}')"
 case "$ASAN_VERSION" in
@@ -154,27 +157,28 @@ esac
 san_fail=0
 check_san_log() {
   local log="$1" label="$2"
-  if grep -qE 'ERROR: AddressSanitizer|runtime error:|SUMMARY: (AddressSanitizer|UndefinedBehaviorSanitizer)|LeakSanitizer' "$log"; then
-    echo "FAIL m11_asan sanitizer diagnostic in $label" >&2
-    grep -nE 'ERROR: AddressSanitizer|runtime error:|SUMMARY:|LeakSanitizer' "$log" | head -10 >&2
+  if grep -qE 'AddressSanitizer|LeakSanitizer' "$log"; then
+    echo "FAIL m11_asan ASan diagnostic in $label" >&2
+    grep -nE 'AddressSanitizer|LeakSanitizer' "$log" | head -10 >&2
     san_fail=$((san_fail + 1))
     return 1
   fi
   return 0
 }
 
-echo "=== ASan/UBSan selftest ==="
+echo "=== ASan-only selftest ==="
 (cd "$BUILD_DIR" && timeout 60 env LUA_PATH= LUA_INIT= \
-  ASAN_OPTIONS="$ASAN_RUN_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" \
+  ASAN_OPTIONS="$ASAN_RUN_OPTIONS" \
   "$ASAN_BIN" -e 'local xi=require("jit.xi"); io.write("SELFTEST ", tostring(xi._verify_selftest()), "\n")') \
   >"$OUT_DIR/selftest.log" 2>"$OUT_DIR/selftest.err"
 sel_rc=$?
 cat "$OUT_DIR/selftest.log"
 [ -s "$OUT_DIR/selftest.err" ] && cat "$OUT_DIR/selftest.err" >&2
 if [ "$sel_rc" -ne 0 ] || ! grep -q 'SELFTEST[[:space:]]*true' "$OUT_DIR/selftest.log"; then
-  fail1 "ASan/UBSan selftest failed rc=$sel_rc"
+  fail1 "ASan-only selftest failed rc=$sel_rc"
 fi
 check_san_log "$OUT_DIR/selftest.err" "selftest" || fail1 "ASan selftest diagnostic"
+[ -s "$OUT_DIR/selftest.err" ] && fail1 "ASan-only selftest non-empty stderr"
 
 PROBES="probe_api probe_resume probe_mutation probe_cfg probe_hooks probe_reject probe_serial probe_random"
 AS_OUT="$BUILD_DIR/v3/verify_m11/logs_asan"
@@ -185,7 +189,7 @@ run_as_probe() {
   local dir="$AS_OUT/$lane_label" rc=0 mflag=""
   [ "$joff" = "1" ] && mflag="-joff"
   (cd "$BUILD_DIR" && timeout 660 env LUA_PATH= LUA_INIT= \
-    ASAN_OPTIONS="$ASAN_RUN_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" \
+    ASAN_OPTIONS="$ASAN_RUN_OPTIONS" \
     M11_LANE="$lane_env" M11_CONTROL="$ctrl_env" \
     M11_CHECKHOOK_BUILT=0 M11_CHECKHOOK_COMPARE=0 \
     "$lua_bin" $mflag "v3/verify_m11/$probe.lua") \
@@ -224,19 +228,19 @@ for lane in default joff oracle; do
   done
 done
 
-echo "=== ASan/UBSan verifier diff default/-joff/timeout parity ==="
+echo "=== ASan-only verifier diff default/-joff/timeout parity ==="
 (cd "$BUILD_DIR" && timeout 300 env LUA_PATH= LUA_INIT= \
-  ASAN_OPTIONS="$ASAN_RUN_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" \
+  ASAN_OPTIONS="$ASAN_RUN_OPTIONS" \
   "$ASAN_BIN" test/v3/xi_ssa_m11_diff.lua) \
   >"$OUT_DIR/diff_as_default.out" 2>"$OUT_DIR/diff_as_default.err"
 rc_ad=$?
 (cd "$BUILD_DIR" && timeout 300 env LUA_PATH= LUA_INIT= \
-  ASAN_OPTIONS="$ASAN_RUN_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" \
+  ASAN_OPTIONS="$ASAN_RUN_OPTIONS" \
   "$ASAN_BIN" -joff test/v3/xi_ssa_m11_diff.lua) \
   >"$OUT_DIR/diff_as_joff.out" 2>"$OUT_DIR/diff_as_joff.err"
 rc_aj=$?
 (cd "$ROOT" && timeout 300 env LUA_PATH= LUA_INIT= \
-  ASAN_OPTIONS="$ASAN_RUN_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" \
+  ASAN_OPTIONS="$ASAN_RUN_OPTIONS" \
   "$DEFAULT_BIN" test/v3/xi_ssa_m11_diff.lua) \
   >"$OUT_DIR/diff_default.out" 2>"$OUT_DIR/diff_default.err"
 rc_dd=$?
@@ -253,6 +257,9 @@ for e in "$OUT_DIR"/diff_as_*.err "$OUT_DIR/diff_default.err"; do
 done
 diff_fail=0
 if [ "$rc_ad" -ne 0 ] || [ "$rc_aj" -ne 0 ] || [ "$rc_dd" -ne 0 ] ||
+   [ -s "$OUT_DIR/diff_as_default.err" ] ||
+   [ -s "$OUT_DIR/diff_as_joff.err" ] ||
+   [ -s "$OUT_DIR/diff_default.err" ] ||
    grep -q '^FAIL ' "$OUT_DIR/diff_as_default.out" ||
    grep -q '^FAIL ' "$OUT_DIR/diff_as_joff.out" ||
    grep -q '^FAIL ' "$OUT_DIR/diff_default.out"; then
@@ -262,7 +269,7 @@ if [ "$sha_ad" != "$sha_aj" ] || [ "$sha_ad" != "$sha_dd" ]; then diff_fail=1; f
 if [ "$diff_fail" -ne 0 ]; then fail1 "ASan verifier diff/parity failed"; fi
 echo "PASS m11_asan verifier diff default/-joff/parity"
 
-echo "=== ASan/UBSan key legacy smoke ==="
+echo "=== ASan-only key legacy smoke ==="
 legacy_fail=0
 run_as_smoke() {
   local mode="$1" file="$2" mflag=""
@@ -272,16 +279,26 @@ run_as_smoke() {
   label="${base}_${mode}"
   log="$OUT_DIR/smoke_${label}.log"
   (cd "$BUILD_DIR" && timeout 240 env LUA_PATH= LUA_INIT= \
-    ASAN_OPTIONS="$ASAN_RUN_OPTIONS" UBSAN_OPTIONS="$UBSAN_RUN_OPTIONS" \
+    ASAN_OPTIONS="$ASAN_RUN_OPTIONS" \
     "$ASAN_BIN" $mflag "$file") >"$log" 2>"$OUT_DIR/smoke_${label}.err" || rc=$?
   if [ "$rc" -ne 0 ] || grep -q '^FAIL ' "$log"; then
     legacy_fail=$((legacy_fail + 1))
     echo "ASAN_SMOKE_FAIL mode=$mode file=$file rc=$rc"
     tail -10 "$log" >&2
-  else
-    echo "ASAN_SMOKE_PASS mode=$mode file=$file rc=0"
   fi
-  check_san_log "$OUT_DIR/smoke_${label}.err" "$label" || legacy_fail=$((legacy_fail + 1))
+  if check_san_log "$OUT_DIR/smoke_${label}.err" "$label"; then
+    if [ "$rc" -eq 0 ] && ! grep -q '^FAIL ' "$log"; then
+      if [ -s "$OUT_DIR/smoke_${label}.err" ]; then
+        legacy_fail=$((legacy_fail + 1))
+        echo "ASAN_SMOKE_FAIL mode=$mode file=$file non-empty-stderr"
+        tail -10 "$OUT_DIR/smoke_${label}.err" >&2
+      else
+        echo "ASAN_SMOKE_PASS mode=$mode file=$file rc=0"
+      fi
+    fi
+  else
+    legacy_fail=$((legacy_fail + 1))
+  fi
 }
 for f in test/v3/xi_ssa_m0.lua test/v3/xi_ssa_m1.lua test/v3/xi_ssa_m2.lua \
          test/v3/xi_ssa_preload.lua; do
@@ -303,5 +320,5 @@ fi
 if [ "$san_fail" -ne 0 ] || [ "$legacy_fail" -ne 0 ]; then
   fail1 "ASan diagnostics/legacy failures san=$san_fail legacy=$legacy_fail"
 fi
-echo "M11_ASAN_GATE=PASS"
+echo "M11_ASAN_GATE=PASS (scope=address-only; combined ASan+UBSan remains separately FAIL)"
 exit 0
