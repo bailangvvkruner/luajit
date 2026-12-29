@@ -1,0 +1,7 @@
+src/lj_xi.h
+src/lj_xi.c
+src/lj_xi_lower.c
+src/vm_x64.dasc
+src/Makefile.dep
+test/v3/xi_ssa_m11.lua
+v3/docs/XI_SSA_M11.md
