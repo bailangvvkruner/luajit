@@ -1089,11 +1089,6 @@ static int xi_dump_lua(lua_State *L)
   fn = funcV(L->base);
   pt = funcproto(fn);
   xi = proto_xi(pt);
-  if (xi && xi_is_callframe(xi)) {
-    lua_pushnil(L);
-    lua_pushliteral(L, "XI v5 callframe sidecar rejected by legacy dump API");
-    return 2;
-  }
   if (!xi) {
     if (!lj_xi_compile_proto(L, pt, &tmp, err, sizeof(err))) {
       lua_pushnil(L);

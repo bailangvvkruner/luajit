@@ -140,9 +140,29 @@ static int xi_cf_reject(lua_State *L, uint32_t tok, const char *msg)
   return 2;
 }
 
-static uint64_t xi_cf_uv_hash(GCfunc *fn, uint32_t uv)
+static uint64_t xi_cf_uv_hash(lua_State *L, GCfunc *fn, uint32_t uv)
 {
-  uint64_t x = (uint64_t)(uintptr_t)gcref(fn->l.uvptr[uv]);
+  uint64_t x = U64x(cbf29ce4, 84222325);
+  cTValue *tv;
+  if (!fn || !isluafunc(fn) || uv >= fn->l.nupvalues) return 0;
+  tv = uvval(&gcref(fn->l.uvptr[uv])->uv);
+  if (tvisfunc(tv)) {
+    GCfunc *cf = funcV(tv);
+    if (isluafunc(cf))
+      x ^= lj_xi_proto_fingerprint(L, funcproto(cf));
+    else
+      x ^= U64x(9e3779b9, 7f4a7c15);
+  } else if (tvisnumber(tv)) {
+    x ^= tv->u64;
+  } else if (tvisstr(tv)) {
+    GCstr *s = strV(tv);
+    const char *p = strdata(s);
+    uint32_t i;
+    for (i = 0; i < s->len; i++)
+      x = (x ^ (uint8_t)p[i]) * U64x(1000000, 1b3);
+  } else {
+    x ^= (uint64_t)(uint32_t)itype(tv);
+  }
   x ^= x >> 33;
   x *= U64x(ff51afd7, eded558c);
   x ^= x >> 33;
@@ -550,6 +570,10 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
       !isluafunc(funcV(L->base))) {
     return xi_cf_reject(L, XI_CF_REJ_SHAPE, "expected a Lua function");
   }
+  if (L->top > L->base + 1) {
+    return xi_cf_reject(L, XI_CF_REJ_SHAPE,
+			"compile_callframe takes one argument; use preload_callframe for blobs");
+  }
   fn = funcV(L->base);
   pt = funcproto(fn);
 #if !LJ_HASJIT
@@ -588,7 +612,7 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
   req.callee_numparams = cpt->numparams;
   req.callee_framesize = cpt->framesize;
   req.callee_fp = fp;
-  req.caller_uv_hash = xi_cf_uv_hash(fn, uv);
+  req.caller_uv_hash = xi_cf_uv_hash(L, fn, uv);
   existing = proto_xi(pt);
   if (existing) {
     if (existing->magic == LXIR_MAGIC &&
@@ -663,13 +687,171 @@ static int xi_jit_compile_callframe_lua(lua_State *L)
 #endif
 }
 
+static int xi_cf_preload_fail(lua_State *L, const char *msg)
+{
+  char buf[256];
+  snprintf(buf, sizeof(buf), "XI v5 callframe preload rejected: %s",
+	   msg ? msg : "invalid blob");
+  lua_pushnil(L);
+  lua_pushstring(L, buf);
+  return 2;
+}
+
+static int xi_jit_preload_callframe_lua(lua_State *L)
+{
+  GCfunc *fn, *cfn;
+  GCproto *pt, *cpt;
+  LXIR *existing, *cxi;
+  LXIR *xi = NULL;
+  LXIR *tmp = NULL;
+  XICallFrameReq req;
+  const TValue *arg;
+  const char *data;
+  size_t size;
+  uint32_t tok = XI_CF_REJ_SHAPE, callpc = 0, nargs = 0;
+  uint32_t eff_class = XI_CF_FX_NONE, eff_pc = XI_NO_EFFECT_PC, uv = 0;
+  uint64_t fp;
+  const char *msg = "rejected";
+  char err[192];
+  if (L->base >= L->top || !tvisfunc(L->base) ||
+      !isluafunc(funcV(L->base))) {
+    return xi_cf_preload_fail(L, "expected a Lua function");
+  }
+  arg = L->base + 1;
+  if (arg >= L->top || !tvisstr(arg)) {
+    return xi_cf_preload_fail(L,
+      "expected serialized XI v5 callframe IR string");
+  }
+  data = strVdata(arg);
+  size = strV(arg)->len;
+  fn = funcV(L->base);
+  pt = funcproto(fn);
+#if !LJ_HASJIT
+  UNUSED(fn); UNUSED(pt); UNUSED(data); UNUSED(size); UNUSED(arg);
+  UNUSED(xi); UNUSED(tmp); UNUSED(existing); UNUSED(cxi); UNUSED(req);
+  UNUSED(tok); UNUSED(callpc); UNUSED(nargs); UNUSED(eff_class);
+  UNUSED(eff_pc); UNUSED(uv); UNUSED(fp); UNUSED(msg); UNUSED(err);
+  return xi_cf_preload_fail(L, "JIT compiler not available");
+#else
+  if (!xi_cf_scan_caller(L, pt, &tok, &msg, &callpc, &nargs))
+    return xi_cf_preload_fail(L, msg);
+  cfn = xi_cf_resolve_fn(L, fn, pt, callpc, &uv);
+  if (!cfn)
+    return xi_cf_preload_fail(L,
+      "callee operand is not a stable lexical UGET closure");
+  cpt = funcproto(cfn);
+  if (!xi_cf_scan_callee(L, cpt, &tok, &msg, &eff_class, &eff_pc))
+    return xi_cf_preload_fail(L, msg);
+  if (1u + pt->framesize + 1u + LJ_FR2 + cpt->framesize >= LJ_MAX_JSLOTS)
+    return xi_cf_preload_fail(L,
+      "inline caller+callee frame exceeds Lua stack slots");
+  fp = lj_xi_proto_fingerprint(L, cpt);
+  memset(&req, 0, sizeof(req));
+  req.has_callsite = 1;
+  req.call_srcpc = callpc;
+  req.ret_srcpc = callpc + 1u;
+  req.nresults = 1;
+  req.nargs = nargs;
+  req.effect_class = eff_class;
+  req.effect_commit_pc = eff_pc;
+  req.reject_token = 0;
+  req.callee_version = LXIR_VERSION_V5;
+  req.callee_flags = 0;
+  req.callee_sizebc = cpt->sizebc;
+  req.callee_sizekgc = cpt->sizekgc;
+  req.callee_numparams = cpt->numparams;
+  req.callee_framesize = cpt->framesize;
+  req.callee_fp = fp;
+  req.caller_uv_hash = xi_cf_uv_hash(L, fn, uv);
+  if (!lj_xi_deserialize(L, pt, data, size, &xi, err, sizeof(err)))
+    return xi_cf_preload_fail(L, err[0] ? err : "deserialize failed");
+  if (!xi_is_callframe(xi) || xi->flags != XI_F_CALLFRAME ||
+      xi->ncallsites != 1u) {
+    lj_mem_free(G(L), xi, xi->size);
+    return xi_cf_preload_fail(L,
+      "blob is not a v5 callframe sidecar with one call-site row");
+  }
+  if (!lj_xi_compile_callframe(L, pt, &req, &tmp, err, sizeof(err))) {
+    if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+    lj_mem_free(G(L), xi, xi->size);
+    return xi_cf_preload_fail(L, err[0] ? err : "caller v5 sidecar compile failed");
+  }
+  if (!tmp || !lj_xi_verify(L, pt, tmp, err, sizeof(err))) {
+    if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+    lj_mem_free(G(L), xi, xi->size);
+    return xi_cf_preload_fail(L, err[0] ? err : "caller v5 sidecar verify failed");
+  }
+  if (!lj_xi_ir_equal(xi, tmp)) {
+    lj_mem_free(G(L), tmp, tmp->size);
+    lj_mem_free(G(L), xi, xi->size);
+    return xi_cf_preload_fail(L,
+      "blob does not match prototype v5 callframe lowering");
+  }
+  lj_mem_free(G(L), tmp, tmp->size);
+  tmp = NULL;
+  existing = proto_xi(pt);
+  if (existing) {
+    if (lj_xi_ir_equal(existing, xi)) {
+      lj_mem_free(G(L), xi, xi->size);
+      lua_pushboolean(L, 1);
+      return 1;
+    }
+    lj_mem_free(G(L), xi, xi->size);
+    return xi_cf_preload_fail(L, "XI IR already attached");
+  }
+  cxi = proto_xi(cpt);
+  if (cxi) {
+    if (cxi->magic != LXIR_MAGIC || cxi->size < sizeof(LXIR) ||
+	cxi->version != LXIR_VERSION_V5 ||
+	cxi->flags != XI_F_CALLFRAME || cxi->ncallsites != 0u ||
+	!lj_xi_verify(L, cpt, cxi, err, sizeof(err))) {
+      lj_mem_free(G(L), xi, xi->size);
+      return xi_cf_preload_fail(L, "callee has an incompatible sidecar");
+    }
+  } else {
+    XICallFrameReq creq;
+    memset(&creq, 0, sizeof(creq));
+    creq.has_callsite = 0;
+    if (!lj_xi_compile_callframe(L, cpt, &creq, &tmp,
+				 err, sizeof(err))) {
+      lj_mem_free(G(L), xi, xi->size);
+      return xi_cf_preload_fail(L,
+	err[0] ? err : "callee v5 sidecar compile failed");
+    }
+    if (!tmp || !lj_xi_verify(L, cpt, tmp, err, sizeof(err))) {
+      if (tmp) lj_mem_free(G(L), tmp, tmp->size);
+      lj_mem_free(G(L), xi, xi->size);
+      return xi_cf_preload_fail(L,
+	err[0] ? err : "callee v5 sidecar verify failed");
+    }
+    setmref(cpt->xi, tmp);
+    lj_trace_flushproto(G(L), cpt);
+    tmp = NULL;
+  }
+  setmref(pt->xi, xi);
+  lj_trace_flushproto(G(L), pt);
+  xi_jit_stats.callframe_compiled++;
+  xi_jit_stats.last_reject_token = XI_CF_REJ_NONE;
+  lua_pushboolean(L, 1);
+  return 1;
+#endif
+}
+
 void lj_xi_jit_reg(lua_State *L)
 {
-  lua_createtable(L, 0, 4);
+  lua_createtable(L, 0, 8);
   lua_pushcfunction(L, xi_jit_compile_lua);
   lua_setfield(L, -2, "compile");
   lua_pushcfunction(L, xi_jit_compile_callframe_lua);
   lua_setfield(L, -2, "compile_callframe");
+  lua_pushcfunction(L, xi_jit_preload_callframe_lua);
+  lua_setfield(L, -2, "preload_callframe");
+  lua_pushcfunction(L, xi_jit_preload_callframe_lua);
+  lua_setfield(L, -2, "attach_callframe");
+  lua_pushcfunction(L, xi_jit_preload_callframe_lua);
+  lua_setfield(L, -2, "callframe_preload");
+  lua_pushcfunction(L, xi_jit_preload_callframe_lua);
+  lua_setfield(L, -2, "callframe_attach");
   lua_pushcfunction(L, xi_jit_stats_lua);
   lua_setfield(L, -2, "stats");
   lua_pushcfunction(L, xi_jit_statsreset_lua);
@@ -995,7 +1177,7 @@ static int xi_cf_runtime_match(jit_State *J, const XICallSite *cs,
     *tok = XI_CF_REJ_CLOSURE_SWAP;
     return 0;
   }
-  if (xi_cf_uv_hash(fn, uv) != cs->caller_uv_hash) {
+  if (xi_cf_uv_hash(L, fn, uv) != cs->caller_uv_hash) {
     *tok = XI_CF_REJ_UPVALUEJOIN;
     return 0;
   }
@@ -1102,7 +1284,7 @@ void lj_xi_callframe_before_call(jit_State *J, uint32_t func, int32_t nargs)
   } else if (!J->fn || !xi_cf_find_uget(J->L, J->pt, cs->call_srcpc,
 					func, &uv) ||
 	     uv >= J->fn->l.nupvalues ||
-	     xi_cf_uv_hash(J->fn, uv) != cs->caller_uv_hash) {
+	     xi_cf_uv_hash(J->L, J->fn, uv) != cs->caller_uv_hash) {
     tok = XI_CF_REJ_UPVALUEJOIN;
   } else if (func >= J->pt->framesize ||
 	     !tvisfunc(&J->L->base[func]) ||
