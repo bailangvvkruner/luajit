@@ -1168,6 +1168,113 @@ return f
   end
 end
 
+-- 14. Loop-carried non-primitive USET reject and debug closure/upvalue swap
+-- guard-exit stale closure behavior.
+do
+  reset_jit()
+  local src = [[
+local k = 0
+local s = "nonprimitive"
+local function helper(x) return x + 1 end
+local function f(n)
+  local i = 0
+  local sum = 0
+  local z = 0
+  while i < n do
+    k = z
+    z = s
+    sum = sum + helper(i)
+    i = i + 1
+  end
+  return sum, k
+end
+local function get() return k end
+return f, get
+]]
+  local f, get = fresh(src, "m10_loop_usetv")
+  local of, geto = fresh(src, "m10_loop_usetv_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == nil and contains(err, "XI_CF_REJ_UPVALUEJOIN") and
+     contains(err, "loop-carried"),
+     "loop-carried string USETV compile reject: " .. tostring(err))
+  if jit_on then
+    eq(xi.jit.stats().last_reject_token, 13,
+       "loop-carried string USETV token")
+  end
+  local want = { of(100) }
+  local got = { f(100) }
+  eq(tostring(got[1]) .. ":" .. tostring(got[2]) .. ":" .. tostring(get()),
+     tostring(want[1]) .. ":" .. tostring(want[2]) .. ":" .. tostring(geto()),
+     "loop-carried string USETV reject semantics parity")
+end
+do
+  reset_jit()
+  local src = [[
+local function helper(x) return (x * 7 + 3) % 97 end
+local function f(n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + helper(i)
+    i = i + 1
+  end
+  return acc
+end
+return f, helper
+]]
+  local f, helper = fresh(src, "m10_debug_setupvalue")
+  local of = fresh(src, "m10_debug_setupvalue_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "debug.setupvalue closure swap compile identity: " .. tostring(err))
+  local want1 = of(1000)
+  local got1 = f(1000)
+  eq(got1, want1, "debug.setupvalue closure swap warm parity")
+  local h2 = nojit(function(x) return (x * 5 + 1) % 83 end)
+  debug.setupvalue(f, 1, h2)
+  debug.setupvalue(of, 1, h2)
+  local want2 = of(10)
+  local got2 = f(10)
+  eq(got2, want2, "debug.setupvalue closure swap after warm parity")
+  eq(got2, 285, "debug.setupvalue closure swap new helper semantics")
+end
+do
+  reset_jit()
+  local src = [[
+local function h1(x) return x + 1 end
+local function h2(x) return x + 100 end
+local function g(x) return h2(x) end
+local function f(n)
+  local i = 1
+  local acc = 0
+  while i <= n do
+    acc = acc + h1(i)
+    i = i + 1
+  end
+  return acc
+end
+return f, g
+]]
+  local f, g = fresh(src, "m10_debug_uvjoin")
+  local of, og = fresh(src, "m10_debug_uvjoin_oracle")
+  nojit(of)
+  reset_stats()
+  local res, err = xi.jit.compile_callframe(f)
+  ck(res == f, "debug.upvaluejoin closure swap compile identity: " .. tostring(err))
+  local want1 = of(1000)
+  local got1 = f(1000)
+  eq(got1, want1, "debug.upvaluejoin closure swap warm parity")
+  debug.upvaluejoin(f, 1, g, 1)
+  debug.upvaluejoin(of, 1, og, 1)
+  local want2 = of(10)
+  local got2 = f(10)
+  eq(got2, want2, "debug.upvaluejoin closure swap after warm parity")
+  eq(got2, 1055, "debug.upvaluejoin closure swap new helper semantics")
+end
+
 if failures == 0 then
   print("PASS xi_ssa_m10")
 else
