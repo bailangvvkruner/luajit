@@ -143,7 +143,7 @@ fixes `ce48013e`:
 `test/v3/` at the current M9 merged integration tree (`v3-integ` `a2b7c0db`
 tree `911e5f9e`; base `fc35335e` + frozen W2 `xi_ssa_m9.lua`/`XI_SSA_M9.md` +
 verifier diff; W3 PASS + lead merge/remote integration validation in
-CP5 #2 M10 S1 verified/merged counts (merge `553c31ef`, tree `99e51b8d`; W2 candidate `35b660b6`, W3 exact-SHA PASS `62412d0e`, base `a7dbb4ca`) are **71 scripts** (69 correctness/wrapper scripts + 2
+CP5 #2 M10 S1 W3-P1–P12-PASS/merged counts (merge `b64647e5`, tree `85deabf3`; W2 candidate `5d6701c3`, W3 exact-SHA PASS `a4ca5cbf`, base `a7dbb4ca`; tracker independent adversarial gate remains NOT PASS/open runtime-target overwrite/re-entry blocker) are **71 scripts** (69 correctness/wrapper scripts + 2
 internal benchmarks, including `xi_ssa_m0`/`xi_ssa_m1`/`xi_ssa_m2`/`xi_ssa_preload`/`xi_ssa_diff`/
 `xi_ssa_m1_diff`/`xi_ssa_m2_diff`/`xi_ssa_preload_diff`/`xi_ssa_m3`/`xi_ssa_m3_diff`/`xi_ssa_m4`/`xi_ssa_m4_diff`/`xi_ssa_m5`/`xi_ssa_m5_diff`/`xi_ssa_m6`/`xi_ssa_m6_diff`/`xi_ssa_m7`/`xi_ssa_m7_diff`/`xi_ssa_m8`/`xi_ssa_m8_diff`/`xi_ssa_m9`/`xi_ssa_m9_diff`/`xi_ssa_postm9_fix` (verified)/`xi_ssa_postm9_fix_diff` (verifier-owned independent harness)/`xi_ssa_m10` (M10 candidate); verified merged counts 71 scripts / xi 25 / quick 69 / default 142 / ASan 72x2=144; historical post-M9 fix 70 scripts / xi 24 / quick 68 / default 140 / ASan 71x2=142; historical M9 merged integration tree 68 scripts / xi 22 / quick 66 / default 136 / ASan 69x2=138, historical W2 M9 candidate-alone 67/21/65/134/68x2=136, historical M8 combined tree was 66/20/64/132/67x2=134, historical candidate-only 65/19/63/130/66x2=132; historical verified M7 tree was 64/18/62/128/65x2=130 and M6 tree was 62),
 `v3/tests/jit_*.lua` has 9 JIT tests, and
@@ -292,7 +292,7 @@ executable binary the gate exits 2; test failures exit 1.
 `test/v3/*.lua` runs in default and `-joff` modes; deterministic tests require
 identical output across modes. Timing-based `pattern_redos.lua` and the two
 internal benchmarks are excluded from stdio equality (benchmarks are also
-skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 71-script breakdown (CP5 #2 M10 S1 verified/merged; historical post-M9 fix tree 70-script, historical M9 tree 68-script) is:
+skipped when `V3_CHECK_INTERNAL_BENCH=0`; the 71-script breakdown (CP5 #2 M10 S1 W3-P1–P12-PASS/merged; historical post-M9 fix tree 70-script, historical M9 tree 68-script) is:
 syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
 ctfe 2, xi 25, including verified `xi_ssa_m10`, `xi_ssa_postm9_fix` and verifier `xi_ssa_postm9_fix_diff`; historical post-M9 fix tree xi 24, historical M9 tree xi 22). `v3/tests/jit_*.lua` (9 files) run default and `-joff` and
 compare output byte-for-byte, except the explicit mode-specific allowlist
@@ -489,7 +489,7 @@ captures recover-mode UBSan stderr would contaminate), instrumentation
 syntax `test_audit_subset.lua`, `test_compound3.lua`, `test_idiv_bitmm.lua`,
 `test_namedvararg.lua`, `test_syntax_edges.lua`, `ctfe_core.lua`,
 `run_gc_tests.lua`, and `v3/tests/jit_*.lua`, then selfhost (including
-host-only tests). On the CP5 #2 M10 S1 verified/merged tree (merge `553c31ef` tree `99e51b8d`; W2 candidate `35b660b6`, W3 exact-SHA PASS `62412d0e`, base `a7dbb4ca`) the selector resolves to 72 files x 2 modes
+host-only tests). On the CP5 #2 M10 S1 W3-P1–P12-PASS/merged tree (merge `b64647e5` tree `85deabf3`; W2 candidate `5d6701c3`, W3 exact-SHA PASS `a4ca5cbf`, base `a7dbb4ca`; tracker adversarial gate remains NOT PASS) the selector resolves to 72 files x 2 modes
 (144 invocations / static selector count; historical post-M9 fix tree `dc189f47`/`d5c1ba4a` resolved to 71 files x 2 modes = 142; historical M9 merged integration tree `v3-integ` `a2b7c0db` tree `911e5f9e`, base `fc35335e` + frozen W2 `xi_ssa_m9.lua` + verifier `xi_ssa_m9_diff.lua`, W3 PASS `d1ffb97d` + lead merge/remote integration validation PASS remains 69 files x2=138; historical W2 M9 candidate-alone was 68 files x2=136; historical M8 combined tree was 67 files x2=134, candidate-only 66 files x2=132,
 historical verified M7 tree was 65x2=130 and M6 tree was 63x2=126; seed M0b/M0c have
 separate H-T1–H-T8 and M0c loader checks). `ctfe_memory.lua`,
@@ -589,7 +589,7 @@ no secrets/caches are used. CI relies on apt/network access for toolchains.
   C harness against the copied build's `src/libluajit.a`, honoring
   `V3_TEST_CC`/`V3_TEST_CFLAGS` (set by `asan.sh`) and `TMPDIR`.
 - `gate.sh` runs `test/v3` and `v3/tests` whenever present; on the verified full current CP5 #2 M10 S1
-  merged integration tree (`v3-integ` `553c31ef` tree `99e51b8d`, W3 PASS `62412d0e` + lead remote validation PASS) full gate keeps all 71 `test/v3` scripts including the 2 internal
+  merged integration tree (`v3-integ` `b64647e5` tree `85deabf3`, W3 PASS `a4ca5cbf` + lead remote validation PASS) full gate keeps all 71 `test/v3` scripts including the 2 internal
   benchmarks and `run_gc_tests` wrapper, plus 9 `v3/tests/jit_*.lua` and 19
   selfhost test files (16 guest + 3 host-only; full suite ~469s, gate defaults
   300/900s; historical M8 merged tree was 66 scripts, M7 tree was 64 scripts and M6 tree was 62 scripts; historical W2 M9 candidate-alone 67 scripts). Quick mode

@@ -9,12 +9,12 @@ self-hosted SSA, standalone seed, CTFE, serializer, and tooling work with
 explicit limits.
 
 Current integration branch is `v3-integ` at code/merge head
-`553c31efd0f36fae11ccd7fb66669a7eb0fbfb5d` (tree
-`99e51b8d97fea8790d0ccc2a79e655aa0bbd1496`), after lead accepted W3 CP5 #2 M10
-PASS (`v3/x64-cp5-verify` final `62412d0e42609a82ef7966dee441ec3947bb05d1`, proof
+`b64647e55149bba0c5c29e4371261854b45a9f43` (tree
+`85deabf33e878c66ac4b4ed0b6a4e01f32adc0a3`), after lead accepted W3 CP5 #2 M10
+PASS (`v3/x64-cp5-verify` final `a4ca5cbf41877656b3ba25af793d422c2ba873fb`, proof
 `v3/docs/XI_SSA_M10_PROOF.md` `STATUS=PASS`) and `--no-ff` merged
-`v3/x64-cp5-impl` candidate `35b660b6f4e58c6faa1c16bf004516400406c85e` (tree
-`a745b4047ca8e1b561991c2b5b11283513b66ce8`) plus the verifier branch, preserving
+`v3/x64-cp5-impl` candidate `5d6701c33ca38d6f28eff6f60314d27b717f1ed6` (tree
+`bf838f5471fce5c4c1fffedf026f4ab080c5800f`) plus the verifier branch, preserving
 candidate/verifier blobs; base `a7dbb4cae7afc914797cf0b51b96f325f33d1493` (tree
 `c080ad9cb3fbd5cd381919204eec5d463eff6435`); docs closeout is on top; org refs in
 `coord/lsremote_org.txt` (no push-state/count claim here). Historical post-M9
@@ -66,17 +66,23 @@ recover tolerated non-XI 1161/2428 lines `RECOVER_XI_SOURCE_UB_LOCATIONS=0`;
 optional ASan/repeat/determinism/stress/full `run.sh` not run. No hook-aware XI
 mcode/strict-zero-UB/default/speedup/C4/C5/unified/full-3.0 claim.
 
-CP5 #2 M10 S1 verified/merged scope (candidate `35b660b6` tree `a745b404`,
-relver `1798539969`, W3 exact-SHA PASS `62412d0e`, lead merge `553c31ef`):
+CP5 #2 M10 S1 W3-P1–P12-PASS/merged bounded scope (candidate `5d6701c3` tree `bf838f54`,
+relver `1798541828`, W3 exact-SHA PASS `a4ca5cbf`, lead merge `b64647e5`; tracker
+independent adversarial gate on the same exact SHA remains
+`GATE_VERDICT=NOT PASS / FINDINGS_BLOCK_S1_PLAN_GATE`):
 LXIR v5 + XIB1 format 3 sidecar `XICallSite` rows, opt-in
 `xi.jit.compile_callframe(f)` returning original function identity, on-demand
 preload, legacy APIs rejecting v5 callframe sidecars, official-recorder bridge
 for verified fixed-result `BC_CALL`, effect commit-once/resume, hook line/count
 parity, M2 pre-effect rejects, P1–P12 three-lane probes 73/73 candidate default
 and `-joff` (`COMPARE_STATUS=PASS probes=6 phases=12`), proof
-`v3/docs/XI_SSA_M10_PROOF.md` (`STATUS=PASS`). Residual gaps remain documented:
-runtime upvalue target mutation after compile still builds a callframe trace
-token 0; fixed-result calls with nresults 0/>1 reject token 16; string USETS
+`v3/docs/XI_SSA_M10_PROOF.md` (`STATUS=PASS`); W3 also re-ran legacy `xi_ssa_m5_diff`
+1928/0, `xi_ssa_preload` and `xi_ssa_m10` both modes, and lead ran full
+`test/v3/run.sh` 71x2=142 PASS on candidate `5d6701c3`. Residual gaps remain documented:
+runtime upvalue target mutation overwrite/re-entry (tracker `p30`/`p33` case1/`p34`)
+still builds/reuses traces with token 0 and parity/clean true, keeping tracker's
+adversarial gate `NOT PASS` as an open residual blocker (not waived for S2/default
+or broader runtime-target claim); fixed-result calls with nresults 0/>1 reject token 16; string USETS
 reject token 13; non-primitive USETV reject token 13; second sidecar rejects
 token 18; caller effect-row USET metadata absent; UBSan not passed; broader
 checkhook gate not run. No S2/default promotion/performance/C4/C5/unified IR/
@@ -98,8 +104,8 @@ plan and unfilled C4 template in `coord/x64/`). Current merged-tree counts are *
 `xi_ssa_m6_diff`, `xi_ssa_m7`, `xi_ssa_m7_diff`, `xi_ssa_m8`,
 `xi_ssa_m8_diff`, `xi_ssa_m9`, `xi_ssa_m9_diff`, `xi_ssa_postm9_fix`,
 `xi_ssa_postm9_fix_diff`, `xi_ssa_m10`) / quick 69 / default 142 / ASan 72×2=144
-(CP5 #2 M10 S1 candidate `35b660b6` + W3 exact-SHA PASS `62412d0e` + lead merge
-`553c31ef`; proof `v3/docs/XI_SSA_M10_PROOF.md` `STATUS=PASS`); historical
+(CP5 #2 M10 S1 candidate `5d6701c3` + W3 exact-SHA PASS `a4ca5cbf` + lead merge
+`b64647e5`; proof `v3/docs/XI_SSA_M10_PROOF.md` `STATUS=PASS`); historical
 post-M9 fix 70 scripts / xi 24 / quick 68 / default 140 / ASan 71×2=142;
 historical M9 merged counts remain 68 scripts / xi 22 / quick 66 / default 136 /
 ASan 69×2=138; historical W2 M9 candidate-alone 67/21/65/134/68×2=136 and
@@ -258,12 +264,14 @@ for f in v3/scripts/*.sh; do bash -n "$f" || exit 1; done
 sh -n v3/selfhost/run_tests.sh && sh -n test/v3/run.sh
 ```
 
-CP5 #2 M10 S1 verified/merged counts (merge `553c31ef`, tree `99e51b8d`; W2
-candidate `35b660b6`, W3 exact-SHA PASS `62412d0e`, base `a7dbb4ca`) are
+CP5 #2 M10 S1 W3-P1–P12-PASS/merged counts (merge `b64647e5`, tree `85deabf3`; tracker adversarial gate remains NOT PASS; W2
+candidate `5d6701c3`, W3 exact-SHA PASS `a4ca5cbf`, base `a7dbb4ca`) are
 **71 scripts** / xi 25 / quick 69 / default 142 invocations / ASan 72 files
 x2 = 144; the new verifier namespace `v3/verify_m10/`, verifier-owned proof
 `v3/docs/XI_SSA_M10_PROOF.md` (`STATUS=PASS`), candidate test
-`test/v3/xi_ssa_m10.lua`, and verifier harness are merged and verified.
+`test/v3/xi_ssa_m10.lua`, and verifier harness are merged for W3's bounded P1–P12
+gate; tracker adversarial gate remains `NOT PASS` (open runtime-target overwrite/
+re-entry residual blocker).
 Historical post-M9 correctness fix counts (merge `dc189f47`, tree `d5c1ba4a`;
 W2 candidate `75deb7cc`, W3 exact-SHA PASS `25aad098`, base `4b43a13d`) are
 70 scripts / xi 24 / quick 68 / default 140 invocations / ASan 71 files
@@ -281,7 +289,7 @@ results are recorded in `XI_SSA_POSTM9_FIX_PROOF.md`, `XI_SSA_M9_PROOF.md`,
 `XI_SSA_M8_PROOF.md`, `XI_SSA_M7_PROOF.md` and `XI_SSA_M6_PROOF.md`:
 
 - `test/v3/*.lua`: **71 scripts** (CP5 #2 M10 S1 merged/verified at
-  `553c31ef`; candidate/verifier `xi_ssa_m10.lua` + `v3/verify_m10/*`) =
+  `b64647e5`; candidate/verifier `xi_ssa_m10.lua` + `v3/verify_m10/*`) =
   syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
   ctfe 2, xi 25 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`,
   `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`,

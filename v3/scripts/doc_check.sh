@@ -47,7 +47,7 @@ section() { echo; echo "=== $* ==="; }
 # paths and ONLY when the actual file exactly matches this frozen M10 manifest
 # hash (or the post-M9 exact-supersession hash for paths unchanged by M10).
 M10_MANIFEST="$ROOT/v3/verify_m10/candidate_manifest.sha256"
-M10_MANIFEST_SHA=42d075964a205ba720737d466c21f5b25a8c3422269c3827b3ce92ecdc304c5a
+M10_MANIFEST_SHA=56f5c6e673557e036f30acfaad8e9514ed7c176658559fd0f46d54b0638e4a49
 M10_FROZEN_VALID=0
 declare -A M10_NEWHASH=()
 if [ ! -f "$M10_MANIFEST" ]; then
@@ -58,9 +58,9 @@ elif [ "$(sha256sum "$M10_MANIFEST" | awk '{print $1}')" != "$M10_MANIFEST_SHA" 
   fail_line "M10 verifier manifest SHA mismatch (must remain frozen)"
 elif ! grep -qx '# KIND=CANDIDATE' "$M10_MANIFEST" ||
      ! grep -qx '# STATUS=FROZEN' "$M10_MANIFEST" ||
-     ! grep -qx '# COMMIT=35b660b6f4e58c6faa1c16bf004516400406c85e' "$M10_MANIFEST" ||
-     ! grep -qx '# TREE=a745b4047ca8e1b561991c2b5b11283513b66ce8' "$M10_MANIFEST" ||
-     ! grep -qx '# RELVER=1798539969' "$M10_MANIFEST" ||
+     ! grep -qx '# COMMIT=5d6701c33ca38d6f28eff6f60314d27b717f1ed6' "$M10_MANIFEST" ||
+     ! grep -qx '# TREE=bf838f5471fce5c4c1fffedf026f4ab080c5800f' "$M10_MANIFEST" ||
+     ! grep -qx '# RELVER=1798541828' "$M10_MANIFEST" ||
      ! grep -qx '# BASE_PIN=a7dbb4cae7afc914797cf0b51b96f325f33d1493' "$M10_MANIFEST" ||
      ! grep -qx '# BASE_TREE_PIN=c080ad9cb3fbd5cd381919204eec5d463eff6435' "$M10_MANIFEST"; then
   fail_line "M10 verifier manifest header/pin mismatch"
@@ -672,7 +672,7 @@ fi
 # the frozen M10 manifest validation above.
 if [ -f "$ROOT/v3/docs/XI_SSA_M10_PROOF.md" ]; then
   m10_proof_sha=$(sha256sum "$ROOT/v3/docs/XI_SSA_M10_PROOF.md" | awk '{print $1}')
-  if [ "$m10_proof_sha" = "ee5e2534f09734a62eccee653e33748db0adab44c9668cfd9146ad6abb8b5fd9" ]; then
+  if [ "$m10_proof_sha" = "1a45fd28f03c5f47acc8f98e7380c2a463c9332493f98db35f04df9737cf1eee" ]; then
     echo "PASS M10 proof immutable SHA: v3/docs/XI_SSA_M10_PROOF.md"
   else
     fail_line "M10 proof immutable SHA mismatch: got=$m10_proof_sha"

@@ -136,9 +136,10 @@ Benchmark expected stdout: spectral-norm `0.361967397`, n-body
 `V3_CHECK_INTERNAL_BENCH=0` is the separation between correctness tests and
 the two internal microbenchmarks (they print timing-dependent output, so they
 are excluded from default-vs-`-joff` stdout equality together with
-`pattern_redos.lua`). The CP5 #2 M10 S1 verified/merged test set
-(merge `553c31ef` tree `99e51b8d`; W2 candidate `35b660b6`, W3 exact-SHA PASS
-`62412d0e`, base `a7dbb4ca`) has **71 scripts**:
+`pattern_redos.lua`). The CP5 #2 M10 S1 W3-P1–P12-PASS/merged test set
+(merge `b64647e5` tree `85deabf3`; W2 candidate `5d6701c3`, W3 exact-SHA PASS
+`a4ca5cbf`, base `a7dbb4ca`; tracker independent adversarial gate remains
+`NOT PASS` with open runtime-target overwrite/re-entry residual blocker) has **71 scripts**:
 (historical post-M9 correctness fix merge `dc189f47` tree `d5c1ba4a`; W2
 candidate `75deb7cc`, W3 PASS `25aad098`, base `4b43a13d` was 70 scripts:
 (the historical M9 merged integration tree `v3-integ` `a2b7c0db` tree `911e5f9e`;
@@ -263,8 +264,8 @@ Notes:
   `v3/selfhost/run_tests.sh` (including host-only tests; the supplied CI
   workflow sets `V3_ASAN_SKIP_SELFHOST=1` because the native gate already runs
   the slow ~469s suite). This resolves to 72 files x 2 modes (144 invocations/
-  static selector count for the CP5 #2 M10 S1 verified/merged tree `553c31ef`
-  tree `99e51b8d`; historical post-M9 fix tree `dc189f47`/`d5c1ba4a` resolved to
+  static selector count for the CP5 #2 M10 S1 W3-P1–P12-PASS/merged tree `b64647e5`
+  tree `85deabf3`; historical post-M9 fix tree `dc189f47`/`d5c1ba4a` resolved to
   71 files x 2 modes = 142; historical M9 merged integration tree `v3-integ`
   `a2b7c0db` tree `911e5f9e`, base `fc35335e` + frozen W2 `xi_ssa_m9.lua` +
   verifier `xi_ssa_m9_diff.lua`, W3 PASS `d1ffb97d` + lead merge/remote validation
