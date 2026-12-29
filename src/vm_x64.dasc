@@ -4919,6 +4919,27 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  mov BASE, L:RB->base
     |  mov KBASE, [PC-4+PC2PROTO(k)]
     |1:
+    if (op == BC_IFUNCF) {
+      |  mov L:RB, SAVE_L
+      |  mov L:RB->base, BASE
+      |  mov CARG1, L:RB
+      |.if not X64WIN
+      |  mov CARG2, BASE
+      |.endif
+      |  call extern lj_xi_m11_entry
+      |  test eax, eax
+      |  js >6
+      |  mov TMPRd, eax
+      |  mov L:RB, SAVE_L
+      |  mov BASE, L:RB->base
+      |  mov KBASE, [PC-4+PC2PROTO(k)]
+      |  lea PC, [PC+TMPR*4-4]
+      |  ins_next
+      |6:
+      |  mov L:RB, SAVE_L
+      |  mov BASE, L:RB->base
+      |  mov KBASE, [PC-4+PC2PROTO(k)]
+    }
     |.endif
     if (op == BC_JFUNCF) {
       |  movzx RDd, PC_RD

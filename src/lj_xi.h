@@ -270,6 +270,62 @@ typedef struct XICallFrameReq {
 */
 #define XI_F_M6_PARAM_STORE	2u
 #define XI_F_CALLFRAME		4u
+/* M11 runtime-only whole-function entry opt-in marker. Never serialized and
+** never trusted from a blob; only set in memory together with a live XIM11Meta
+** registry entry. Legacy v4/v5 verifier/API behavior is unchanged when clear.
+*/
+#define XI_F_M11_ENTRY		8u
+/* M11 verifier-only sidecar provenance allowance. Set in memory only after a
+** successful M11 compile/opt-in, never serialized and never trusted from a
+** blob. Successful preload clears XI_F_M11_ENTRY and its registry; this bit
+** may remain solely so the existing in-memory sidecar remains verifiable for
+** byte-identical re-dump. It never activates M11 entry execution.
+*/
+#define XI_F_M11_VERIFIED	16u
+
+/* -- M11-S1 verifier-derived per-frame execution metadata (runtime only). -- */
+#define XI_M11_META_MAGIC	0x4d31314du	/* "M11M" */
+#define XI_M11_MAX_DEFS		1024u
+#define XI_M11_MAX_PHIS		256u
+
+/* Conservative per-op pre-effect guard sets (derived/verified statically). */
+#define XI_M11_G_NUM		0x0001u	/* operands must be numbers */
+#define XI_M11_G_KEY		0x0002u	/* dynamic key primitive/non-NaN */
+#define XI_M11_G_TAB		0x0004u	/* base must be a table */
+#define XI_M11_G_META		0x0008u	/* table must have no metatable */
+#define XI_M11_G_EXIST		0x0010u	/* store target slot must already exist */
+#define XI_M11_G_PRIM		0x0020u	/* equality operands must be primitives */
+
+#define XI_M11_FX_NONE		0u
+#define XI_M11_FX_TABLE_STORE	1u	/* existing-slot raw write */
+#define XI_M11_FX_RETURN	2u		/* official bytecode RET resume */
+
+typedef struct XIM11OpMeta {
+  uint32_t srcpc;		/* exact source bytecode PC */
+  uint32_t resume_pc;		/* legal exact-PC pre-effect resume */
+  uint32_t commit_pc;		/* source PC after committed effect */
+  uint16_t guard_mask;		/* XI_M11_G_* verified pre-effect guards */
+  uint8_t effect_class;		/* XI_M11_FX_* */
+  uint8_t op;			/* mirrored XI_OP_* for fail-closed check */
+} XIM11OpMeta;
+
+typedef struct XIM11Meta {
+  uint32_t magic;		/* XI_M11_META_MAGIC */
+  uint32_t total_size;		/* allocation size for lj_mem_free */
+  uint32_t ninsns;		/* XIM11OpMeta[xi->ninsns] follows */
+  uint32_t ndefs;		/* <= XI_M11_MAX_DEFS */
+  uint32_t framesize;		/* <= 255 slot frame */
+  uint32_t numparams;
+  uint32_t nblocks;
+  uint32_t neffects;		/* committed effect ledger count */
+  uint32_t first_effect_commit_pc;
+  uint64_t live_mask[4];	/* conservative verified live-slot set */
+} XIM11Meta;
+
+static LJ_AINLINE XIM11OpMeta *xi_m11_ops(XIM11Meta *m)
+{
+  return (XIM11OpMeta *)((char *)m + sizeof(XIM11Meta));
+}
 
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
 {
@@ -333,6 +389,10 @@ LJ_FUNC int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 LJ_FUNC int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
 				    const XICallFrameReq *req, LXIR **out,
 				    char *err, size_t errsz);
+LJ_FUNC int lj_xi_compile_m11_proto(lua_State *L, GCproto *pt, LXIR **out,
+				    char *err, size_t errsz);
+LJ_FUNC int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+			     XIM11Meta *meta, char *err, size_t errsz);
 LJ_FUNC uint64_t lj_xi_proto_fingerprint(lua_State *L, GCproto *pt);
 LJ_FUNC int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			 char *err, size_t errsz);
@@ -358,6 +418,7 @@ LJ_FUNC void lj_xi_jit_trace_aborted(struct jit_State *J);
 LJ_FUNC void lj_xi_callframe_before_call(struct jit_State *J,
 					 uint32_t func, int32_t nargs);
 LJ_FUNC void lj_xi_callframe_entry_guard(lua_State *L, TValue *base);
+LJ_FUNC int lj_xi_m11_entry(lua_State *L, TValue *base);
 LUALIB_API int luaopen_jit_xi(lua_State *L);
 
 #endif
