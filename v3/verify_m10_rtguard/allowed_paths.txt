@@ -1,0 +1,14 @@
+src/lj_xi.h
+src/lj_xi.c
+src/lj_xi_lower.c
+src/lj_xi_ser.c
+src/lj_xi_jit.c
+src/lj_record.c
+src/lj_record.h
+src/lj_trace.c
+src/lj_snap.c
+src/lj_snap.h
+src/lj_jit.h
+src/lj_ir.h
+src/Makefile.dep
+src/vm_x64.dasc
