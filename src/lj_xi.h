@@ -14,7 +14,34 @@
 #include "lj_obj.h"
 
 #define LXIR_MAGIC		0x58495231u	/* "XIR1" */
-#define LXIR_VERSION		4u
+#define LXIR_VERSION_V4		4u
+#define LXIR_VERSION_V5		5u
+#define LXIR_VERSION		LXIR_VERSION_V4
+#define XI_NO_EFFECT_PC		0xffffffffu
+
+/* Explicit pre-effect reject tokens (never silent fallback/blacklist). */
+enum {
+  XI_CF_REJ_NONE = 0,
+  XI_CF_REJ_PROTO_FLAGS,
+  XI_CF_REJ_VARARG,
+  XI_CF_REJ_FFI,
+  XI_CF_REJ_CALLM,
+  XI_CF_REJ_CALLT,
+  XI_CF_REJ_TAILCALL,
+  XI_CF_REJ_METAMETHOD,
+  XI_CF_REJ_ALLOC,
+  XI_CF_REJ_WEAK_GC,
+  XI_CF_REJ_RECURSION,
+  XI_CF_REJ_STACK_OVERFLOW,
+  XI_CF_REJ_CLOSURE_SWAP,
+  XI_CF_REJ_UPVALUEJOIN,
+  XI_CF_REJ_NARGS_CHANGE,
+  XI_CF_REJ_MULTI_CALL,
+  XI_CF_REJ_SHAPE,
+  XI_CF_REJ_NOT_LOOP,
+  XI_CF_REJ_CALLEE_SIDECAR,
+  XI_CF_REJ_CALLEE_UNVERIFIED
+};
 
 /* Conservative M0/M1/M2 limits. */
 #define LXIR_MAX_BLOCKS		2048u
@@ -27,6 +54,7 @@
 #define LXIR_MAX_BCINS		32768u
 #define LXIR_MAX_OPARGS		131072u
 #define LXIR_MAX_LOOPS		4096u
+#define LXIR_MAX_CALLSITES	8u
 
 #define XI_NODEF		0xffffffffu
 #define XI_NOSLOT		0xffffu
@@ -181,11 +209,57 @@ typedef struct LXIR {
   uint32_t off_paramreq;	/* uint8_t[numparams] entry guard bits */
   uint32_t off_defslots;	/* XIDefSlot[ndefslots] def -> slot map */
   uint32_t off_loops;		/* XILoop[nloops] natural loop metadata */
+  uint32_t ncallsites;		/* v5 XICallSite rows; 0 for v4/callee */
+  uint32_t off_callsites;		/* XICallSite[ncallsites] (v5) */
 } LXIR;
 
 /* Entry parameter guard bits. */
 #define XI_PREQ_NUM	1u	/* parameter must be a Lua number */
 #define XI_PREQ_TAB	2u	/* parameter must be table with no metatable */
+
+/* v5 call-site sidecar row. Only integer metadata and a prototype
+** fingerprint are stored; no GC pointers or raw machine code are present.
+** Fixed-result single-level Lua calls only in S1 (nresults=1, nargs>=1).
+*/
+typedef struct XICallSite {
+  uint32_t call_srcpc;
+  uint32_t ret_srcpc;
+  uint32_t nresults;
+  uint32_t nargs;
+  uint32_t effect_class;
+  uint32_t effect_commit_pc;
+  uint32_t reject_token;
+  uint32_t callee_version;
+  uint32_t callee_flags;
+  uint32_t callee_sizebc;
+  uint32_t callee_sizekgc;
+  uint32_t callee_numparams;
+  uint32_t callee_framesize;
+  uint64_t callee_fp;
+  uint64_t caller_uv_hash;	/* opaque binding hash; no raw GC pointer */
+} XICallSite;
+
+#define XI_CF_FX_NONE		0u
+#define XI_CF_FX_TABLE_STORE	1u
+
+typedef struct XICallFrameReq {
+  uint32_t has_callsite;
+  uint32_t call_srcpc;
+  uint32_t ret_srcpc;
+  uint32_t nresults;
+  uint32_t nargs;
+  uint32_t effect_class;
+  uint32_t effect_commit_pc;
+  uint32_t reject_token;
+  uint32_t callee_version;
+  uint32_t callee_flags;
+  uint32_t callee_sizebc;
+  uint32_t callee_sizekgc;
+  uint32_t callee_numparams;
+  uint32_t callee_framesize;
+  uint64_t callee_fp;
+  uint64_t caller_uv_hash;
+} XICallFrameReq;
 
 /* LXIR flags (transient, recomputed on verify/deserialize; not serialized). */
 #define XI_F_JIT_ELIGIBLE	1u	/* closed M6 table-store scalar loop JIT shape */
@@ -194,6 +268,7 @@ typedef struct LXIR {
 ** any effect (safe original-bytecode fallback), and it is never serialized.
 */
 #define XI_F_M6_PARAM_STORE	2u
+#define XI_F_CALLFRAME		4u
 
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
 {
@@ -239,6 +314,14 @@ static LJ_AINLINE const XILoop *xi_loops(const LXIR *xi)
 {
   return (const XILoop *)((const char *)xi + xi->off_loops);
 }
+static LJ_AINLINE const XICallSite *xi_callsites(const LXIR *xi)
+{
+  return (const XICallSite *)((const char *)xi + xi->off_callsites);
+}
+static LJ_AINLINE int xi_is_callframe(const LXIR *xi)
+{
+  return xi && xi->version == LXIR_VERSION_V5;
+}
 
 #define proto_xi(pt)		mref((pt)->xi, LXIR)
 
@@ -246,6 +329,10 @@ LJ_FUNC void lj_xi_initproto(GCproto *pt);
 LJ_FUNC void lj_xi_free(global_State *g, GCproto *pt);
 LJ_FUNC int lj_xi_compile_proto(lua_State *L, GCproto *pt, LXIR **out,
 				char *err, size_t errsz);
+LJ_FUNC int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
+				    const XICallFrameReq *req, LXIR **out,
+				    char *err, size_t errsz);
+LJ_FUNC uint64_t lj_xi_proto_fingerprint(lua_State *L, GCproto *pt);
 LJ_FUNC int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			 char *err, size_t errsz);
 LJ_FUNC void lj_xi_update_flags(lua_State *L, GCproto *pt, LXIR *xi);
@@ -267,6 +354,8 @@ LJ_FUNC int lj_xi_jit_side_blocked(struct jit_State *J);
 LJ_FUNC int lj_xi_jit_root_blocked(struct jit_State *J);
 LJ_FUNC void lj_xi_jit_trace_stopped(struct jit_State *J);
 LJ_FUNC void lj_xi_jit_trace_aborted(struct jit_State *J);
+LJ_FUNC void lj_xi_callframe_before_call(struct jit_State *J,
+					 uint32_t func, int32_t nargs);
 LUALIB_API int luaopen_jit_xi(lua_State *L);
 
 #endif
