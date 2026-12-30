@@ -1,0 +1,9 @@
+src/lj_record.c
+src/lj_xi.h
+src/lj_xi.c
+src/lj_xi_lower.c
+src/lj_xi_ser.c
+src/lj_xi_jit.c
+src/vm_x64.dasc
+test/v3/xi_ssa_m13s1.lua
+v3/docs/XI_SSA_M13S1.md
