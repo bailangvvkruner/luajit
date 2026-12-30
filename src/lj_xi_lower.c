@@ -224,6 +224,7 @@ typedef struct LowerCtx {
   uint32_t total_insns;
   int failed;
   int m11;
+  int v6;
   const XICallFrameReq *cfreq;
 } LowerCtx;
 
@@ -467,6 +468,43 @@ static int xi_op_supported(BCOp op)
   }
 }
 
+/* V6 M12-S2 accepts only the existing non-allocating pure subset plus the
+** guarded LEN/CAT fast paths. Allocation, table stores, calls, upvalue stores
+** and other effect paths are rejected fail-closed before any effect.
+*/
+static int xi_op_supported_v6(BCOp op)
+{
+  switch (op) {
+  case BC_MOV: case BC_NOT: case BC_UNM:
+  case BC_KSHORT: case BC_KNUM: case BC_KPRI: case BC_KNIL:
+  case BC_KSTR:
+  case BC_UGET:
+  case BC_TGETV: case BC_TGETS: case BC_TGETB:
+  case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN:
+  case BC_MODVN:
+  case BC_ADDNV: case BC_SUBNV: case BC_MULNV: case BC_DIVNV:
+  case BC_MODNV:
+  case BC_ADDVV: case BC_SUBVV: case BC_MULVV: case BC_DIVVV:
+  case BC_MODVV:
+  case BC_LOOP: case BC_JMP:
+  case BC_RET: case BC_RET0: case BC_RET1:
+  case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
+  case BC_ISEQV: case BC_ISNEV: case BC_ISEQS: case BC_ISNES:
+  case BC_ISEQN: case BC_ISNEN:
+  case BC_ISEQP: case BC_ISNEP:
+  case BC_IST: case BC_ISF: case BC_ISTC: case BC_ISFC:
+  case BC_LEN: case BC_CAT:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int xi_op_allowed(LowerCtx *c, BCOp op)
+{
+  return c->v6 ? xi_op_supported_v6(op) : xi_op_supported(op);
+}
+
 static int xi_jmp_target(LowerCtx *c, uint32_t pc, uint32_t *out)
 {
   int64_t t = (int64_t)pc + 1 + (int64_t)bc_j(c->bc[pc]);
@@ -530,6 +568,11 @@ static int xi_validate_data(LowerCtx *c, uint32_t pc, BCIns ins)
       return 0;
     }
     return xi_check_slot(c, a);
+  case BC_LEN:
+    return xi_check_slot(c, a) && xi_check_slot(c, d);
+  case BC_CAT:
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_check_slot(c, cc) && b < cc;
   case BC_USETV:
     if (a >= c->pt->sizeuv) {
       xierr(c->err, c->errsz, "upvalue index out of range");
@@ -762,6 +805,28 @@ static int xi_lower_data(LowerCtx *c, uint32_t b, uint32_t pc)
 		 df, pc)) return 0;
     xi_set_defslot(c, def, a, 1);
     return xi_set_slot(c, a, def);
+  case BC_LEN:
+    def = xi_new_def(c);
+    if (def == XI_NODEF) return 0;
+    if (!xi_emit(c, b, XI_OP_LEN, def, c->current_def[df], df, 0, pc))
+      return 0;
+    xi_set_defslot(c, def, a, 1);
+    return xi_set_slot(c, a, def);
+  case BC_CAT: {
+    uint32_t n = cf - bf + 1u, k, first = c->opargs.n;
+    for (k = 0; k < n; k++) {
+      uint32_t *p = (uint32_t *)xivec_push(c->L, &c->opargs,
+					   LXIR_MAX_OPARGS, c->err, c->errsz);
+      if (!p) { c->failed = 1; return 0; }
+      *p = c->current_def[bf + k];
+    }
+    def = xi_new_def(c);
+    if (def == XI_NODEF) return 0;
+    if (!xi_emit(c, b, XI_OP_CAT, def, first, bf, n, pc))
+      return 0;
+    xi_set_defslot(c, def, a, 1);
+    return xi_set_slot(c, a, def);
+    }
   case BC_USETV: case BC_USETN: case BC_USETP: {
     uint32_t val;
     if (op == BC_USETV) {
@@ -4024,6 +4089,7 @@ static uint32_t xi_expected_flags(lua_State *L, GCproto *pt, const LXIR *xi)
 {
   uint32_t flags;
   if (xi->version == LXIR_VERSION_V5) return XI_F_CALLFRAME;
+  if (xi->version == LXIR_VERSION_V6) return 0u;
   if (!xi_compute_eligibility(L, pt, xi)) return 0;
   flags = XI_F_JIT_ELIGIBLE;
   if (xi_uses_param_store(L, xi)) flags |= XI_F_M6_PARAM_STORE;
@@ -4032,12 +4098,14 @@ static uint32_t xi_expected_flags(lua_State *L, GCproto *pt, const LXIR *xi)
 
 void lj_xi_update_flags(lua_State *L, GCproto *pt, LXIR *xi)
 {
-  uint32_t m;
+  uint32_t m = 0;
   if (!L || !pt || !xi) return;
-  m = xi->flags & (XI_F_M11_ENTRY | XI_F_M11_VERIFIED |
-		   XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED |
-		   XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED);
-  if (xi->version != LXIR_VERSION_V4) m = 0;
+  if (xi->version == LXIR_VERSION_V4)
+    m = xi->flags & (XI_F_M11_ENTRY | XI_F_M11_VERIFIED |
+		     XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED |
+		     XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED);
+  else if (xi->version == LXIR_VERSION_V6)
+    m = xi->flags & (XI_F_M12S2_ENTRY | XI_F_M12S2_VERIFIED);
   xi->flags = xi_expected_flags(L, pt, xi) | m;
 }
 
@@ -4115,7 +4183,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xi = (LXIR *)lj_mem_new(L, (GCSize)total);
   memset(xi, 0, total);
   xi->magic = LXIR_MAGIC;
-  xi->version = req ? LXIR_VERSION_V5 : LXIR_VERSION;
+  xi->version = req ? LXIR_VERSION_V5 :
+		 (c->v6 ? LXIR_VERSION_V6 : LXIR_VERSION);
   xi->flags = 0;
   xi->size = (uint32_t)total;
   xi->numparams = c->nparams;
@@ -4200,7 +4269,7 @@ static int xi_pack(LowerCtx *c, LXIR **out)
     char reqerr[128];
     if (!xi_compute_param_reqs(L, xi, xi_paramreq_mut(xi),
 			       reqerr, sizeof(reqerr),
-			       c->m11 == 2 || c->m11 == 3)) {
+			       c->m11 == 2 || c->m11 == 3 || c->v6)) {
       lj_mem_free(G(L), xi, total);
       lower_seterr(c, reqerr[0] ? reqerr : "XI parameter guard analysis failed");
       return 0;
@@ -4279,7 +4348,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   xi->flags = xi_expected_flags(L, c->pt, xi) |
 	      (c->m11 == 1 ? (XI_F_M11_ENTRY | XI_F_M11_VERIFIED) :
 	       c->m11 == 2 ? (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED) :
-	       c->m11 == 3 ? (XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED) : 0);
+	       c->m11 == 3 ? (XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED) :
+	       c->m11 == 4 ? 0u : 0);
   if (!lj_xi_verify(L, c->pt, xi, verr, sizeof(verr))) {
     lj_mem_free(G(L), xi, total);
     {
@@ -4323,6 +4393,7 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
   memset(&c, 0, sizeof(c));
   c.L = L; c.pt = pt; c.err = err; c.errsz = errsz; c.cfreq = req;
   c.m11 = m11;
+  c.v6 = (m11 == 4);
   xivec_init(&c.phis, sizeof(TPhi));
   xivec_init(&c.phiargs, sizeof(uint32_t));
   xivec_init(&c.consts, sizeof(XIConst));
@@ -4331,7 +4402,8 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
   xivec_init(&c.undo, sizeof(TUndo));
   xivec_init(&bcblocks, sizeof(FBlock));
   if (!pt) { xierr(err, errsz, "invalid prototype"); return 0; }
-  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI)) {
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI) ||
+      (c.v6 && (pt->flags & (PROTO_NOJIT|PROTO_ILOOP)))) {
     xierr(err, errsz, "prototype has unsupported flags");
     return 0;
   }
@@ -4374,7 +4446,7 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
   /* Pass A: validate opcodes and paired JMP structure. */
   for (pc = 1; pc < nbc; ) {
     BCOp op = bc_op(bc[pc]);
-    if (!xi_op_supported(op) &&
+    if (!xi_op_allowed(&c, op) &&
 	!(c.cfreq && (op == BC_USETV || op == BC_USETN ||
 		      op == BC_USETP))) {
       xierr(err, errsz, "unsupported bytecode opcode");
@@ -4449,7 +4521,7 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
       pc++;
     } else if (bc_isret(op)) {
       pc++;
-    } else if (op == BC_LOOP || xi_op_supported(op) ||
+    } else if (op == BC_LOOP || xi_op_allowed(&c, op) ||
 	       (c.cfreq && (op == BC_USETV || op == BC_USETN ||
 			    op == BC_USETP))) {
       pc++;
@@ -4696,6 +4768,7 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
 		   op == BC_KSHORT || op == BC_KPRI || op == BC_KNUM ||
 		   op == BC_KSTR || op == BC_TNEW || op == BC_TDUP ||
 		   op == BC_TGETV || op == BC_TGETS || op == BC_TGETB ||
+		   op == BC_LEN || op == BC_CAT ||
 		   (op >= BC_ADDVN && op <= BC_MODVV)) {
 	  if (a >= nslots) { xierr(err, errsz, "bad write slot"); goto done; }
 	  wmask[(size_t)i*wordslots + a/64] |= (uint64_t)1 << (a%64);
@@ -4896,6 +4969,12 @@ int lj_xi_compile_m12s1_proto(lua_State *L, GCproto *pt, LXIR **out,
 				      char *err, size_t errsz)
 {
   return xi_compile_proto_ex(L, pt, out, err, errsz, NULL, 3);
+}
+
+int lj_xi_compile_m12s2_proto(lua_State *L, GCproto *pt, LXIR **out,
+				      char *err, size_t errsz)
+{
+  return xi_compile_proto_ex(L, pt, out, err, errsz, NULL, 4);
 }
 
 int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
@@ -5179,10 +5258,16 @@ static int xi_v_layout(VerifyCtx *v)
   if (!xi) return xi_vfail(v, "null XI IR");
   if (!v->pt) return xi_vfail(v, "null prototype");
   if (xi->magic != LXIR_MAGIC) return xi_vfail(v, "bad XI magic");
-  if (xi->version != LXIR_VERSION_V4 && xi->version != LXIR_VERSION_V5)
+  if (xi->version != LXIR_VERSION_V4 && xi->version != LXIR_VERSION_V5 &&
+      xi->version != LXIR_VERSION_V6)
     return xi_vfail(v, "bad XI version");
   if (xi->version == LXIR_VERSION_V5) {
     if (xi->flags & ~XI_F_CALLFRAME) return xi_vfail(v, "bad XI flags");
+  } else if (xi->version == LXIR_VERSION_V6) {
+    if (xi->flags & ~(XI_F_M12S2_ENTRY|XI_F_M12S2_VERIFIED))
+      return xi_vfail(v, "bad XI flags");
+    if (xi->off_callsites != 0)
+      return xi_vfail(v, "bad callsites offset");
   } else if (xi->flags & ~(XI_F_JIT_ELIGIBLE|XI_F_M6_PARAM_STORE|
 			    XI_F_M11_ENTRY|XI_F_M11_VERIFIED|
 			    XI_F_M11S2_ENTRY|XI_F_M11S2_VERIFIED|
@@ -5484,6 +5569,19 @@ static int xi_v_expected_defslot(VerifyCtx *v, const XIInsn *in,
     *slot = XI_NOSLOT; *nslots = 0;
     return 1;
     }
+  case XI_OP_LEN:
+    if (bcop == BC_LEN && a < xi->framesize && bc_d(ins) == in->b) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad LEN source opcode"; return 0;
+  case XI_OP_CAT: {
+    uint32_t b = bc_b(ins), c = bc_c(ins);
+    if (bcop == BC_CAT && a < xi->framesize && b == in->b && c >= b &&
+        (uint64_t)c - (uint64_t)b + 1u == (uint64_t)in->imm) {
+      *slot = a; *nslots = 1; return 1;
+    }
+    *msg = "bad CAT source opcode"; return 0;
+    }
   case XI_OP_TNEW:
     if (bcop == BC_TNEW && a < xi->framesize) {
       *slot = a; *nslots = 1; return 1;
@@ -5559,7 +5657,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   if (err && errsz) err[0] = '\0';
   if (!pt) return xi_vfail(&v, "null prototype");
   if (!xi_v_layout(&v)) return 0;
-  s2 = (xi->flags & (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED |
+  s2 = xi->version == LXIR_VERSION_V6 ||
+       (xi->flags & (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED |
 		     XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED)) != 0;
   n = xi->nblocks;
   ndefs = xi->ndefs;
@@ -5769,6 +5868,19 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 		     op == XI_OP_TSETB);
       if (op >= XI_OP__MAX)
 	do { xi_vfail(&v, "unknown XI opcode"); goto done; } while (0);
+      if (xi->version != LXIR_VERSION_V6 &&
+	  (op == XI_OP_LEN || op == XI_OP_CAT))
+	do { xi_vfail(&v, "v6-only XI opcode"); goto done; } while (0);
+      if (xi->version == LXIR_VERSION_V6) {
+	switch (op) {
+	case XI_OP_TNEW: case XI_OP_TDUP:
+	case XI_OP_TSETV: case XI_OP_TSETS: case XI_OP_TSETB:
+	case XI_OP_SETUPVAL: case XI_OP_CALL:
+	  do { xi_vfail(&v, "v6 out-of-contract effect opcode"); goto done; } while (0);
+	default:
+	  break;
+	}
+      }
       if (in->srcpc >= xi->proto_sizebc)
 	do { xi_vfail(&v, "source map pc out of range"); goto done; } while (0);
       if (j+1 == b->ninsns) {
@@ -5925,6 +6037,27 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	  if (in->imm > 0xffu)
 	    do { xi_vfail(&v, "bad table read byte key"); goto done; } while (0);
 	  break;
+	case XI_OP_LEN:
+	  if (in->a >= ndefs || in->b >= xi->framesize || in->imm != 0)
+	    do { xi_vfail(&v, "LEN operand/register out of range"); goto done; } while (0);
+	  if (in->a == in->def)
+	    do { xi_vfail(&v, "LEN self-use operand"); goto done; } while (0);
+	  break;
+	case XI_OP_CAT: {
+	  uint32_t ak;
+	  if (in->a > xi->nopargs ||
+	      (uint64_t)in->a + in->imm > xi->nopargs ||
+	      in->imm < 2u || in->imm > xi->framesize ||
+	      in->b >= xi->framesize ||
+	      (uint64_t)in->b + in->imm > xi->framesize)
+	    do { xi_vfail(&v, "CAT operand range invalid"); goto done; } while (0);
+	  for (ak = 0; ak < in->imm; ak++) {
+	    uint32_t ad = v.opargs[in->a + ak];
+	    if (ad >= ndefs || ad == in->def)
+	      do { xi_vfail(&v, "CAT operand def invalid/self-use"); goto done; } while (0);
+	  }
+	  break;
+	  }
 	default:
 	  do { xi_vfail(&v, "unexpected non-terminator opcode"); goto done; } while (0);
 	}
@@ -5967,6 +6100,36 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	d = in->def;
 	if (ds[d].slot != eslot || ds[d].nslots != en)
 	  do { xi_vfail(&v, "def slot metadata mismatch"); goto done; } while (0);
+      }
+    }
+    /* LEN/CAT operands must be materialized at their exact bytecode source
+    ** register slots before the guard/fast path is entered. */
+    for (i = 0; i < n; i++) {
+      const XIBlock *bl = &v.blocks[i];
+      for (j = 0; j < bl->ninsns; j++) {
+	const XIInsn *in = &v.insns[bl->first_insn + j];
+	if (in->op == XI_OP_LEN) {
+	  const XIDefSlot *src;
+	  if (in->a >= ndefs ||
+	      (src = &ds[in->a])->nslots == 0 || src->slot >= xi->framesize ||
+	      src->nslots > xi->framesize - src->slot ||
+	      in->b < src->slot ||
+	      (uint64_t)in->b >= (uint64_t)src->slot + src->nslots)
+	    do { xi_vfail(&v, "LEN source def slot coverage"); goto done; } while (0);
+	} else if (in->op == XI_OP_CAT) {
+	  uint32_t ak;
+	  for (ak = 0; ak < in->imm; ak++) {
+	    uint32_t ad = v.opargs[in->a + ak];
+	    const XIDefSlot *src;
+	    uint32_t reg = in->b + ak;
+	    if (ad >= ndefs ||
+		(src = &ds[ad])->nslots == 0 || src->slot >= xi->framesize ||
+		src->nslots > xi->framesize - src->slot ||
+		reg < src->slot ||
+		(uint64_t)reg >= (uint64_t)src->slot + src->nslots)
+	      do { xi_vfail(&v, "CAT operand def slot coverage"); goto done; } while (0);
+	  }
+	}
       }
     }
   }
@@ -6050,11 +6213,19 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
             do { xi_vfail(&v, "RETN operand def does not dominate use"); goto done; } while (0);
         }
         continue;
+      } else if (op == XI_OP_CAT) {
+	uint32_t ak;
+	for (ak = 0; ak < in->imm; ak++) {
+	  uint32_t ad = v.opargs[in->a + ak];
+	  if (!XI_DOM((uint32_t)owner[ad], i))
+	    do { xi_vfail(&v, "CAT operand def does not dominate use"); goto done; } while (0);
+	}
+	continue;
       }
       uint32_t uses[3]; uint32_t nu = 0, k;
       if (op == XI_OP_MOV || op == XI_OP_UNM || op == XI_OP_NOT ||
 	  op == XI_OP_BRTRUE || op == XI_OP_BRFALSE ||
-	  op == XI_OP_RET1) {
+	  op == XI_OP_RET1 || op == XI_OP_LEN) {
 	uses[nu++] = in->a;
       } else if (op >= XI_OP_ADD && op <= XI_OP_GE) {
 	uses[nu++] = in->a; uses[nu++] = in->b;
@@ -6251,7 +6422,10 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	  nt = XI_T_ANY; break;
 	case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
 	case XI_OP_DIV: case XI_OP_MOD: case XI_OP_UNM:
+	case XI_OP_LEN:
 	  nt = XI_T_NUM; break;
+	case XI_OP_CAT:
+	  nt = XI_T_STR; break;
 	case XI_OP_EQ: case XI_OP_NE: case XI_OP_LT:
 	case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
 	case XI_OP_NOT:
@@ -6327,6 +6501,20 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 	  if ((dtype[in->a] & XI_T_NUM) == 0 ||
 	      dtype[in->def] != XI_T_NUM)
 	    do { xi_vfail(&v, "bad UNM operand type"); goto done; } while (0);
+	} else if (op == XI_OP_LEN) {
+	  if (dtype[in->a] == 0 || dtype[in->a] == XI_T_OTH ||
+	      dtype[in->def] != XI_T_NUM)
+	    do { xi_vfail(&v, "bad LEN operand/result type"); goto done; } while (0);
+	} else if (op == XI_OP_CAT) {
+	  uint32_t ak;
+	  if (dtype[in->def] != XI_T_STR)
+	    do { xi_vfail(&v, "bad CAT result type"); goto done; } while (0);
+	  for (ak = 0; ak < in->imm; ak++) {
+	    uint32_t ad = v.opargs[in->a + ak];
+	    uint8_t t = ad < ndefs ? dtype[ad] : 0;
+	    if (t == 0 || (t & (XI_T_NUM|XI_T_STR)) == 0)
+	      do { xi_vfail(&v, "bad CAT operand type"); goto done; } while (0);
+	  }
 	} else if (op == XI_OP_LT || op == XI_OP_LE ||
 		   op == XI_OP_GT || op == XI_OP_GE) {
 	  if (s2) {
@@ -6356,7 +6544,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   {
     uint32_t flags = xi->flags & ~(XI_F_M11_ENTRY | XI_F_M11_VERIFIED |
 				   XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED |
-				   XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED);
+				   XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED |
+				   XI_F_M12S2_ENTRY | XI_F_M12S2_VERIFIED);
     if (flags != 0 && flags != xi_expected_flags(L, pt, xi))
       do { xi_vfail(&v, "bad JIT eligibility flag"); goto done; } while (0);
   }
@@ -6954,6 +7143,302 @@ int lj_xi_m12s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
       return 0;
     bad_meta:
       xierr(err, errsz, "M12 operand/instruction metadata invalid");
+      return 0;
+    }
+  }
+  meta->neffects = neffects;
+  meta->first_effect_commit_pc = first_commit;
+  return 1;
+}
+
+/* -- M12-S2 v6 verifier-derived metadata ------------------------------ */
+
+static int xi_m12s2_derive_op_admitted(uint32_t op)
+{
+  switch (op) {
+  case XI_OP_PARAM: case XI_OP_CONST:
+  case XI_OP_MOV: case XI_OP_NOT: case XI_OP_UNM:
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD:
+  case XI_OP_EQ: case XI_OP_NE:
+  case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+  case XI_OP_BR: case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+  case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB:
+  case XI_OP_GETUPVAL:
+  case XI_OP_LEN: case XI_OP_CAT:
+  case XI_OP_RET0: case XI_OP_RET1: case XI_OP_RETN:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static uint16_t xi_m12s2_derive_guard(uint32_t op)
+{
+  switch (op) {
+  case XI_OP_TGETV:
+    return XI_M12S2_G_TAB|XI_M12S2_G_META|XI_M12S2_G_KEY|XI_M12S2_G_STRKEY;
+  case XI_OP_TGETS:
+    return XI_M12S2_G_TAB|XI_M12S2_G_META|XI_M12S2_G_STR;
+  case XI_OP_TGETB:
+    return XI_M12S2_G_TAB|XI_M12S2_G_META;
+  case XI_OP_GETUPVAL:
+    return XI_M12S2_G_UPVAL;
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD:
+  case XI_OP_UNM:
+    return XI_M12S2_G_NUM;
+  case XI_OP_EQ: case XI_OP_NE:
+    return XI_M12S2_G_PRIM;
+  case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+    return XI_M12S2_G_NUM|XI_M12S2_G_STRCMP;
+  case XI_OP_LEN:
+    return XI_M12S2_G_LEN;
+  case XI_OP_CAT:
+    return XI_M12S2_G_CAT;
+  default:
+    return 0;
+  }
+}
+
+static int xi_m12s2_derive_covers(const LXIR *xi, uint32_t def, uint32_t reg)
+{
+  const XIDefSlot *ds;
+  if (!xi || def >= xi->ndefs || def >= xi->ndefslots) return 0;
+  ds = &xi_defslots(xi)[def];
+  if (ds->nslots == 0 || ds->slot >= xi->framesize ||
+      ds->nslots > xi->framesize - ds->slot)
+    return 0;
+  return reg >= ds->slot &&
+	 (uint64_t)reg < (uint64_t)ds->slot + (uint64_t)ds->nslots;
+}
+
+int lj_xi_m12s2_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+		       XIM12S2Meta *meta, char *err, size_t errsz)
+{
+  const XIBlock *blocks;
+  const XIInsn *insns;
+  const XIConst *consts;
+  const uint32_t *opargs;
+  XIM12S2OpMeta *ops;
+  uint32_t i, s, neffects = 0, first_commit = XI_NO_EFFECT_PC;
+  if (err && errsz) err[0] = '\0';
+  if (!L || !pt || !xi || !meta) {
+    xierr(err, errsz, "M12-S2 metadata arguments invalid");
+    return 0;
+  }
+  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION_V6 ||
+      xi->ncallsites != 0 || xi->size < sizeof(LXIR) ||
+      (xi->flags & ~(XI_F_M12S2_ENTRY|XI_F_M12S2_VERIFIED)) != 0) {
+    xierr(err, errsz, "M12-S2 requires verified v6 LXIR");
+    return 0;
+  }
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
+		   PROTO_NOJIT|PROTO_ILOOP)) {
+    xierr(err, errsz, "M12-S2 prototype has unsupported flags");
+    return 0;
+  }
+  if (xi->ndefs > XI_M12S2_MAX_DEFS || xi->framesize > 255 ||
+      xi->framesize < xi->numparams || xi->ninsns > LXIR_MAX_INSNS ||
+      xi->proto_sizebc != (uint32_t)pt->sizebc ||
+      xi->proto_sizekgc != (uint32_t)pt->sizekgc ||
+      xi->numparams != (uint32_t)pt->numparams ||
+      xi->framesize != (uint32_t)pt->framesize) {
+    xierr(err, errsz, "M12-S2 frame/def limit or prototype mismatch");
+    return 0;
+  }
+  blocks = xi_blocks(xi);
+  insns = xi_insns(xi);
+  consts = xi_consts(xi);
+  opargs = xi_opargs(xi);
+  meta->magic = XI_M12S2_META_MAGIC;
+  meta->ninsns = xi->ninsns;
+  meta->ndefs = xi->ndefs;
+  meta->framesize = xi->framesize;
+  meta->numparams = xi->numparams;
+  meta->nblocks = xi->nblocks;
+  meta->neffects = 0;
+  meta->first_effect_commit_pc = XI_NO_EFFECT_PC;
+  meta->live_mask[0] = meta->live_mask[1] = 0;
+  meta->live_mask[2] = meta->live_mask[3] = 0;
+  for (s = 0; s < xi->framesize && s < 256; s++)
+    meta->live_mask[s >> 6] |= (uint64_t)1 << (s & 63);
+  ops = xi_m12s2_ops(meta);
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t j;
+    if (bl->first_insn > xi->ninsns ||
+	bl->ninsns > xi->ninsns - bl->first_insn) {
+      xierr(err, errsz, "M12-S2 block instruction range invalid");
+      return 0;
+    }
+    if (bl->nphis > XI_M12S2_MAX_PHIS) {
+      xierr(err, errsz, "M12-S2 block PHI count exceeds runtime limit");
+      return 0;
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      XIM12S2OpMeta *om = &ops[bl->first_insn + j];
+      BCIns norm_ins;
+      BCOp bcop_op;
+      uint16_t guards;
+      uint8_t fx = XI_M12S2_FX_NONE;
+      uint32_t commit = XI_NO_EFFECT_PC;
+      uint32_t resume;
+      if (in->srcpc >= xi->proto_sizebc) {
+	xierr(err, errsz, "M12-S2 source pc out of range");
+	return 0;
+      }
+      if (!xi_m12s2_derive_op_admitted(in->op)) {
+	xierr(err, errsz, "M12-S2 unsupported/effect opcode");
+	return 0;
+      }
+      norm_ins = lj_xi_norm_bc(L, pt, in->srcpc);
+      bcop_op = bc_op(norm_ins);
+      guards = xi_m12s2_derive_guard(in->op);
+      resume = in->srcpc;
+      switch (in->op) {
+      case XI_OP_PARAM:
+	if (in->def >= xi->ndefs || in->imm >= xi->numparams ||
+	    !xi_m12_derive_slot_ok(xi, in->def, in->imm))
+	  goto bad_meta;
+	break;
+      case XI_OP_CONST:
+	if (in->def >= xi->ndefs || in->imm >= xi->nconsts) goto bad_meta;
+	if (consts[in->imm].tag == XI_C_STR) {
+	  if (!xi_m11_derive_str_ok(pt, consts[in->imm].idx)) goto bad_meta;
+	} else if (consts[in->imm].tag != XI_C_NIL &&
+		   consts[in->imm].tag != XI_C_FALSE &&
+		   consts[in->imm].tag != XI_C_TRUE &&
+		   consts[in->imm].tag != XI_C_NUM) {
+	  goto bad_meta;
+	}
+	break;
+      case XI_OP_MOV: case XI_OP_NOT: case XI_OP_UNM:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_TGETV:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs || in->srcpc == 0 || bcop_op != BC_TGETV)
+	  goto bad_meta;
+	if (!xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	break;
+      case XI_OP_TGETS:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->srcpc == 0 || bcop_op != BC_TGETS ||
+	    !xi_m11_derive_str_ok(pt, in->imm) ||
+	    in->imm != bc_c(norm_ins)) goto bad_meta;
+	if (!xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	break;
+      case XI_OP_TGETB:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->srcpc == 0 || bcop_op != BC_TGETB ||
+	    in->imm > 0xffu || in->imm != bc_c(norm_ins)) goto bad_meta;
+	if (!xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	break;
+      case XI_OP_GETUPVAL:
+	if (in->def >= xi->ndefs || in->imm >= (uint32_t)pt->sizeuv ||
+	    in->a != XI_NODEF || in->b != XI_NODEF || bcop_op != BC_UGET ||
+	    !xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	break;
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+      case XI_OP_EQ: case XI_OP_NE:
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_BR:
+	if (in->def != XI_NODEF) goto bad_meta;
+	break;
+      case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+	if (in->def != XI_NODEF || in->a >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_LEN:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->framesize || in->imm != 0 ||
+	    in->a == in->def || in->srcpc == 0 || bcop_op != BC_LEN ||
+	    bc_d(norm_ins) != in->b || bc_a(norm_ins) >= xi->framesize ||
+	    !xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)) ||
+	    !xi_m12s2_derive_covers(xi, in->a, in->b))
+	  goto bad_meta;
+	break;
+      case XI_OP_CAT: {
+	uint32_t ak;
+	uint32_t b = bc_b(norm_ins), c = bc_c(norm_ins);
+	if (in->def >= xi->ndefs || in->a > xi->nopargs ||
+	    (uint64_t)in->a + in->imm > xi->nopargs ||
+	    in->imm < 2u || in->imm > xi->framesize ||
+	    in->b >= xi->framesize ||
+	    (uint64_t)in->b + in->imm > xi->framesize ||
+	    in->srcpc == 0 || bcop_op != BC_CAT || b != in->b ||
+	    c < in->b || (uint64_t)c - (uint64_t)in->b + 1u != in->imm ||
+	    bc_a(norm_ins) >= xi->framesize ||
+	    !xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	for (ak = 0; ak < in->imm; ak++) {
+	  uint32_t ad = opargs[in->a + ak];
+	  if (ad >= xi->ndefs || ad == in->def ||
+	      !xi_m12s2_derive_covers(xi, ad, in->b + ak))
+	    goto bad_meta;
+	}
+	fx = XI_M12S2_FX_CAT;
+	if (in->srcpc + 1 >= xi->proto_sizebc) goto bad_commit;
+	commit = in->srcpc + 1;
+	break;
+	}
+      case XI_OP_RET0:
+	if (in->def != XI_NODEF || bcop_op != BC_RET0 || in->srcpc == 0)
+	  goto bad_ret;
+	fx = XI_M12S2_FX_RETURN;
+	commit = in->srcpc;
+	break;
+      case XI_OP_RET1:
+	if (in->def != XI_NODEF || in->a >= xi->ndefs ||
+	    bcop_op != BC_RET1 || in->srcpc == 0) goto bad_ret;
+	fx = XI_M12S2_FX_RETURN;
+	commit = in->srcpc;
+	break;
+      case XI_OP_RETN: {
+	uint32_t ak;
+	if (in->def != XI_NODEF || in->b != XI_NODEF ||
+	    in->imm < 2 || in->imm > 256 || in->imm > xi->framesize ||
+	    in->a > xi->nopargs ||
+	    (uint64_t)in->a + in->imm > xi->nopargs ||
+	    bcop_op != BC_RET || in->srcpc == 0) goto bad_ret;
+	for (ak = 0; ak < in->imm; ak++) {
+	  if (opargs[in->a + ak] >= xi->ndefs) goto bad_ret;
+	}
+	fx = XI_M12S2_FX_RETURN;
+	commit = in->srcpc;
+	break;
+	}
+      default:
+	goto bad_meta;
+      }
+      om->srcpc = in->srcpc;
+      om->resume_pc = resume;
+      om->commit_pc = commit;
+      om->guard_mask = guards;
+      om->effect_class = fx;
+      om->op = (uint8_t)in->op;
+      if (fx == XI_M12S2_FX_CAT) {
+	if (neffects == 0 || commit < first_commit) first_commit = commit;
+	neffects++;
+      }
+      continue;
+    bad_commit:
+      xierr(err, errsz, "M12-S2 effect has no legal commit pc");
+      return 0;
+    bad_ret:
+      xierr(err, errsz, "M12-S2 return source-PC mapping invalid");
+      return 0;
+    bad_meta:
+      xierr(err, errsz, "M12-S2 operand/instruction metadata invalid");
       return 0;
     }
   }

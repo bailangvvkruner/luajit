@@ -24,6 +24,7 @@
 #define XI_SER_MAGIC		0x31424958u	/* "XIB1" */
 #define XI_SER_FORMAT_V4	2u
 #define XI_SER_FORMAT_V5	3u
+#define XI_SER_FORMAT_V6	4u
 #define XI_SER_HEADER_SIZE	48u
 #define XI_CALLSITE_SER_SIZE	68u
 
@@ -451,7 +452,12 @@ static uint64_t rd_u64(XIRd *r)
 
 static uint32_t xi_ser_payload_size(const LXIR *xi, uint64_t *out)
 {
-  uint64_t pos = (xi_is_callframe(xi) ? 12u : 11u) * 4u;
+  uint64_t pos;
+  if (!xi || (xi->version != LXIR_VERSION_V4 &&
+	      xi->version != LXIR_VERSION_V5 &&
+	      xi->version != LXIR_VERSION_V6))
+    return 0;
+  pos = (xi_is_callframe(xi) ? 12u : 11u) * 4u;
   pos += (uint64_t)xi->nblocks * 11u * 4u;
   pos += (uint64_t)xi->ninsns * 7u * 4u;
   pos += (uint64_t)xi->nphis * 4u * 4u;
@@ -482,7 +488,7 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   const XILoop *loops;
   const XICallSite *callsites;
   uint64_t payload64, total64;
-  uint32_t payload_len, i, j;
+  uint32_t payload_len, format, i, j;
   uint8_t *buf = NULL;
   XIWr w;
   uint32_t checksum;
@@ -495,6 +501,16 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
   }
   if (!lj_xi_verify(L, pt, xi, err, errsz))
     return 0;
+  if (xi->version == LXIR_VERSION_V4)
+    format = XI_SER_FORMAT_V4;
+  else if (xi->version == LXIR_VERSION_V5)
+    format = XI_SER_FORMAT_V5;
+  else if (xi->version == LXIR_VERSION_V6)
+    format = XI_SER_FORMAT_V6;
+  else {
+    xserr(err, errsz, "unsupported XI LXIR version");
+    return 0;
+  }
   if (xi->numparams != (uint32_t)pt->numparams ||
       xi->framesize != (uint32_t)pt->framesize) {
     xserr(err, errsz, "prototype layout mismatch");
@@ -631,7 +647,7 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
     hw.pos = 0;
     hw.ok = 1;
     wr_u32(&hw, XI_SER_MAGIC);
-    wr_u32(&hw, xi_is_callframe(xi) ? XI_SER_FORMAT_V5 : XI_SER_FORMAT_V4);
+    wr_u32(&hw, format);
     wr_u32(&hw, xi->version);
     wr_u32(&hw, payload_len);
     wr_u32(&hw, checksum);
@@ -816,12 +832,14 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     xserr(err, errsz, "bad XI blob magic");
     return 0;
   }
-  if (format != XI_SER_FORMAT_V4 && format != XI_SER_FORMAT_V5) {
+  if (format != XI_SER_FORMAT_V4 && format != XI_SER_FORMAT_V5 &&
+      format != XI_SER_FORMAT_V6) {
     xserr(err, errsz, "unsupported XI blob format");
     return 0;
   }
   if ((format == XI_SER_FORMAT_V4 && version != LXIR_VERSION_V4) ||
-      (format == XI_SER_FORMAT_V5 && version != LXIR_VERSION_V5)) {
+      (format == XI_SER_FORMAT_V5 && version != LXIR_VERSION_V5) ||
+      (format == XI_SER_FORMAT_V6 && version != LXIR_VERSION_V6)) {
     /* Preserve the historical M5/libjit diagnostics while accepting the
     ** new format-3/version-5 pair.  A format-3 blob still carrying the old
     ** version-4 value is the legacy M5 format-field mutation case (format 3
@@ -889,7 +907,8 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
       nopargs > LXIR_MAX_OPARGS ||
       ndefslots != ndefs ||
       nloops > LXIR_MAX_LOOPS || nloops > nblocks * 2u ||
-      (version == LXIR_VERSION_V4 && ncallsites != 0u) ||
+      ((version == LXIR_VERSION_V4 || version == LXIR_VERSION_V6) &&
+       ncallsites != 0u) ||
       ncallsites > LXIR_MAX_CALLSITES ||
       npreds > nblocks * 2u ||
       framesize > 255u || numparams > framesize) {
