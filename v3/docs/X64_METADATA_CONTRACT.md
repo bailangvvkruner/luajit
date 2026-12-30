@@ -60,9 +60,11 @@ form `@<row-id>` must resolve to a table row. Eligibility/flag tokens such as
 
 `v3/metadata/x64_contract.tsv` contains:
 
-- 33 `op` rows covering every current `XI_OP_*` enum entry from
-  `XI_OP_PARAM` through `XI_OP_SETUPVAL` in `src/lj_xi.h`, one-to-one; the
-  `XI_OP__MAX` sentinel is not an operation and is not a row.
+- 35 `op` rows covering every current `XI_OP_*` enum entry from
+  `XI_OP_PARAM` through `XI_OP_CAT` in `src/lj_xi.h`, one-to-one; the
+  `XI_OP__MAX` sentinel is not an operation and is not a row. `op:LEN`
+  (`XI_OP_LEN = 33`) and `op:CAT` (`XI_OP_CAT = 34`) record the bounded
+  M12-S2 LXIR v6 runtime-only LEN/CAT contract; no JIT consumption is claimed.
 - 20 `guard` rows covering entry parameter requirements, checkhook, source-PC
   ordering, post-effect ordering, table metatable/key/value checks,
   store-before-effect ordering and effect commit, comparison/equality guards,
@@ -83,7 +85,7 @@ hardcoded opcode count.
 The rows are derived from the current sources in this worktree:
 `src/lj_xi.h` (SSA opcodes, layout, flags, TNEW bound macros), `src/lj_xi.c`
 (interpreter entry checks, fallback, table/arithmetic/call behavior, M2 entry
-safety), `src/lj_xi_lower.c` (op lowering, eligibility, effect-safe store
+safety, M12-S2 v6 runtime entry), `src/lj_xi_lower.c` (op lowering, eligibility, effect-safe store
 ordering, verifier literals, helper checks), `src/lj_xi_jit.c` (recorder
 guards, snapshots, pending store forwarding, M8/M9 emission), `src/lj_xi_ser.c`
 (canonical format, checksum/fingerprint validation, transient flag handling),
@@ -113,7 +115,9 @@ for the verifier source.
 ## Scope and Non-Claims
 
 - **B1 (this slice):** static metadata contract, documentation, and
-  fail-closed metadata/self-test/doc-check wiring. No behavior change, no
+  fail-closed metadata/self-test/doc-check wiring; M12-S2 closeout adds only
+  the two matching v6 op metadata rows and inventory wording, with no source
+  behavior change in this file. No behavior change, no
   generated opcode tables, no C source edit, no new runtime feature.
 - **B2 (future consolidation):** shared opcode/eligibility classes and
   table-driven guard/snapshot ordering; removing duplicate M8 JIT eligibility
