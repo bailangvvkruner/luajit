@@ -63,8 +63,11 @@ form `@<row-id>` must resolve to a table row. Eligibility/flag tokens such as
 - 35 `op` rows covering every current `XI_OP_*` enum entry from
   `XI_OP_PARAM` through `XI_OP_CAT` in `src/lj_xi.h`, one-to-one; the
   `XI_OP__MAX` sentinel is not an operation and is not a row. `op:LEN`
-  (`XI_OP_LEN = 33`) and `op:CAT` (`XI_OP_CAT = 34`) record the bounded
-  M12-S2 LXIR v6 runtime-only LEN/CAT contract; no JIT consumption is claimed.
+  (`XI_OP_LEN = 33`), `op:CAT` (`XI_OP_CAT = 34`) record the bounded
+  M12-S2 LXIR v6 runtime-only LEN/CAT contract; M13-S1 adds `op:BOUNDARY`
+  (`XI_OP_BOUNDARY = 35`, 36 ops, 67 rows) documenting the v7 exact-PC
+  boundary marker and official-VM handoff metadata; no JIT consumption is
+  claimed.
 - 20 `guard` rows covering entry parameter requirements, checkhook, source-PC
   ordering, post-effect ordering, table metatable/key/value checks,
   store-before-effect ordering and effect commit, comparison/equality guards,
@@ -115,9 +118,10 @@ for the verifier source.
 ## Scope and Non-Claims
 
 - **B1 (this slice):** static metadata contract, documentation, and
-  fail-closed metadata/self-test/doc-check wiring; M12-S2 closeout adds only
-  the two matching v6 op metadata rows and inventory wording, with no source
-  behavior change in this file. No behavior change, no
+  fail-closed metadata/self-test/doc-check wiring; M12-S2 closeout adds the
+  two matching v6 op metadata rows and inventory wording; M13-S1 closeout
+  adds only the matching v7 `op:BOUNDARY` row and inventory wording, with no
+  source behavior change in this file. No behavior change, no
   generated opcode tables, no C source edit, no new runtime feature.
 - **B2 (future consolidation):** shared opcode/eligibility classes and
   table-driven guard/snapshot ordering; removing duplicate M8 JIT eligibility

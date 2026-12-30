@@ -206,7 +206,7 @@ no RTE-02 S1/S2 under `lj_xi*`-only boundary, no narrow-template substitute,
 M8/M9 remain frozen; future #2 needs a new plan-only explicit core-boundary or
 separately reviewed Option A virtual-frame design + stronger probe; next CP3
 verifier consolidation / B1 metadata contract / C4 pre-registration (governance
-plan and unfilled C4 template in `coord/x64/`). Current M12-S2 merged-tree counts are **79 scripts** / xi 33 (`xi_ssa_m0`, `xi_ssa_m1`,
+plan and unfilled C4 template in `coord/x64/`). Current M13-S1 merged-tree counts are **81 scripts** / xi 35 (`xi_ssa_m0`, `xi_ssa_m1`,
 `xi_ssa_m2`, `xi_ssa_preload`, `xi_ssa_diff`, `xi_ssa_m1_diff`,
 `xi_ssa_m2_diff`, `xi_ssa_preload_diff`, `xi_ssa_m3`, `xi_ssa_m3_diff`,
 `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`, `xi_ssa_m5_diff`, `xi_ssa_m6`,
@@ -398,13 +398,14 @@ x2 = 134 (candidate-only 65/19/63/130/66x2=132; historical M7 tree
 results are recorded in `XI_SSA_POSTM9_FIX_PROOF.md`, `XI_SSA_M9_PROOF.md`,
 `XI_SSA_M8_PROOF.md`, `XI_SSA_M7_PROOF.md` and `XI_SSA_M6_PROOF.md`:
 
-- `test/v3/*.lua`: **79 scripts** (M12-S2 merged/verified at `f18b0b60`;
-  candidate `d5020fb9`/W3 `243e98a7` + `v3/verify_m12s2/*`, historical
-  M12-S1 merged `7d31b706` 77 scripts / xi 31, historical M11-S2 `ded145a1`
-  75 scripts / xi 29, historical M11-S1 `bde798f1` 73 scripts / xi 27,
-  historical M10/rtguard `b64647e5`/`cbff66ee` 71 scripts / xi 25) =
+- `test/v3/*.lua`: **81 scripts** (M13-S1 merged/verified at `8f024f46`;
+  candidate `dd33297a`/W3 `032fd7e1` + `v3/verify_m13s1/*`, historical
+  M12-S2 merged `f18b0b60` 79 scripts / xi 33, historical M12-S1 merged
+  `7d31b706` 77 scripts / xi 31, historical M11-S2 `ded145a1` 75 scripts /
+  xi 29, historical M11-S1 `bde798f1` 73 scripts / xi 27, historical
+  M10/rtguard `b64647e5`/`cbff66ee` 71 scripts / xi 25) =
   syntax/dump 7, pattern 6, gc 8, global+ 9, instr 4, ffi 7, serializer 3,
-  ctfe 2, xi 33 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`,
+  ctfe 2, xi 35 (`xi_ssa_m0`, `xi_ssa_m1`, `xi_ssa_m2`, `xi_ssa_preload`,
   `xi_ssa_diff`, `xi_ssa_m1_diff`, `xi_ssa_m2_diff`, `xi_ssa_preload_diff`,
   `xi_ssa_m3`, `xi_ssa_m3_diff`, `xi_ssa_m4`, `xi_ssa_m4_diff`, `xi_ssa_m5`,
   `xi_ssa_m5_diff`, `xi_ssa_m6`, `xi_ssa_m6_diff`, `xi_ssa_m7`,
@@ -412,11 +413,14 @@ results are recorded in `XI_SSA_POSTM9_FIX_PROOF.md`, `XI_SSA_M9_PROOF.md`,
   `xi_ssa_m9_diff`, `xi_ssa_postm9_fix`, `xi_ssa_postm9_fix_diff`,
   `xi_ssa_m10`, `xi_ssa_m11`, `xi_ssa_m11_diff`, `xi_ssa_m11s2`,
   `xi_ssa_m11s2_diff`, `xi_ssa_m12s1`, `xi_ssa_m12s1_diff`,
-  `xi_ssa_m12s2`, `xi_ssa_m12s2_diff`). Two are internal benchmarks
+  `xi_ssa_m12s2`, `xi_ssa_m12s2_diff`, `xi_ssa_m13s1`, `xi_ssa_m13s1_diff`).
+  Two are internal benchmarks
   (`pattern_bench.lua`, `global_plus_microbench.lua`); default gate runs all
-  79 x default/`-joff` (158 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0`
-  covers test/v3 77 scripts x2 modes and runs 77 x2 (154) and skips the
-  benchmarks; ASan selector 80 files x2 = 160. Historical M12-S1 counts remain
+  81 x default/`-joff` (162 invocations), quick/`V3_CHECK_INTERNAL_BENCH=0`
+  covers test/v3 79 scripts x2 modes and runs 79 x2 (158) and skips the
+  benchmarks; ASan selector 82 files x2 = 164. Historical M12-S2 counts remain
+  79 scripts / xi 33 / quick 77 / default 158 / ASan 80 files x2 = 160;
+  historical M12-S1 counts remain
   77 scripts / xi 31 / quick 75 / default 154 / ASan 78 files x2 = 156;
   historical M11-S2 counts remain 75 scripts / xi 29 / quick 73 / default 150 /
   ASan 76 files x2 = 152; historical M11-S1 73/27/71/146/74×2=148;
