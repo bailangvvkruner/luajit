@@ -4035,7 +4035,8 @@ void lj_xi_update_flags(lua_State *L, GCproto *pt, LXIR *xi)
   uint32_t m;
   if (!L || !pt || !xi) return;
   m = xi->flags & (XI_F_M11_ENTRY | XI_F_M11_VERIFIED |
-		   XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED);
+		   XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED |
+		   XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED);
   if (xi->version != LXIR_VERSION_V4) m = 0;
   xi->flags = xi_expected_flags(L, pt, xi) | m;
 }
@@ -4198,7 +4199,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   {
     char reqerr[128];
     if (!xi_compute_param_reqs(L, xi, xi_paramreq_mut(xi),
-			       reqerr, sizeof(reqerr), c->m11 == 2)) {
+			       reqerr, sizeof(reqerr),
+			       c->m11 == 2 || c->m11 == 3)) {
       lj_mem_free(G(L), xi, total);
       lower_seterr(c, reqerr[0] ? reqerr : "XI parameter guard analysis failed");
       return 0;
@@ -4276,7 +4278,8 @@ static int xi_pack(LowerCtx *c, LXIR **out)
   }
   xi->flags = xi_expected_flags(L, c->pt, xi) |
 	      (c->m11 == 1 ? (XI_F_M11_ENTRY | XI_F_M11_VERIFIED) :
-	       c->m11 == 2 ? (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED) : 0);
+	       c->m11 == 2 ? (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED) :
+	       c->m11 == 3 ? (XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED) : 0);
   if (!lj_xi_verify(L, c->pt, xi, verr, sizeof(verr))) {
     lj_mem_free(G(L), xi, total);
     {
@@ -4889,6 +4892,12 @@ int lj_xi_compile_m11s2_proto(lua_State *L, GCproto *pt, LXIR **out,
   return xi_compile_proto_ex(L, pt, out, err, errsz, NULL, 2);
 }
 
+int lj_xi_compile_m12s1_proto(lua_State *L, GCproto *pt, LXIR **out,
+				      char *err, size_t errsz)
+{
+  return xi_compile_proto_ex(L, pt, out, err, errsz, NULL, 3);
+}
+
 int lj_xi_compile_callframe(lua_State *L, GCproto *pt,
 			    const XICallFrameReq *req, LXIR **out,
 			    char *err, size_t errsz)
@@ -5176,7 +5185,8 @@ static int xi_v_layout(VerifyCtx *v)
     if (xi->flags & ~XI_F_CALLFRAME) return xi_vfail(v, "bad XI flags");
   } else if (xi->flags & ~(XI_F_JIT_ELIGIBLE|XI_F_M6_PARAM_STORE|
 			    XI_F_M11_ENTRY|XI_F_M11_VERIFIED|
-			    XI_F_M11S2_ENTRY|XI_F_M11S2_VERIFIED)) {
+			    XI_F_M11S2_ENTRY|XI_F_M11S2_VERIFIED|
+			    XI_F_M12S1_ENTRY|XI_F_M12S1_VERIFIED)) {
     return xi_vfail(v, "bad XI flags");
   }
   if (xi->size < sizeof(LXIR)) return xi_vfail(v, "XI size too small");
@@ -5549,7 +5559,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   if (err && errsz) err[0] = '\0';
   if (!pt) return xi_vfail(&v, "null prototype");
   if (!xi_v_layout(&v)) return 0;
-  s2 = (xi->flags & (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED)) != 0;
+  s2 = (xi->flags & (XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED |
+		     XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED)) != 0;
   n = xi->nblocks;
   ndefs = xi->ndefs;
   v.blocks = xi_blocks(xi);
@@ -6152,7 +6163,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 		     (preq_calc[dimm[i]] & XI_PREQ_TAB) != 0 &&
 		     (xi->nloops == 1 ||
 		      (xi->flags & (XI_F_M11_ENTRY|XI_F_M11_VERIFIED|
-				    XI_F_M11S2_ENTRY|XI_F_M11S2_VERIFIED)) != 0))
+				    XI_F_M11S2_ENTRY|XI_F_M11S2_VERIFIED|
+				    XI_F_M12S1_ENTRY|XI_F_M12S1_VERIFIED)) != 0))
       local[i] = 1;
     else if (dkind[i] == 1)
       local[i] = 1;
@@ -6343,7 +6355,8 @@ int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
   ** comparison and are never serialized. */
   {
     uint32_t flags = xi->flags & ~(XI_F_M11_ENTRY | XI_F_M11_VERIFIED |
-				   XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED);
+				   XI_F_M11S2_ENTRY | XI_F_M11S2_VERIFIED |
+				   XI_F_M12S1_ENTRY | XI_F_M12S1_VERIFIED);
     if (flags != 0 && flags != xi_expected_flags(L, pt, xi))
       do { xi_vfail(&v, "bad JIT eligibility flag"); goto done; } while (0);
   }
@@ -6633,6 +6646,320 @@ int lj_xi_m11s2_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 		       XIM11Meta *meta, char *err, size_t errsz)
 {
   return xi_m11_derive_impl(L, pt, xi, meta, err, errsz, 1);
+}
+
+/* -- M12-S1 verifier-derived whole-function metadata ------------------ */
+
+static int xi_m12_derive_tab_ok(GCproto *pt, uint32_t idx)
+{
+  if (!pt || idx >= (uint32_t)pt->sizekgc) return 0;
+  return xi_kgc(pt, idx)->gch.gct == ~LJ_TTAB;
+}
+
+static int xi_m12_derive_slot_ok(const LXIR *xi, uint32_t def, uint32_t slot)
+{
+  const XIDefSlot *ds;
+  if (def >= xi->ndefs || def >= xi->ndefslots) return 0;
+  ds = &xi_defslots(xi)[def];
+  return ds->slot == slot && ds->nslots == 1;
+}
+
+static int xi_m12_derive_op_admitted(uint32_t op)
+{
+  switch (op) {
+  case XI_OP_PARAM: case XI_OP_CONST:
+  case XI_OP_MOV: case XI_OP_NOT: case XI_OP_UNM:
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD:
+  case XI_OP_EQ: case XI_OP_NE:
+  case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+  case XI_OP_BR: case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+  case XI_OP_TGETV: case XI_OP_TGETS: case XI_OP_TGETB:
+  case XI_OP_TSETV: case XI_OP_TSETS: case XI_OP_TSETB:
+  case XI_OP_TNEW: case XI_OP_TDUP:
+  case XI_OP_GETUPVAL:
+  case XI_OP_RET0: case XI_OP_RET1: case XI_OP_RETN:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static uint16_t xi_m12_derive_guard(uint32_t op)
+{
+  switch (op) {
+  case XI_OP_TGETV:
+    return XI_M12_G_TAB|XI_M12_G_META|XI_M12_G_KEY|XI_M12_G_STRKEY;
+  case XI_OP_TGETS:
+    return XI_M12_G_TAB|XI_M12_G_META|XI_M12_G_STR;
+  case XI_OP_TGETB:
+    return XI_M12_G_TAB|XI_M12_G_META;
+  case XI_OP_TSETV:
+    return XI_M12_G_TAB|XI_M12_G_META|XI_M12_G_KEY|XI_M12_G_STRKEY|
+	   XI_M12_G_STOREVAL|XI_M12_G_STORE_GATE;
+  case XI_OP_TSETS:
+    return XI_M12_G_TAB|XI_M12_G_META|XI_M12_G_STR|
+	   XI_M12_G_STOREVAL|XI_M12_G_STORE_GATE;
+  case XI_OP_TSETB:
+    return XI_M12_G_TAB|XI_M12_G_META|
+	   XI_M12_G_STOREVAL|XI_M12_G_STORE_GATE;
+  case XI_OP_TNEW: case XI_OP_TDUP:
+    return XI_M12_G_ALLOC_GATE;
+  case XI_OP_GETUPVAL:
+    return XI_M12_G_UPVAL;
+  case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+  case XI_OP_DIV: case XI_OP_MOD:
+  case XI_OP_UNM:
+    return XI_M12_G_NUM;
+  case XI_OP_EQ: case XI_OP_NE:
+    return XI_M12_G_PRIM;
+  case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+    return XI_M12_G_NUM|XI_M12_G_STRCMP;
+  default:
+    return 0;
+  }
+}
+
+int lj_xi_m12s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+			 XIM12Meta *meta, char *err, size_t errsz)
+{
+  const XIBlock *blocks;
+  const XIInsn *insns;
+  const XIConst *consts;
+  const uint32_t *opargs;
+  XIM12OpMeta *ops;
+  uint32_t i, s, neffects = 0, first_commit = XI_NO_EFFECT_PC;
+  if (err && errsz) err[0] = '\0';
+  if (!pt || !xi || !meta) {
+    xierr(err, errsz, "M12 metadata arguments invalid");
+    return 0;
+  }
+  if (xi->magic != LXIR_MAGIC || xi->version != LXIR_VERSION_V4 ||
+      xi->ncallsites != 0 || xi->size < sizeof(LXIR)) {
+    xierr(err, errsz, "M12 requires verified v4 LXIR");
+    return 0;
+  }
+  if (pt->flags & (PROTO_VARARG|PROTO_CHILD|PROTO_FFI|
+		   PROTO_NOJIT|PROTO_ILOOP)) {
+    xierr(err, errsz, "M12 prototype has unsupported flags");
+    return 0;
+  }
+  if (xi->ndefs > XI_M12_MAX_DEFS || xi->framesize > 255 ||
+      xi->framesize < xi->numparams || xi->ninsns > LXIR_MAX_INSNS ||
+      xi->proto_sizebc != (uint32_t)pt->sizebc) {
+    xierr(err, errsz, "M12 frame/def limit or prototype mismatch");
+    return 0;
+  }
+  blocks = xi_blocks(xi);
+  insns = xi_insns(xi);
+  consts = xi_consts(xi);
+  opargs = xi_opargs(xi);
+  meta->magic = XI_M12_META_MAGIC;
+  meta->ninsns = xi->ninsns;
+  meta->ndefs = xi->ndefs;
+  meta->framesize = xi->framesize;
+  meta->numparams = xi->numparams;
+  meta->nblocks = xi->nblocks;
+  meta->neffects = 0;
+  meta->first_effect_commit_pc = XI_NO_EFFECT_PC;
+  meta->live_mask[0] = meta->live_mask[1] = 0;
+  meta->live_mask[2] = meta->live_mask[3] = 0;
+  for (s = 0; s < xi->framesize && s < 256; s++)
+    meta->live_mask[s >> 6] |= (uint64_t)1 << (s & 63);
+  ops = xi_m12_ops(meta);
+  for (i = 0; i < xi->nblocks; i++) {
+    const XIBlock *bl = &blocks[i];
+    uint32_t j;
+    if (bl->first_insn > xi->ninsns ||
+	bl->ninsns > xi->ninsns - bl->first_insn) {
+      xierr(err, errsz, "M12 block instruction range invalid");
+      return 0;
+    }
+    if (bl->nphis > XI_M12_MAX_PHIS) {
+      xierr(err, errsz, "M12 block PHI count exceeds runtime limit");
+      return 0;
+    }
+    for (j = 0; j < bl->ninsns; j++) {
+      const XIInsn *in = &insns[bl->first_insn + j];
+      XIM12OpMeta *om = &ops[bl->first_insn + j];
+      BCIns norm_ins;
+      BCOp bcop_op;
+      uint16_t guards;
+      uint8_t fx = XI_M12_FX_NONE;
+      uint32_t commit = XI_NO_EFFECT_PC;
+      uint32_t resume;
+      if (in->srcpc >= xi->proto_sizebc) {
+	xierr(err, errsz, "M12 source pc out of range");
+	return 0;
+      }
+      if (!xi_m12_derive_op_admitted(in->op)) {
+	xierr(err, errsz, "M12 unsupported opcode (call/write/unknown)");
+	return 0;
+      }
+      norm_ins = lj_xi_norm_bc(L, pt, in->srcpc);
+      bcop_op = bc_op(norm_ins);
+      guards = xi_m12_derive_guard(in->op);
+      resume = in->srcpc;
+      switch (in->op) {
+      case XI_OP_PARAM:
+	if (in->def >= xi->ndefs || in->imm >= xi->numparams) goto bad_meta;
+	break;
+      case XI_OP_CONST:
+	if (in->def >= xi->ndefs || in->imm >= xi->nconsts) goto bad_meta;
+	if (consts[in->imm].tag == XI_C_STR) {
+	  if (!xi_m11_derive_str_ok(pt, consts[in->imm].idx)) goto bad_meta;
+	} else if (consts[in->imm].tag != XI_C_NIL &&
+		   consts[in->imm].tag != XI_C_FALSE &&
+		   consts[in->imm].tag != XI_C_TRUE &&
+		   consts[in->imm].tag != XI_C_NUM) {
+	  goto bad_meta;
+	}
+	break;
+      case XI_OP_MOV: case XI_OP_NOT:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_TGETV:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs || in->srcpc == 0 || bcop_op != BC_TGETV)
+	  goto bad_meta;
+	if (!xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	break;
+      case XI_OP_TGETS:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->srcpc == 0 || bcop_op != BC_TGETS ||
+	    !xi_m11_derive_str_ok(pt, in->imm) ||
+	    in->imm != bc_c(norm_ins)) goto bad_meta;
+	if (!xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	break;
+      case XI_OP_TGETB:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->srcpc == 0 || bcop_op != BC_TGETB ||
+	    in->imm > 0xffu || in->imm != bc_c(norm_ins)) goto bad_meta;
+	if (!xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	break;
+      case XI_OP_TSETV:
+	if (in->def != XI_NODEF || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs || in->imm >= xi->ndefs ||
+	    in->srcpc == 0 || bcop_op != BC_TSETV) goto bad_meta;
+	fx = XI_M12_FX_TABLE_STORE;
+	if (in->srcpc + 1 >= xi->proto_sizebc) goto bad_commit;
+	commit = in->srcpc + 1;
+	break;
+      case XI_OP_TSETS:
+	if (in->def != XI_NODEF || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs || in->srcpc == 0 || bcop_op != BC_TSETS ||
+	    !xi_m11_derive_str_ok(pt, in->imm) ||
+	    in->imm != bc_c(norm_ins)) goto bad_meta;
+	fx = XI_M12_FX_TABLE_STORE;
+	if (in->srcpc + 1 >= xi->proto_sizebc) goto bad_commit;
+	commit = in->srcpc + 1;
+	break;
+      case XI_OP_TSETB:
+	if (in->def != XI_NODEF || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs || in->srcpc == 0 || bcop_op != BC_TSETB ||
+	    in->imm > 0xffu || in->imm != bc_c(norm_ins)) goto bad_meta;
+	fx = XI_M12_FX_TABLE_STORE;
+	if (in->srcpc + 1 >= xi->proto_sizebc) goto bad_commit;
+	commit = in->srcpc + 1;
+	break;
+      case XI_OP_TNEW:
+	if (in->def >= xi->ndefs || in->a != XI_NODEF ||
+	    in->b != XI_NODEF || in->srcpc == 0 || bcop_op != BC_TNEW ||
+	    in->imm > 0xffffu || in->imm != bc_d(norm_ins) ||
+	    XI_TNEW_ASIZE(in->imm) > LJ_MAX_ASIZE ||
+	    XI_TNEW_HBITS(in->imm) > LJ_MAX_HBITS) goto bad_meta;
+	if (!xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	fx = XI_M12_FX_ALLOC;
+	if (in->srcpc + 1 >= xi->proto_sizebc) goto bad_commit;
+	commit = in->srcpc + 1;
+	break;
+      case XI_OP_TDUP:
+	if (in->def >= xi->ndefs || in->a != XI_NODEF ||
+	    in->b != XI_NODEF || in->srcpc == 0 || bcop_op != BC_TDUP ||
+	    !xi_m12_derive_tab_ok(pt, in->imm) ||
+	    in->imm != bc_d(norm_ins)) goto bad_meta;
+	if (!xi_m12_derive_slot_ok(xi, in->def, bc_a(norm_ins)))
+	  goto bad_meta;
+	fx = XI_M12_FX_ALLOC;
+	if (in->srcpc + 1 >= xi->proto_sizebc) goto bad_commit;
+	commit = in->srcpc + 1;
+	break;
+      case XI_OP_GETUPVAL:
+	if (in->def >= xi->ndefs || in->imm >= (uint32_t)pt->sizeuv ||
+	    in->a != XI_NODEF || in->b != XI_NODEF || bcop_op != BC_UGET)
+	  goto bad_meta;
+	break;
+      case XI_OP_UNM:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_ADD: case XI_OP_SUB: case XI_OP_MUL:
+      case XI_OP_DIV: case XI_OP_MOD:
+      case XI_OP_EQ: case XI_OP_NE:
+      case XI_OP_LT: case XI_OP_LE: case XI_OP_GT: case XI_OP_GE:
+	if (in->def >= xi->ndefs || in->a >= xi->ndefs ||
+	    in->b >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_BR:
+	break;
+      case XI_OP_BRTRUE: case XI_OP_BRFALSE:
+	if (in->a >= xi->ndefs) goto bad_meta;
+	break;
+      case XI_OP_RET0:
+	if (bcop_op != BC_RET0 || in->srcpc == 0) goto bad_ret;
+	fx = XI_M12_FX_RETURN;
+	commit = in->srcpc;
+	break;
+      case XI_OP_RET1:
+	if (in->a >= xi->ndefs || bcop_op != BC_RET1 ||
+	    in->srcpc == 0) goto bad_ret;
+	fx = XI_M12_FX_RETURN;
+	commit = in->srcpc;
+	break;
+      case XI_OP_RETN: {
+	uint32_t k;
+	if (in->imm < 2 || in->imm > 256 || in->imm > xi->framesize ||
+	    in->a > xi->nopargs ||
+	    (uint64_t)in->a + in->imm > xi->nopargs ||
+	    bcop_op != BC_RET || in->srcpc == 0) goto bad_ret;
+	for (k = 0; k < in->imm; k++) {
+	  if (opargs[in->a + k] >= xi->ndefs) goto bad_ret;
+	}
+	fx = XI_M12_FX_RETURN;
+	commit = in->srcpc;
+	break;
+	}
+      default:
+	goto bad_meta;
+      }
+      om->srcpc = in->srcpc;
+      om->resume_pc = resume;
+      om->commit_pc = commit;
+      om->guard_mask = guards;
+      om->effect_class = fx;
+      om->op = (uint8_t)in->op;
+      if (fx == XI_M12_FX_ALLOC || fx == XI_M12_FX_TABLE_STORE) {
+	if (neffects == 0 || commit < first_commit) first_commit = commit;
+	neffects++;
+      }
+      continue;
+    bad_commit:
+      xierr(err, errsz, "M12 effect has no legal commit pc");
+      return 0;
+    bad_ret:
+      xierr(err, errsz, "M12 return source-PC mapping invalid");
+      return 0;
+    bad_meta:
+      xierr(err, errsz, "M12 operand/instruction metadata invalid");
+      return 0;
+    }
+  }
+  meta->neffects = neffects;
+  meta->first_effect_commit_pc = first_commit;
+  return 1;
 }
 
 /* -- Verifier negative selftest ------------------------------------------ */
