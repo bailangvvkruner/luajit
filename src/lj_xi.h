@@ -294,6 +294,19 @@ typedef struct XICallFrameReq {
 ** still be re-dumped byte-identically. It never activates entry execution.
 */
 #define XI_F_M11S2_VERIFIED	64u
+/* M12-S1 runtime-only whole-function entry opt-in marker. Distinct from both
+** M11 markers; never serialized and never trusted from a blob; only set
+** together with a live M12 metadata registry entry.
+*/
+#define XI_F_M12S1_ENTRY	128u
+/* M12-S1 verifier-only sidecar provenance allowance. Set in memory only after
+** a successful M12-S1 compile/opt-in, never serialized and never trusted from
+** a blob. Successful preload clears XI_F_M12S1_ENTRY (and all other runtime
+** entry markers) and the M12 registry; this bit may remain solely so an
+** in-memory M12 sidecar can still be re-dumped byte-identically. It never
+** activates entry execution.
+*/
+#define XI_F_M12S1_VERIFIED	256u
 
 /* -- M11-S1 / M11-S2 verifier-derived per-frame metadata (runtime only). -- */
 #define XI_M11_META_MAGIC	0x4d31314du	/* "M11M" */
@@ -343,6 +356,57 @@ typedef struct XIM11Meta {
 static LJ_AINLINE XIM11OpMeta *xi_m11_ops(XIM11Meta *m)
 {
   return (XIM11OpMeta *)((char *)m + sizeof(XIM11Meta));
+}
+
+/* -- M12-S1 verifier-derived per-frame metadata (runtime only). --------- */
+#define XI_M12_META_MAGIC	0x4d31324du	/* "M12M" */
+#define XI_M12_MAX_DEFS		XI_M11_MAX_DEFS
+#define XI_M12_MAX_PHIS		XI_M11_MAX_PHIS
+
+/* Conservative per-op pre-effect guard sets (derived/verified statically). */
+#define XI_M12_G_NUM		0x0001u	/* operands must be numbers */
+#define XI_M12_G_KEY		0x0002u	/* dynamic key primitive/non-NaN */
+#define XI_M12_G_TAB		0x0004u	/* base must be a table */
+#define XI_M12_G_META	0x0008u	/* table must have no metatable/weak mode */
+#define XI_M12_G_PRIM		0x0020u	/* equality operands must be primitives */
+#define XI_M12_G_STR		0x0040u	/* validated string constant/key index */
+#define XI_M12_G_STRKEY	0x0080u	/* dynamic key guard admits strings */
+#define XI_M12_G_STRCMP	0x0100u	/* ordered operands: both numbers or both strings */
+#define XI_M12_G_UPVAL	0x0400u	/* validated read-only upvalue index */
+#define XI_M12_G_STOREVAL	0x0800u	/* store value nil/bool/number/string/table */
+#define XI_M12_G_ALLOC_GATE	0x1000u	/* allocation GC/threshold/def guard */
+#define XI_M12_G_STORE_GATE	0x2000u	/* store GC/barrier-state/key/value guard */
+
+#define XI_M12_FX_NONE		0u
+#define XI_M12_FX_TABLE_STORE	1u	/* raw table store (new/grow/rehash allowed) */
+#define XI_M12_FX_RETURN		2u	/* official bytecode RET resume */
+#define XI_M12_FX_ALLOC		3u	/* official TNEW/TDUP allocation */
+
+typedef struct XIM12OpMeta {
+  uint32_t srcpc;		/* exact source bytecode PC */
+  uint32_t resume_pc;		/* legal exact-PC pre-effect resume */
+  uint32_t commit_pc;		/* source PC after committed effect */
+  uint16_t guard_mask;		/* XI_M12_G_* verified pre-effect guards */
+  uint8_t effect_class;		/* XI_M12_FX_* */
+  uint8_t op;			/* mirrored XI_OP_* for fail-closed check */
+} XIM12OpMeta;
+
+typedef struct XIM12Meta {
+  uint32_t magic;		/* XI_M12_META_MAGIC */
+  uint32_t total_size;		/* allocation size for lj_mem_free */
+  uint32_t ninsns;		/* XIM12OpMeta[xi->ninsns] follows */
+  uint32_t ndefs;		/* <= XI_M12_MAX_DEFS */
+  uint32_t framesize;		/* <= 255 slot frame */
+  uint32_t numparams;
+  uint32_t nblocks;
+  uint32_t neffects;		/* committed alloc/store ledger count */
+  uint32_t first_effect_commit_pc;
+  uint64_t live_mask[4];	/* conservative verified live-slot set */
+} XIM12Meta;
+
+static LJ_AINLINE XIM12OpMeta *xi_m12_ops(XIM12Meta *m)
+{
+  return (XIM12OpMeta *)((char *)m + sizeof(XIM12Meta));
 }
 
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
@@ -411,10 +475,14 @@ LJ_FUNC int lj_xi_compile_m11_proto(lua_State *L, GCproto *pt, LXIR **out,
 				    char *err, size_t errsz);
 LJ_FUNC int lj_xi_compile_m11s2_proto(lua_State *L, GCproto *pt, LXIR **out,
 				     char *err, size_t errsz);
+LJ_FUNC int lj_xi_compile_m12s1_proto(lua_State *L, GCproto *pt, LXIR **out,
+				      char *err, size_t errsz);
 LJ_FUNC int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 			     XIM11Meta *meta, char *err, size_t errsz);
 LJ_FUNC int lj_xi_m11s2_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 			      XIM11Meta *meta, char *err, size_t errsz);
+LJ_FUNC int lj_xi_m12s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+			       XIM12Meta *meta, char *err, size_t errsz);
 LJ_FUNC uint64_t lj_xi_proto_fingerprint(lua_State *L, GCproto *pt);
 LJ_FUNC int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			 char *err, size_t errsz);
