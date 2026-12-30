@@ -39,6 +39,78 @@ fail_line() {
 section() { echo; echo "=== $* ==="; }
 
 
+# M12-S1 verifier-owned manifest identity / exact-supersession authority.
+# This frozen verifier manifest is pinned by exact SHA-256 and is the latest
+# authority for the files changed by the bounded M12-S1 TNEW/TDUP/raw-store
+# whole-function LXIR slice relative to M11-S2. Historical M11-S2/M11/rtguard/
+# M10/M8/M9/post-M9 manifest bytes remain immutable; mismatches are fail-closed
+# unless the explicit path list and exact newer-manifest hash both match.
+# Documentation entries are not source/test authority and may change in later
+# docs closeout.
+M12S1_MANIFEST="$ROOT/v3/verify_m12s1/candidate_manifest.sha256"
+M12S1_MANIFEST_SHA=ea02449cf8d16e7ba78ce7e0ae9f3357142054808e71b41d3a404dc0774acdf7
+M12S1_FROZEN_VALID=0
+declare -A M12S1_NEWHASH=()
+if [ ! -f "$M12S1_MANIFEST" ]; then
+  fail_line "missing M12-S1 verifier manifest: v3/verify_m12s1/candidate_manifest.sha256"
+elif [ ! -s "$M12S1_MANIFEST" ]; then
+  fail_line "empty M12-S1 verifier manifest: v3/verify_m12s1/candidate_manifest.sha256"
+elif [ "$(sha256sum "$M12S1_MANIFEST" | awk '{print $1}')" != "$M12S1_MANIFEST_SHA" ]; then
+  fail_line "M12-S1 verifier manifest SHA mismatch (must remain frozen)"
+elif ! grep -qx '# KIND=CANDIDATE' "$M12S1_MANIFEST" ||
+     ! grep -qx '# STATUS=FROZEN' "$M12S1_MANIFEST" ||
+     ! grep -qx '# COMMIT=68c54a6c8b0a367a2c0edf7fdcf736c8dd2c07f6' "$M12S1_MANIFEST" ||
+     ! grep -qx '# TREE=4d1c7258052b61e1c375e886db10d641c8840aa7' "$M12S1_MANIFEST" ||
+     ! grep -qx '# RELVER=1798594139' "$M12S1_MANIFEST" ||
+     ! grep -qx '# BASE_COMMIT=fb5143b59b29b5008f24ed35a982878af2b65294' "$M12S1_MANIFEST" ||
+     ! grep -qx '# BASE_TREE=40cb39e04b84f655115d042d2a21608e8d046c4e' "$M12S1_MANIFEST" ||
+     ! grep -qx '# BASE_PIN=fb5143b59b29b5008f24ed35a982878af2b65294' "$M12S1_MANIFEST" ||
+     ! grep -qx '# BASE_TREE_PIN=40cb39e04b84f655115d042d2a21608e8d046c4e' "$M12S1_MANIFEST"; then
+  fail_line "M12-S1 verifier manifest header/pin mismatch"
+else
+  m12s1_entries=0
+  m12s1_bad=0
+  declare -A M12S1_SEEN=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    if [[ ! "$line" =~ ^([0-9a-f]{64})'  '([^[:space:]]+)$ ]]; then
+      fail_line "malformed pinned M12-S1 manifest line: $line"
+      m12s1_bad=1
+      continue
+    fi
+    hash="${BASH_REMATCH[1]}"; rel="${BASH_REMATCH[2]}"
+    if [ -n "${M12S1_SEEN[$rel]:-}" ]; then
+      fail_line "duplicate pinned M12-S1 manifest path: $rel"
+      m12s1_bad=1
+    fi
+    M12S1_SEEN["$rel"]=1
+    M12S1_NEWHASH["$rel"]="$hash"
+    m12s1_entries=$((m12s1_entries + 1))
+    case "$rel" in
+      src/*|test/v3/*)
+        if [ ! -f "$ROOT/$rel" ]; then
+          fail_line "missing M12-S1 manifest source/test file: $rel"
+          m12s1_bad=1
+        else
+          actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
+          if [ "$actual" != "$hash" ]; then
+            fail_line "M12-S1 manifest source/test hash mismatch: $rel (got $actual want $hash)"
+            m12s1_bad=1
+          fi
+        fi
+        ;;
+    esac
+  done < "$M12S1_MANIFEST"
+  if [ "$m12s1_entries" -ne 771 ]; then
+    fail_line "M12-S1 pinned manifest entry count=$m12s1_entries want=771"
+    m12s1_bad=1
+  fi
+  if [ "$m12s1_bad" -eq 0 ]; then
+    M12S1_FROZEN_VALID=1
+    echo "PASS M12-S1 verifier manifest frozen identity (entries=$m12s1_entries, src/test exact, SHA pinned)"
+  fi
+fi
+
 # M11-S2 verifier-owned manifest identity / exact-supersession authority.
 # This frozen verifier manifest is pinned by exact SHA-256 and is the ONLY
 # authority that may supersede the files changed by the bounded M11-S2
@@ -94,8 +166,18 @@ else
         else
           actual=$(sha256sum "$ROOT/$rel" | awk '{print $1}')
           if [ "$actual" != "$hash" ]; then
-            fail_line "M11-S2 manifest source/test hash mismatch: $rel (got $actual want $hash)"
-            m11s2_bad=1
+            m11s2_superseded=0
+            case "$rel" in
+              src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c) m11s2_superseded=1 ;;
+            esac
+            if [ "$m11s2_superseded" -eq 1 ] && [ "$M12S1_FROZEN_VALID" -eq 1 ] &&
+               [ -n "${M12S1_NEWHASH[$rel]:-}" ] &&
+               [ "${M12S1_NEWHASH[$rel]}" = "$actual" ]; then
+              echo "PASS M11-S2 manifest source/test superseded by exact M12-S1 manifest hash: $rel"
+            else
+              fail_line "M11-S2 manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact M12-S1 supersession required)"
+              m11s2_bad=1
+            fi
           fi
         fi
         ;;
@@ -170,12 +252,17 @@ else
             case "$rel" in
               src/lj_xi.h|src/lj_xi.c|src/lj_xi_lower.c) m11_superseded=1 ;;
             esac
-            if [ "$m11_superseded" -eq 1 ] && [ "$M11S2_FROZEN_VALID" -eq 1 ] &&
+            m11_new_ok=0
+            if [ "$M11S2_FROZEN_VALID" -eq 1 ] &&
                [ -n "${M11S2_NEWHASH[$rel]:-}" ] &&
-               [ "${M11S2_NEWHASH[$rel]}" = "$actual" ]; then
-              echo "PASS M11 manifest source/test superseded by exact M11-S2 manifest hash: $rel"
+               [ "${M11S2_NEWHASH[$rel]}" = "$actual" ]; then m11_new_ok=1; fi
+            if [ "$M12S1_FROZEN_VALID" -eq 1 ] &&
+               [ -n "${M12S1_NEWHASH[$rel]:-}" ] &&
+               [ "${M12S1_NEWHASH[$rel]}" = "$actual" ]; then m11_new_ok=1; fi
+            if [ "$m11_superseded" -eq 1 ] && [ "$m11_new_ok" -eq 1 ]; then
+              echo "PASS M11 manifest source/test superseded by exact newer manifest hash: $rel"
             else
-              fail_line "M11 manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact M11-S2 supersession required)"
+              fail_line "M11 manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact M11-S2 or M12-S1 supersession required)"
               m11_bad=1
             fi
           fi
@@ -257,10 +344,13 @@ else
             if [ "$M11S2_FROZEN_VALID" -eq 1 ] &&
                [ -n "${M11S2_NEWHASH[$rel]:-}" ] &&
                [ "${M11S2_NEWHASH[$rel]}" = "$actual" ]; then rtg_new_ok=1; fi
+            if [ "$M12S1_FROZEN_VALID" -eq 1 ] &&
+               [ -n "${M12S1_NEWHASH[$rel]:-}" ] &&
+               [ "${M12S1_NEWHASH[$rel]}" = "$actual" ]; then rtg_new_ok=1; fi
             if [ "$rtg_superseded" -eq 1 ] && [ "$rtg_new_ok" -eq 1 ]; then
-              echo "PASS rtguard manifest source/test superseded by exact M11/M11-S2 manifest hash: $rel"
+              echo "PASS rtguard manifest source/test superseded by exact M11/M11-S2/M12-S1 manifest hash: $rel"
             else
-              fail_line "rtguard manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact M11 or M11-S2 supersession required)"
+              fail_line "rtguard manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact M11, M11-S2 or M12-S1 supersession required)"
               rt_bad=1
             fi
           fi
@@ -347,12 +437,15 @@ else
                    [ "${M11_NEWHASH[$rel]}" = "$actual" ]; then m10_new_ok=1; fi
                 if [ "$M11S2_FROZEN_VALID" -eq 1 ] &&
                    [ -n "${M11S2_NEWHASH[$rel]:-}" ] &&
-                   [ "${M11S2_NEWHASH[$rel]}" = "$actual" ]; then m10_new_ok=1; fi ;;
+                   [ "${M11S2_NEWHASH[$rel]}" = "$actual" ]; then m10_new_ok=1; fi
+                if [ "$M12S1_FROZEN_VALID" -eq 1 ] &&
+                   [ -n "${M12S1_NEWHASH[$rel]:-}" ] &&
+                   [ "${M12S1_NEWHASH[$rel]}" = "$actual" ]; then m10_new_ok=1; fi ;;
             esac
             if [ "$m10_new_ok" -eq 1 ]; then
               echo "PASS M10 frozen path superseded by exact new manifest hash: $rel"
             else
-              fail_line "M10 manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact rtguard/M11/M11-S2 supersession required)"
+              fail_line "M10 manifest source/test hash mismatch: $rel (got $actual want $hash; explicit exact rtguard/M11/M11-S2/M12-S1 supersession required)"
               m10_bad=1
             fi
           fi
@@ -459,6 +552,9 @@ else
         if [ "$M11S2_FROZEN_VALID" -eq 1 ] &&
            [ -n "${M11S2_NEWHASH[$rel]:-}" ] &&
            [ "${M11S2_NEWHASH[$rel]}" = "$actual" ]; then p9_new_ok=1; fi
+        if [ "$M12S1_FROZEN_VALID" -eq 1 ] &&
+           [ -n "${M12S1_NEWHASH[$rel]:-}" ] &&
+           [ "${M12S1_NEWHASH[$rel]}" = "$actual" ]; then p9_new_ok=1; fi
         if [ "$postm9_superseded" -eq 1 ] && [ "$p9_new_ok" -eq 1 ]; then
           echo "PASS post-M9 fix path superseded by exact new-manifest hash: $rel"
         else
@@ -622,6 +718,9 @@ else
         if [ "$M11S2_FROZEN_VALID" -eq 1 ] &&
            [ -n "${M11S2_NEWHASH[$rel]:-}" ] &&
            [ "${M11S2_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+        if [ "$M12S1_FROZEN_VALID" -eq 1 ] &&
+           [ -n "${M12S1_NEWHASH[$rel]:-}" ] &&
+           [ "${M12S1_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
         if [ "$superseded" -eq 1 ] && [ "$new_ok" -eq 1 ]; then
           echo "PASS M8 frozen path superseded by exact valid new manifest hash: $rel"
         else
@@ -694,6 +793,9 @@ else
     if [ "$M11S2_FROZEN_VALID" -eq 1 ] &&
        [ -n "${M11S2_NEWHASH[$rel]:-}" ] &&
        [ "${M11S2_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
+    if [ "$M12S1_FROZEN_VALID" -eq 1 ] &&
+       [ -n "${M12S1_NEWHASH[$rel]:-}" ] &&
+       [ "${M12S1_NEWHASH[$rel]}" = "$actual" ]; then new_ok=1; fi
     if [ "$m9_superseded" -eq 1 ] && [ "$new_ok" -eq 1 ]; then
       echo "PASS M9 historical path superseded by exact valid new manifest hash: $rel"
     else
@@ -751,6 +853,8 @@ v3/docs/XI_SSA_M11.md
 v3/docs/XI_SSA_M11_PROOF.md
 v3/docs/XI_SSA_M11S2.md
 v3/docs/XI_SSA_M11S2_PROOF.md
+v3/docs/XI_SSA_M12S1.md
+v3/docs/XI_SSA_M12S1_PROOF.md
 v3/docs/ARM64_QEMU_VALIDATION.md
 v3/docs/ROUTE_REVIEW.md
 v3/docs/SELFHOST_SEED_M0.md
@@ -1113,6 +1217,48 @@ for m11s2_rel in BASELINE_UBSAN_DIAGNOSTICS.md allowed_paths.txt \
 done
 if [ "$m11s2_harness_ok" -eq 1 ]; then
   echo "PASS M11-S2 verifier harness present: v3/verify_m11s2/*"
+fi
+
+# M12-S1 proof / candidate test / verifier harness pins.
+if [ -f "$ROOT/v3/docs/XI_SSA_M12S1_PROOF.md" ]; then
+  m12s1_proof_sha=$(sha256sum "$ROOT/v3/docs/XI_SSA_M12S1_PROOF.md" | awk '{print $1}')
+  if [ "$m12s1_proof_sha" = "995cc74d33b9b61e2d66e599a24fd04209a3a8c7765e97d990abb886f42572cd" ]; then
+    echo "PASS M12-S1 proof immutable SHA: v3/docs/XI_SSA_M12S1_PROOF.md"
+  else
+    fail_line "M12-S1 proof immutable SHA mismatch: got=$m12s1_proof_sha"
+  fi
+  if grep -q '^STATUS=PASS[[:space:]]*$' "$ROOT/v3/docs/XI_SSA_M12S1_PROOF.md"; then
+    echo "PASS M12-S1 proof records STATUS=PASS"
+  else
+    fail_line "M12-S1 proof does not record STATUS=PASS"
+  fi
+else
+  fail_line "missing required V3 doc: v3/docs/XI_SSA_M12S1_PROOF.md"
+fi
+if [ -f "$ROOT/v3/docs/XI_SSA_M12S1.md" ]; then
+  echo "PASS doc exists: v3/docs/XI_SSA_M12S1.md"
+else
+  fail_line "missing required V3 doc: v3/docs/XI_SSA_M12S1.md"
+fi
+if [ -f "$ROOT/test/v3/xi_ssa_m12s1.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m12s1.lua"
+else
+  fail_line "missing required V3 test: test/v3/xi_ssa_m12s1.lua"
+fi
+if [ -f "$ROOT/test/v3/xi_ssa_m12s1_diff.lua" ]; then
+  echo "PASS test exists: test/v3/xi_ssa_m12s1_diff.lua"
+else
+  fail_line "missing required verifier-owned test: test/v3/xi_ssa_m12s1_diff.lua"
+fi
+m12s1_harness_ok=1
+for m12s1_rel in allowed_paths.txt baseline_manifest.sha256                    baseline_manifest.sha256.sha256 candidate_manifest.sha256                    candidate_manifest.sha256.sha256 compare_lanes.py driver.sh                    freeze_manifest.sh manifest_check.sh mutation_selftest.sh                    oracle_manifest.sha256 oracle_manifest.sha256.sha256                    probe_aftereffect.lua probe_alloc.lua probe_api_compat.lua                    probe_cfg.lua probe_gcbarrier.lua probe_gcdeleg.lua                    probe_hooks_meta.lua probe_legacy.lua probe_lib.lua                    probe_negative.lua probe_predecline.lua probe_random.lua                    probe_raw.lua probe_serial.lua probe_stats.lua                    remote_asan.sh remote_asan_combined.sh remote_build.sh                    remote_checkhook.sh remote_cleanup.sh remote_legacy.sh                    remote_probe.sh verifier_diff.lua; do
+  if [ ! -f "$ROOT/v3/verify_m12s1/$m12s1_rel" ]; then
+    fail_line "missing M12-S1 verifier harness file: v3/verify_m12s1/$m12s1_rel"
+    m12s1_harness_ok=0
+  fi
+done
+if [ "$m12s1_harness_ok" -eq 1 ]; then
+  echo "PASS M12-S1 verifier harness present: v3/verify_m12s1/*"
 fi
 
 section "stale claims in V3 markdown docs"
