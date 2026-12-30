@@ -503,8 +503,9 @@ static int xi_op_supported_v6(BCOp op)
 }
 
 /* M13-S1 v7 boundary bytecodes: every effect/call/return/vararg/upvalue
-** write is an exact-PC block-exit handoff to the official VM. LXIR never
-** executes these operations or synthesizes their result ranges.
+** write and every non-modeled control/effect operation is an exact-PC
+** block-exit handoff to the official VM. LXIR never executes these
+** operations or synthesizes their result ranges.
 */
 static int xi_is_v7_boundary_op(BCOp op)
 {
@@ -513,12 +514,47 @@ static int xi_is_v7_boundary_op(BCOp op)
   case BC_VARG:
   case BC_USETV: case BC_USETS: case BC_USETN: case BC_USETP:
   case BC_TNEW: case BC_TDUP:
-  case BC_TSETV: case BC_TSETS: case BC_TSETB:
+  case BC_GGET: case BC_GSET:
+  case BC_TGETR: case BC_TSETV: case BC_TSETS: case BC_TSETB:
+  case BC_TSETM: case BC_TSETR:
   case BC_CAT:
+  case BC_FNEW: case BC_UCLO:
+  case BC_ITERC: case BC_ITERN: case BC_ISNEXT:
+  case BC_FORI: case BC_FORL: case BC_ITERL:
+  case BC_RETM: case BC_RET: case BC_RET0: case BC_RET1:
+  case BC_POW: case BC_IDIV: case BC_COMPOUND:
+  case BC_BNOT: case BC_BAND: case BC_BOR: case BC_BXOR:
+  case BC_BSHL: case BC_BSHR: case BC_BSAR:
+  case BC_ISTYPE: case BC_ISNUM:
     return 1;
   default:
     return 0;
   }
+}
+
+/* Control-transfer boundaries have no single linear continuation PC in the
+** current frame. Their continuation metadata is the explicit opaque sentinel.
+*/
+static int xi_is_v7_nonlinear_boundary(BCOp op)
+{
+  switch (op) {
+  case BC_CALLT: case BC_CALLMT:
+  case BC_RETM: case BC_RET: case BC_RET0: case BC_RET1:
+  case BC_UCLO: case BC_FORI: case BC_FORL:
+  case BC_ITERL: case BC_ISNEXT: case BC_ITERN:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static uint32_t xi_m13s1_bc_cont(BCOp op, uint32_t pc, uint32_t nbc)
+{
+  if (op == BC_CALLT || op == BC_CALLMT || bc_isret(op))
+    return 0u;
+  if (xi_is_v7_nonlinear_boundary(op))
+    return XI_NO_EFFECT_PC;
+  return pc + 1u < nbc ? pc + 1u : 0u;
 }
 
 static int xi_op_supported_v7(BCOp op)
@@ -536,7 +572,6 @@ static int xi_op_supported_v7(BCOp op)
   case BC_ADDVV: case BC_SUBVV: case BC_MULVV: case BC_DIVVV:
   case BC_MODVV:
   case BC_LOOP: case BC_JMP:
-  case BC_RETM: case BC_RET: case BC_RET0: case BC_RET1:
   case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT:
   case BC_ISEQV: case BC_ISNEV: case BC_ISEQS: case BC_ISNES:
   case BC_ISEQN: case BC_ISNEN:
@@ -795,12 +830,20 @@ static int xi_validate_boundary_v7(LowerCtx *c, uint32_t pc, BCIns ins)
 {
   BCOp op = bc_op(ins);
   uint32_t a = bc_a(ins), b = bc_b(ins), cc = bc_c(ins), d = bc_d(ins);
-  uint32_t nargs, argbase;
+  uint32_t nargs, argbase, nres;
   switch (op) {
-  case BC_CALL:
-    if (b > 2) { xierr(c->err, c->errsz, "bad CALL result count"); return 0; }
+  case BC_CALL: case BC_CALLM:
     if (!xi_check_slot(c, a)) return 0;
-    if (cc == 0) return 1;  /* Dynamic multi-result span: opaque boundary exit. */
+    /* B = nresults+1: 0=dynamic multret, 1=zero, 2=one, >2=fixed multi. */
+    if (b >= 2) {
+      nres = b - 1;
+      if (nres > c->nslots - a) {
+	xierr(c->err, c->errsz, "CALL result slots out of range");
+	return 0;
+      }
+    }
+    if (op == BC_CALLM) return 1;  /* Dynamic argument top: opaque. */
+    if (cc == 0) return 1;  /* Dynamic multi-argument span: opaque. */
     nargs = cc - 1; argbase = a + 1 + LJ_FR2;
     if (argbase > c->nslots ||
 	(nargs > 0 && (argbase >= c->nslots ||
@@ -809,9 +852,6 @@ static int xi_validate_boundary_v7(LowerCtx *c, uint32_t pc, BCIns ins)
       return 0;
     }
     return 1;
-  case BC_CALLM:
-    if (b > 2) { xierr(c->err, c->errsz, "bad CALLM result count"); return 0; }
-    return xi_check_slot(c, a);
   case BC_CALLT:
     if (d < 1) { xierr(c->err, c->errsz, "bad CALLT argument count"); return 0; }
     if (!xi_check_slot(c, a)) return 0;
@@ -830,6 +870,13 @@ static int xi_validate_boundary_v7(LowerCtx *c, uint32_t pc, BCIns ins)
       xierr(c->err, c->errsz, "VARG parameter count mismatch");
       return 0;
     }
+    if (b >= 2) {
+      nres = b - 1;
+      if (nres > c->nslots - a) {
+	xierr(c->err, c->errsz, "VARG result slots out of range");
+	return 0;
+      }
+    }
     return 1;
   case BC_USETV: case BC_USETN: case BC_USETP:
     return xi_validate_data(c, pc, ins);
@@ -843,8 +890,90 @@ static int xi_validate_boundary_v7(LowerCtx *c, uint32_t pc, BCIns ins)
   case BC_TSETV: case BC_TSETS: case BC_TSETB:
   case BC_CAT:
     return xi_validate_data(c, pc, ins);
+  case BC_TSETM: {
+    lua_Number num;
+    if (a < 1 || a > c->nslots ||
+	!xi_knum(c->pt, d, &num, c->err, c->errsz)) {
+      xierr(c->err, c->errsz, "bad TSETM operand");
+      return 0;
+    }
+    return 1;
+  }
+  case BC_GGET:
+    return xi_check_slot(c, a) &&
+	   xi_kstr(c->pt, d, c->err, c->errsz);
+  case BC_GSET:
+    return xi_check_slot(c, a) &&
+	   xi_kstr(c->pt, d, c->err, c->errsz);
+  case BC_TGETR: case BC_TSETR:
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_check_slot(c, cc);
+  case BC_FNEW: {
+    GCobj *o;
+    if (!xi_check_slot(c, a) || d >= c->pt->sizekgc) {
+      xierr(c->err, c->errsz, "bad FNEW operand");
+      return 0;
+    }
+    o = xi_kgc(c->pt, d);
+    if (o->gch.gct != ~LJ_TPROTO) {
+      xierr(c->err, c->errsz, "FNEW constant is not a prototype");
+      return 0;
+    }
+    return 1;
+  }
+  case BC_UCLO:
+    if (a > c->nslots) {
+      xierr(c->err, c->errsz, "UCLO level out of range");
+      return 0;
+    }
+    return 1;
+  case BC_ITERC: case BC_ITERN: case BC_ISNEXT:
+  case BC_FORI: case BC_FORL: case BC_ITERL:
+    if (a > c->nslots) {
+      xierr(c->err, c->errsz, "loop/iterator base out of range");
+      return 0;
+    }
+    if (op == BC_ITERC && b >= 2) {
+      nres = b - 1;
+      if (nres > c->nslots - a) {
+	xierr(c->err, c->errsz, "ITERC result slots out of range");
+	return 0;
+      }
+    }
+    return 1;
+  case BC_POW: case BC_IDIV:
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_check_slot(c, cc);
+  case BC_COMPOUND:
+    if (!xi_check_slot(c, a) || !xi_check_slot(c, b) || cc >= BC__MAX) {
+      xierr(c->err, c->errsz, "bad COMPOUND operand");
+      return 0;
+    }
+    return 1;
+  case BC_BNOT:
+    return xi_check_slot(c, a) && xi_check_slot(c, d);
+  case BC_BAND: case BC_BOR: case BC_BXOR:
+  case BC_BSHL: case BC_BSHR: case BC_BSAR:
+    return xi_check_slot(c, a) && xi_check_slot(c, b) &&
+	   xi_check_slot(c, cc);
+  case BC_ISTYPE: case BC_ISNUM:
+    return xi_check_slot(c, a);
   case BC_RETM:
     return xi_check_slot(c, a);
+  case BC_RET: {
+    uint32_t n;
+    if (d < 1) { xierr(c->err, c->errsz, "bad RET result count"); return 0; }
+    n = d - 1;
+    if (n > 0 && (a >= c->nslots || n > c->nslots - a)) {
+      xierr(c->err, c->errsz, "RET result slots out of range");
+      return 0;
+    }
+    return 1;
+  }
+  case BC_RET1:
+    return xi_check_slot(c, a);
+  case BC_RET0:
+    return 1;
   default:
     xierr(c->err, c->errsz, "bad v7 boundary opcode");
     return 0;
@@ -4540,7 +4669,8 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
     uint32_t gi;
     for (gi = 0; gi < pt->sizekgc; gi++) {
       GCobj *o = xi_kgc(pt, gi);
-      if (o->gch.gct != ~LJ_TSTR && o->gch.gct != ~LJ_TTAB) {
+      if (o->gch.gct != ~LJ_TSTR && o->gch.gct != ~LJ_TTAB &&
+	  !(c.v7 && o->gch.gct == ~LJ_TPROTO)) {
 	xierr(err, errsz, "unsupported GC constant type");
 	return 0;
       }
@@ -4616,11 +4746,11 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
       if (pc+1 < nbc) leader[pc+1] = 1;
       pc++;
     } else if (bc_isret(op)) {
-      uint32_t tp, fp;
-      if (c.v7 && op == BC_RETM) {
+      if (c.v7) {
 	if (!xi_validate_boundary_v7(&c, pc, ins)) goto done;
-      } else if (!xi_validate_term(&c, pc, ins, &tp, &fp)) {
-	goto done;
+      } else {
+	uint32_t tp, fp;
+	if (!xi_validate_term(&c, pc, ins, &tp, &fp)) goto done;
       }
       if (pc+1 < nbc) leader[pc+1] = 1;
       pc++;
@@ -4772,7 +4902,7 @@ static int xi_compile_proto_ex(lua_State *L, GCproto *pt, LXIR **out,
       } else if (op == BC_RET0 || op == BC_RET1 || op == BC_RET ||
 		 (c.v7 && op == BC_RETM)) {
 	bp = &((FBlock *)bcblocks.p)[id];
-	if (c.v7 && op == BC_RETM) {
+	if (c.v7) {
 	  bp->term = BT_BOUNDARY;
 	  bp->term_op = (uint8_t)op;
 	} else {
@@ -5629,14 +5759,26 @@ static int xi_v_expected_defslot(VerifyCtx *v, const XIInsn *in,
   *nslots = 0;
   switch (in->op) {
   case XI_OP_PARAM:
-    if (in->srcpc != 0 || bcop != BC_FUNCF || in->imm >= xi->numparams) {
+    if (in->srcpc != 0 ||
+	!(bcop == BC_FUNCF ||
+	  (xi->version == LXIR_VERSION_V7 && bcop == BC_FUNCV)) ||
+	in->imm >= xi->numparams) {
       *msg = "bad PARAM source pc";
       return 0;
+    }
+    if (xi->version == LXIR_VERSION_V7) {
+      BCOp want = (v->pt->flags & PROTO_VARARG) ? BC_FUNCV : BC_FUNCF;
+      if (bcop != want) {
+	*msg = "bad PARAM header/vararg mismatch";
+	return 0;
+      }
     }
     *slot = in->imm; *nslots = 1;
     return 1;
   case XI_OP_CONST:
-    if (in->srcpc == 0 && bcop == BC_FUNCF) {
+    if (in->srcpc == 0 &&
+	(bcop == BC_FUNCF ||
+	 (xi->version == LXIR_VERSION_V7 && bcop == BC_FUNCV))) {
       if (in->imm >= xi->nconsts ||
 	  v->consts[in->imm].tag != XI_C_NIL ||
 	  xi->framesize <= xi->numparams) {
@@ -5800,21 +5942,23 @@ static int xi_v_boundary_ok(VerifyCtx *v, const XIInsn *in, BCIns ins)
   BCOp op = bc_op(ins);
   uint32_t a = bc_a(ins), b = bc_b(ins), c = bc_c(ins), d = bc_d(ins);
   if ((uint32_t)op != in->imm) return 0;
-  if (!xi_is_v7_boundary_op(op) && op != BC_RETM) return 0;
+  if (!xi_is_v7_boundary_op(op)) return 0;
   if (in->srcpc == 0 || in->srcpc >= xi->proto_sizebc) return 0;
   switch (op) {
-  case BC_CALL: {
-    uint32_t nargs, argbase;
-    if (b > 2 || a >= xi->framesize) return 0;
-    if (c == 0) return 1;  /* opaque dynamic result span */
+  case BC_CALL: case BC_CALLM: {
+    uint32_t nargs, argbase, nres;
+    if (a >= xi->framesize) return 0;
+    if (b >= 2) {
+      nres = b - 1;
+      if (nres > xi->framesize - a) return 0;
+    }
+    if (op == BC_CALLM || c == 0) return 1;
     nargs = c - 1; argbase = a + 1 + LJ_FR2;
     if (argbase > xi->framesize) return 0;
     if (nargs > 0 && (argbase >= xi->framesize ||
 		      nargs > xi->framesize - argbase)) return 0;
     return 1;
     }
-  case BC_CALLM:
-    return b <= 2 && a < xi->framesize;
   case BC_CALLT: {
     uint32_t nargs, argbase;
     if (d < 1 || a >= xi->framesize) return 0;
@@ -5826,7 +5970,9 @@ static int xi_v_boundary_ok(VerifyCtx *v, const XIInsn *in, BCIns ins)
   case BC_CALLMT:
     return a < xi->framesize;
   case BC_VARG:
-    return a < xi->framesize && b <= 2 && c <= xi->numparams;
+    if (a >= xi->framesize || c > xi->numparams) return 0;
+    if (b >= 2 && b - 1 > xi->framesize - a) return 0;
+    return 1;
   case BC_USETV:
     return a < pt->sizeuv && d < xi->framesize;
   case BC_USETS:
@@ -5845,6 +5991,11 @@ static int xi_v_boundary_ok(VerifyCtx *v, const XIInsn *in, BCIns ins)
 	   XI_TNEW_HBITS(d) <= LJ_MAX_HBITS;
   case BC_TDUP:
     return a < xi->framesize && xi_vtab(v, d);
+  case BC_GGET: case BC_GSET:
+    return a < xi->framesize && xi_vstr(v, d);
+  case BC_TGETR: case BC_TSETR:
+    return a < xi->framesize && b < xi->framesize &&
+	   c < xi->framesize;
   case BC_TSETV:
     return a < xi->framesize && b < xi->framesize &&
 	   c < xi->framesize;
@@ -5852,11 +6003,50 @@ static int xi_v_boundary_ok(VerifyCtx *v, const XIInsn *in, BCIns ins)
     return a < xi->framesize && b < xi->framesize && xi_vstr(v, c);
   case BC_TSETB:
     return a < xi->framesize && b < xi->framesize && c <= 0xffu;
+  case BC_TSETM:
+    if (a < 1 || a > xi->framesize || d >= pt->sizekn) return 0;
+    {
+      cTValue *tv = proto_knumtv(pt, d);
+      return tvisint(tv) || tvisnum(tv);
+    }
+  case BC_FNEW:
+    if (a >= xi->framesize || d >= pt->sizekgc) return 0;
+    return xi_kgc(pt, d)->gch.gct == ~LJ_TPROTO;
   case BC_CAT:
     return a < xi->framesize && b < xi->framesize &&
 	   c < xi->framesize && b < c;
+  case BC_UCLO:
+    return a <= xi->framesize;
+  case BC_ITERC: case BC_ITERN: case BC_ISNEXT:
+  case BC_FORI: case BC_FORL: case BC_ITERL:
+    if (a > xi->framesize) return 0;
+    if (op == BC_ITERC && b >= 2 && b - 1 > xi->framesize - a) return 0;
+    return 1;
+  case BC_POW: case BC_IDIV:
+    return a < xi->framesize && b < xi->framesize &&
+	   c < xi->framesize;
+  case BC_COMPOUND:
+    return a < xi->framesize && b < xi->framesize && c < BC__MAX;
+  case BC_BNOT:
+    return a < xi->framesize && d < xi->framesize;
+  case BC_BAND: case BC_BOR: case BC_BXOR:
+  case BC_BSHL: case BC_BSHR: case BC_BSAR:
+    return a < xi->framesize && b < xi->framesize &&
+	   c < xi->framesize;
+  case BC_ISTYPE: case BC_ISNUM:
+    return a < xi->framesize;
   case BC_RETM:
     return a < xi->framesize;
+  case BC_RET: {
+    uint32_t n;
+    if (d < 1) return 0;
+    n = d - 1;
+    return n == 0 || (a < xi->framesize && n <= xi->framesize - a);
+    }
+  case BC_RET1:
+    return a < xi->framesize;
+  case BC_RET0:
+    return 1;
   default:
     return 0;
   }
@@ -7817,10 +8007,10 @@ int lj_xi_m13s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	  return 0;
 	}
 	fx = XI_M13S1_FX_BOUNDARY;
-	cont = in->srcpc + 1 < xi->proto_sizebc ?
-	       in->srcpc + 1 : 0u;
+	cont = xi_m13s1_bc_cont(bcop_op, in->srcpc, xi->proto_sizebc);
 	switch (bcop_op) {
-	case BC_CALL:
+	case BC_CALL: {
+	  uint32_t nres;
 	  kind = XI_M13S1_BK_CALL;
 	  if (c == 0) {
 	    arg_first = XI_NODEF; arg_count = XI_NODEF;
@@ -7829,23 +8019,37 @@ int lj_xi_m13s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	  } else {
 	    arg_first = a + 1 + LJ_FR2; arg_count = c - 1;
 	  }
-	  res_first = b == 1 ? XI_NODEF : a;
-	  res_count = b == 1 ? 0 : (b == 2 ? 1 : XI_NODEF);
+	  if (b == 0) {
+	    res_first = a; res_count = XI_NODEF;
+	  } else if (b == 1) {
+	    res_first = XI_NODEF; res_count = 0;
+	  } else {
+	    nres = b - 1;
+	    res_first = a; res_count = nres;
+	  }
 	  break;
+	  }
 	case BC_CALLM:
 	  kind = XI_M13S1_BK_CALL;
 	  arg_first = XI_NODEF;
 	  arg_count = XI_NODEF;
-	  res_first = b == 1 ? XI_NODEF : a;
-	  res_count = b == 1 ? 0 : (b == 2 ? 1 : XI_NODEF);
+	  if (b == 0) {
+	    res_first = a; res_count = XI_NODEF;
+	  } else if (b == 1) {
+	    res_first = XI_NODEF; res_count = 0;
+	  } else {
+	    res_first = a; res_count = b - 1;
+	  }
 	  break;
 	case BC_CALLT:
 	  kind = XI_M13S1_BK_TAILCALL;
-	  arg_first = d == 1 ? XI_NODEF : a + 1 + LJ_FR2;
-	  arg_count = d - 1;
+	  if (d == 1) {
+	    arg_first = XI_NODEF; arg_count = 0;
+	  } else {
+	    arg_first = a + 1 + LJ_FR2; arg_count = d - 1;
+	  }
 	  res_first = XI_NODEF;
 	  res_count = 0;
-	  cont = 0;
 	  break;
 	case BC_CALLMT:
 	  kind = XI_M13S1_BK_TAILCALL;
@@ -7853,12 +8057,16 @@ int lj_xi_m13s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	  arg_count = XI_NODEF;
 	  res_first = XI_NODEF;
 	  res_count = 0;
-	  cont = 0;
 	  break;
 	case BC_VARG:
 	  kind = XI_M13S1_BK_VARARG;
-	  res_first = b == 1 ? XI_NODEF : a;
-	  res_count = b == 1 ? 0 : (b == 2 ? 1 : XI_NODEF);
+	  if (b == 0) {
+	    res_first = a; res_count = XI_NODEF;
+	  } else if (b == 1) {
+	    res_first = XI_NODEF; res_count = 0;
+	  } else {
+	    res_first = a; res_count = b - 1;
+	  }
 	  break;
 	case BC_USETV:
 	  kind = XI_M13S1_BK_UPWRITE;
@@ -7867,27 +8075,95 @@ int lj_xi_m13s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	case BC_USETS: case BC_USETN: case BC_USETP:
 	  kind = XI_M13S1_BK_UPWRITE;
 	  break;
-	case BC_TNEW: case BC_TDUP:
+	case BC_TNEW: case BC_TDUP: case BC_GGET: case BC_TGETR:
+	case BC_FNEW: case BC_POW: case BC_IDIV: case BC_COMPOUND:
+	case BC_BNOT: case BC_BAND: case BC_BOR: case BC_BXOR:
+	case BC_BSHL: case BC_BSHR: case BC_BSAR:
 	  kind = XI_M13S1_BK_OTHER;
 	  res_first = a; res_count = 1;
+	  if (bcop_op == BC_POW || bcop_op == BC_IDIV ||
+	      bcop_op == BC_BAND || bcop_op == BC_BOR ||
+	      bcop_op == BC_BXOR || bcop_op == BC_BSHL ||
+	      bcop_op == BC_BSHR || bcop_op == BC_BSAR) {
+	    uint32_t lo = b < c ? b : c, hi = b < c ? c : b;
+	    arg_first = lo; arg_count = hi - lo + 1;
+	  } else if (bcop_op == BC_COMPOUND) {
+	    uint32_t lo = a < b ? a : b, hi = a < b ? b : a;
+	    arg_first = lo; arg_count = hi - lo + 1;
+	  } else if (bcop_op == BC_BNOT) {
+	    arg_first = d; arg_count = 1;
+	  } else if (bcop_op == BC_TGETR) {
+	    uint32_t lo = b < c ? b : c, hi = b < c ? c : b;
+	    arg_first = lo; arg_count = hi - lo + 1;
+	  }
 	  break;
-	case BC_TSETV:
+	case BC_GSET:
 	  kind = XI_M13S1_BK_OTHER;
-	  arg_first = a; arg_count = 3;
+	  arg_first = a; arg_count = 1;
 	  break;
-	case BC_TSETS: case BC_TSETB:
+	case BC_TSETR: {
+	  uint32_t lo = a < b ? a : b, hi = a < b ? b : a;
+	  if (c < lo) lo = c;
+	  if (c > hi) hi = c;
 	  kind = XI_M13S1_BK_OTHER;
-	  arg_first = a; arg_count = 2;
+	  arg_first = lo; arg_count = hi - lo + 1;
+	  break;
+	  }
+	case BC_TSETV: {
+	  uint32_t lo = a < b ? a : b, hi = a < b ? b : a;
+	  if (c < lo) lo = c;
+	  if (c > hi) hi = c;
+	  kind = XI_M13S1_BK_OTHER;
+	  arg_first = lo; arg_count = hi - lo + 1;
+	  break;
+	  }
+	case BC_TSETS: case BC_TSETB: {
+	  uint32_t lo = a < b ? a : b, hi = a < b ? b : a;
+	  kind = XI_M13S1_BK_OTHER;
+	  arg_first = lo; arg_count = hi - lo + 1;
+	  break;
+	  }
+	case BC_TSETM:
+	  kind = XI_M13S1_BK_OTHER;
+	  arg_first = XI_NODEF; arg_count = XI_NODEF;
 	  break;
 	case BC_CAT:
 	  kind = XI_M13S1_BK_OTHER;
 	  arg_first = b; arg_count = c - b + 1;
 	  res_first = a; res_count = 1;
 	  break;
+	case BC_ISTYPE: case BC_ISNUM:
+	  kind = XI_M13S1_BK_OTHER;
+	  arg_first = a; arg_count = 1;
+	  break;
+	case BC_UCLO:
+	case BC_ITERC: case BC_ITERN: case BC_ISNEXT:
+	case BC_FORI: case BC_FORL: case BC_ITERL:
+	  kind = XI_M13S1_BK_OTHER;
+	  arg_first = XI_NODEF; arg_count = XI_NODEF;
+	  res_first = XI_NODEF; res_count = XI_NODEF;
+	  break;
 	case BC_RETM:
 	  kind = XI_M13S1_BK_RETURN;
 	  res_first = a; res_count = XI_NODEF;
-	  cont = 0;
+	  break;
+	case BC_RET: {
+	  uint32_t n = d - 1;
+	  kind = XI_M13S1_BK_RETURN;
+	  if (n == 0) {
+	    res_first = XI_NODEF; res_count = 0;
+	  } else {
+	    res_first = a; res_count = n;
+	  }
+	  break;
+	  }
+	case BC_RET1:
+	  kind = XI_M13S1_BK_RETURN;
+	  res_first = a; res_count = 1;
+	  break;
+	case BC_RET0:
+	  kind = XI_M13S1_BK_RETURN;
+	  res_first = XI_NODEF; res_count = 0;
 	  break;
 	default:
 	  xierr(err, errsz, "M13-S1 unsupported boundary opcode");
@@ -7895,36 +8171,8 @@ int lj_xi_m13s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 	}
       } else if (in->op == XI_OP_RET0 || in->op == XI_OP_RET1 ||
 		 in->op == XI_OP_RETN) {
-	if (in->srcpc == 0) {
-	  xierr(err, errsz, "M13-S1 return source pc invalid");
-	  return 0;
-	}
-	if (in->op == XI_OP_RET0) {
-	  if (!(bcop_op == BC_RET0 ||
-		(bcop_op == BC_RET && d == 1))) {
-	    xierr(err, errsz, "M13-S1 RET0 source opcode mismatch");
-	    return 0;
-	  }
-	  res_first = XI_NODEF; res_count = 0;
-	} else if (in->op == XI_OP_RET1) {
-	  if (!(bcop_op == BC_RET1 ||
-		(bcop_op == BC_RET && d == 2)) || in->a >= xi->ndefs) {
-	    xierr(err, errsz, "M13-S1 RET1 source opcode mismatch");
-	    return 0;
-	  }
-	  res_first = a; res_count = 1;
-	} else {
-	  if (bcop_op != BC_RET || in->imm < 2 || in->imm > xi->framesize ||
-	      d != in->imm + 1 || in->a > xi->nopargs ||
-	      (uint64_t)in->a + in->imm > xi->nopargs) {
-	    xierr(err, errsz, "M13-S1 RETN source opcode/range mismatch");
-	    return 0;
-	  }
-	  res_first = a; res_count = in->imm;
-	}
-	kind = XI_M13S1_BK_RETURN;
-	fx = XI_M13S1_FX_BOUNDARY;
-	cont = 0;
+	xierr(err, errsz, "M13-S1 direct return opcode must be boundary");
+	return 0;
       } else if (xi_m13s1_derive_pure_admitted(in->op)) {
 	guards = xi_m12s2_derive_guard(in->op);
 	if (in->op == XI_OP_PARAM) {

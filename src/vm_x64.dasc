@@ -5001,8 +5001,6 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  // FRAME_VARG, fixed parameters copied/cleared and PC = header+4.
       |  cmp aword [PC-4+PC2PROTO(xi)], 0
       |  je >4
-      |  test dword [DISPATCH+DISPATCH_J(flags)], 1  // JIT_F_ON
-      |  jz >4
       |  mov L:RB, SAVE_L
       |  mov L:RB->base, BASE
       |  mov CARG1, L:RB
@@ -5011,12 +5009,17 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |.endif
       |  call extern lj_xi_m11_entry
       |  test eax, eax
-      |  js >4
+      |  js >5
       |  mov TMPRd, eax
       |  mov L:RB, SAVE_L
       |  mov BASE, L:RB->base
       |  mov KBASE, [PC-4+PC2PROTO(k)]
       |  lea PC, [PC+TMPR*4-4]
+      |  ins_next
+      |5:  // C call clobbered BASE: reload from L->base before official VM continues.
+      |  mov L:RB, SAVE_L
+      |  mov BASE, L:RB->base
+      |  mov KBASE, [PC-4+PC2PROTO(k)]
       |  ins_next
       |4:
       |  mov KBASE, [PC-4+PC2PROTO(k)]

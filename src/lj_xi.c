@@ -5398,11 +5398,34 @@ static uint8_t xi_m13s1_bc_kind(BCOp op)
   case BC_RET: case BC_RET0: case BC_RET1: case BC_RETM:
     return XI_M13S1_BK_RETURN;
   case BC_TNEW: case BC_TDUP:
-  case BC_TSETV: case BC_TSETS: case BC_TSETB:
+  case BC_GGET: case BC_GSET:
+  case BC_TGETR: case BC_TSETR:
+  case BC_TSETV: case BC_TSETS: case BC_TSETB: case BC_TSETM:
   case BC_CAT:
+  case BC_FNEW: case BC_UCLO:
+  case BC_ITERC: case BC_ITERN: case BC_ISNEXT:
+  case BC_FORI: case BC_FORL: case BC_ITERL:
+  case BC_POW: case BC_IDIV: case BC_COMPOUND:
+  case BC_BNOT: case BC_BAND: case BC_BOR: case BC_BXOR:
+  case BC_BSHL: case BC_BSHR: case BC_BSAR:
+  case BC_ISTYPE: case BC_ISNUM:
     return XI_M13S1_BK_OTHER;
   default:
     return XI_M13S1_BK_NONE;
+  }
+}
+
+static uint32_t xi_m13s1_bc_cont(BCOp op, uint32_t pc, uint32_t nbc)
+{
+  switch (op) {
+  case BC_CALLT: case BC_CALLMT:
+  case BC_RETM: case BC_RET: case BC_RET0: case BC_RET1:
+    return 0u;
+  case BC_UCLO: case BC_FORI: case BC_FORL:
+  case BC_ITERL: case BC_ISNEXT: case BC_ITERN:
+    return XI_NO_EFFECT_PC;
+  default:
+    return pc + 1u < nbc ? pc + 1u : 0u;
   }
 }
 
@@ -5602,26 +5625,26 @@ static int xi_m13s1_meta_preflight(lua_State *L, GCproto *pt, GCfunc *fn,
 	  om->effect_class != XI_M13S1_FX_BOUNDARY ||
 	  om->boundary_kind != kind || om->guard_mask != 0)
 	return 0;
-      cont = (kind == XI_M13S1_BK_TAILCALL || kind == XI_M13S1_BK_RETURN) ?
-	0u : (in->srcpc + 1 < xi->proto_sizebc ? in->srcpc + 1 : 0u);
+      cont = xi_m13s1_bc_cont(bcop_op, in->srcpc, xi->proto_sizebc);
       if (om->continuation_pc != cont) return 0;
       if (om->arg_count != XI_NODEF && om->arg_count > xi->framesize)
 	return 0;
       if (om->result_count != XI_NODEF &&
 	  om->result_count > xi->framesize) return 0;
       if (om->arg_count != XI_NODEF && om->arg_count > 0 &&
-	  (om->arg_first == XI_NODEF || om->arg_first >= xi->framesize))
+	  (om->arg_first == XI_NODEF || om->arg_first >= xi->framesize ||
+	   om->arg_count > xi->framesize - om->arg_first))
 	return 0;
       if (om->result_count != XI_NODEF && om->result_count > 0 &&
 	  (om->result_first == XI_NODEF ||
-	   om->result_first >= xi->framesize)) return 0;
+	   om->result_first >= xi->framesize ||
+	   om->result_count > xi->framesize - om->result_first)) return 0;
       if (om->arg_count == XI_NODEF &&
-	  !(kind == XI_M13S1_BK_CALL ||
-	    kind == XI_M13S1_BK_TAILCALL)) return 0;
+	  !(kind == XI_M13S1_BK_CALL || kind == XI_M13S1_BK_TAILCALL ||
+	    kind == XI_M13S1_BK_OTHER)) return 0;
       if (om->result_count == XI_NODEF &&
-	  !(kind == XI_M13S1_BK_CALL ||
-	    kind == XI_M13S1_BK_VARARG ||
-	    kind == XI_M13S1_BK_RETURN)) return 0;
+	  !(kind == XI_M13S1_BK_CALL || kind == XI_M13S1_BK_VARARG ||
+	    kind == XI_M13S1_BK_RETURN || kind == XI_M13S1_BK_OTHER)) return 0;
       /* Boundary is the only block exit; opaque dynamic ranges cannot flow
       ** into LXIR successors. Explicitly fail closed if any successor exists. */
       if (bl->nsucc != 0) return 0;
@@ -6064,9 +6087,7 @@ static int xi_m13s1_entry_run(lua_State *L, TValue *base, GCfunc *fn,
 	BCOp bcop = bc_op(norm_ins);
 	{
 	  uint32_t want_cont =
-	    (kind == XI_M13S1_BK_TAILCALL ||
-	     kind == XI_M13S1_BK_RETURN) ? 0u :
-	    (in->srcpc + 1 < xi->proto_sizebc ? in->srcpc + 1 : 0u);
+	    xi_m13s1_bc_cont(bcop, in->srcpc, xi->proto_sizebc);
 	  if (om->effect_class != XI_M13S1_FX_BOUNDARY ||
 	    om->guard_mask != 0 || in->srcpc == 0 ||
 	    om->continuation_pc != want_cont ||
@@ -6587,6 +6608,22 @@ static int xi_m13s1_reject_lua(lua_State *L, const char *msg)
   return 2;
 }
 
+#if LJ_HASJIT
+/* M13-S1 clean activation must not leave pre-existing default-JIT traces on
+** the proto (e.g. patched BC_JFUNCF headers) that would bypass the M13 entry
+** marker. Refuse opt-in pre-effect while JIT/GC trace hazards are active so
+** no partial marker/flush state can occur.
+*/
+static int xi_m13s1_jit_optin_hazard(lua_State *L)
+{
+  global_State *g = G(L);
+  jit_State *J = L2J(L);
+  return (g->hookmask & HOOK_GC) != 0 ||
+	 J->state != LJ_TRACE_IDLE ||
+	 tvref(g->jit_base) != NULL;
+}
+#endif
+
 static int xi_m13s1_optin_lua(lua_State *L)
 {
   GCfunc *fn;
@@ -6602,6 +6639,11 @@ static int xi_m13s1_optin_lua(lua_State *L)
   if (pt->flags & (PROTO_CHILD|PROTO_FFI|PROTO_NOJIT|PROTO_ILOOP))
     return xi_m13s1_reject_lua(L,
       "XI M13-S1 prototype has unsupported flags");
+#if LJ_HASJIT
+  if (xi_m13s1_jit_optin_hazard(L))
+    return xi_m13s1_reject_lua(L,
+      "M13-S1 opt-in rejected: active JIT/GC trace hazard");
+#endif
   xi = proto_xi(pt);
   if (xi) {
     if (xi_is_callframe(xi))
@@ -6647,6 +6689,10 @@ static int xi_m13s1_optin_lua(lua_State *L)
       lua_pushstring(L, err[0] ? err : "M13-S1 metadata rejected");
       return 2;
     }
+#if LJ_HASJIT
+    if (pt->trace)
+      lj_trace_flushproto(G(L), pt);
+#endif
     xi_m13s1_stats.compiled++;
     lua_pushvalue(L, 1);
     return 1;
@@ -6662,6 +6708,10 @@ static int xi_m13s1_optin_lua(lua_State *L)
     return 2;
   }
   setmref(pt->xi, nxi);
+#if LJ_HASJIT
+  if (pt->trace)
+    lj_trace_flushproto(G(L), pt);
+#endif
   xi_m13s1_stats.compiled++;
   lua_pushvalue(L, 1);
   return 1;
