@@ -17,6 +17,7 @@
 #define LXIR_VERSION_V4		4u
 #define LXIR_VERSION_V5		5u
 #define LXIR_VERSION_V6		6u
+#define LXIR_VERSION_V7		7u
 #define LXIR_VERSION		LXIR_VERSION_V4
 #define XI_NO_EFFECT_PC		0xffffffffu
 
@@ -120,6 +121,7 @@ typedef enum {
   XI_OP_SETUPVAL,	/* upvalue[imm] = value a; no def */
   XI_OP_LEN,		/* M12-S2 v6: a=#b; def = result; b = source register D */
   XI_OP_CAT,		/* M12-S2 v6: a=opargs index; b=RB; imm=n; def = result */
+  XI_OP_BOUNDARY,	/* M13-S1 v7: imm=exact BC opcode; block exit handoff */
   XI_OP__MAX
 } XIOp;
 
@@ -323,6 +325,11 @@ typedef struct XICallFrameReq {
 */
 #define XI_F_M12S2_VERIFIED	1024u
 
+/* M13-S1 v7 runtime-only entry/provenance bits. Never serialized; VERIFIED is
+** inert and cannot activate entry execution after preload clears ENTRY. */
+#define XI_F_M13S1_ENTRY	2048u
+#define XI_F_M13S1_VERIFIED	4096u
+
 /* -- M11-S1 / M11-S2 verifier-derived per-frame metadata (runtime only). -- */
 #define XI_M11_META_MAGIC	0x4d31314du	/* "M11M" */
 #define XI_M11S2_META_MAGIC	0x4d53324du	/* "MS2M" */
@@ -473,6 +480,66 @@ static LJ_AINLINE XIM12S2OpMeta *xi_m12s2_ops(XIM12S2Meta *m)
   return (XIM12S2OpMeta *)((char *)m + sizeof(XIM12S2Meta));
 }
 
+/* -- M13-S1 v7 exact-PC prefix boundary metadata (runtime only). --------- */
+#define XI_M13S1_META_MAGIC	0x4d31334du	/* "M13M" */
+#define XI_M13S1_MAX_DEFS	XI_M12_MAX_DEFS
+#define XI_M13S1_MAX_PHIS	XI_M12_MAX_PHIS
+
+#define XI_M13S1_BK_NONE	0u
+#define XI_M13S1_BK_CALL	1u	/* CALL/CALLM/CALLT/CALLMT */
+#define XI_M13S1_BK_VARARG	2u	/* VARG */
+#define XI_M13S1_BK_UPWRITE	3u	/* USETV/USETS/USETN/USETP */
+#define XI_M13S1_BK_RETURN	4u	/* RET/RET0/RET1/RETM */
+#define XI_M13S1_BK_OTHER	5u	/* TNEW/TDUP/TSETV/TSETS/TSETB/CAT */
+#define XI_M13S1_BK_TAILCALL	6u	/* CALLT/CALLMT tail-call exits */
+
+#define XI_M13S1_FX_NONE	0u
+#define XI_M13S1_FX_BOUNDARY	1u	/* official-VM boundary handoff only */
+
+/* Explicit per-instruction effect/boundary ledger. Boundary entries are block
+** exits; srcpc is the exact boundary instruction PC, continuation_pc is the
+** official bytecode continuation PC (srcpc+1) for non-tail boundaries and 0
+** for tail-call/return exits. Dynamic/opaque argument or result ranges use
+** XI_NODEF sentinels and have no LXIR successor; boundary dominance is
+** required before LXIR can execute any prefix. No LXIR successor exists at a
+** boundary, so official VM owns all results and continuation semantics.
+*/
+typedef struct XIM13S1OpMeta {
+  uint32_t srcpc;
+  uint32_t resume_pc;
+  uint32_t span;
+  uint32_t arg_first;
+  uint32_t arg_count;
+  uint32_t result_first;
+  uint32_t result_count;
+  uint32_t continuation_pc;
+  uint16_t guard_mask;
+  uint8_t effect_class;
+  uint8_t boundary_kind;
+  uint8_t op;
+  uint8_t pad[3];
+} XIM13S1OpMeta;
+
+typedef struct XIM13S1Meta {
+  uint32_t magic;
+  uint32_t total_size;
+  uint32_t ninsns;
+  uint32_t ndefs;
+  uint32_t framesize;
+  uint32_t numparams;
+  uint32_t nblocks;
+  uint32_t neffects;
+  uint32_t first_effect_commit_pc;
+  uint8_t vararg;
+  uint8_t pad[3];
+  uint64_t live_mask[4];
+} XIM13S1Meta;
+
+static LJ_AINLINE XIM13S1OpMeta *xi_m13s1_ops(XIM13S1Meta *m)
+{
+  return (XIM13S1OpMeta *)((char *)m + sizeof(XIM13S1Meta));
+}
+
 static LJ_AINLINE const XIBlock *xi_blocks(const LXIR *xi)
 {
   return (const XIBlock *)((const char *)xi + xi->off_blocks);
@@ -543,6 +610,8 @@ LJ_FUNC int lj_xi_compile_m12s1_proto(lua_State *L, GCproto *pt, LXIR **out,
 				      char *err, size_t errsz);
 LJ_FUNC int lj_xi_compile_m12s2_proto(lua_State *L, GCproto *pt, LXIR **out,
 				      char *err, size_t errsz);
+LJ_FUNC int lj_xi_compile_m13s1_proto(lua_State *L, GCproto *pt, LXIR **out,
+				      char *err, size_t errsz);
 LJ_FUNC int lj_xi_m11_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 			     XIM11Meta *meta, char *err, size_t errsz);
 LJ_FUNC int lj_xi_m11s2_derive(lua_State *L, GCproto *pt, const LXIR *xi,
@@ -551,6 +620,8 @@ LJ_FUNC int lj_xi_m12s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 			       XIM12Meta *meta, char *err, size_t errsz);
 LJ_FUNC int lj_xi_m12s2_derive(lua_State *L, GCproto *pt, const LXIR *xi,
 			       XIM12S2Meta *meta, char *err, size_t errsz);
+LJ_FUNC int lj_xi_m13s1_derive(lua_State *L, GCproto *pt, const LXIR *xi,
+			       XIM13S1Meta *meta, char *err, size_t errsz);
 LJ_FUNC uint64_t lj_xi_proto_fingerprint(lua_State *L, GCproto *pt);
 LJ_FUNC int lj_xi_verify(lua_State *L, GCproto *pt, const LXIR *xi,
 			 char *err, size_t errsz);
@@ -575,6 +646,7 @@ LJ_FUNC void lj_xi_jit_trace_stopped(struct jit_State *J);
 LJ_FUNC void lj_xi_jit_trace_aborted(struct jit_State *J);
 LJ_FUNC void lj_xi_callframe_before_call(struct jit_State *J,
 					 uint32_t func, int32_t nargs);
+LJ_FUNC void lj_xi_m13s1_tailcall_guard(struct jit_State *J, uint32_t func);
 LJ_FUNC void lj_xi_callframe_entry_guard(lua_State *L, TValue *base);
 LJ_FUNC int lj_xi_m11_entry(lua_State *L, TValue *base);
 LUALIB_API int luaopen_jit_xi(lua_State *L);

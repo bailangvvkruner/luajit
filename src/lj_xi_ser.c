@@ -25,6 +25,7 @@
 #define XI_SER_FORMAT_V4	2u
 #define XI_SER_FORMAT_V5	3u
 #define XI_SER_FORMAT_V6	4u
+#define XI_SER_FORMAT_V7	5u
 #define XI_SER_HEADER_SIZE	48u
 #define XI_CALLSITE_SER_SIZE	68u
 
@@ -455,7 +456,8 @@ static uint32_t xi_ser_payload_size(const LXIR *xi, uint64_t *out)
   uint64_t pos;
   if (!xi || (xi->version != LXIR_VERSION_V4 &&
 	      xi->version != LXIR_VERSION_V5 &&
-	      xi->version != LXIR_VERSION_V6))
+	      xi->version != LXIR_VERSION_V6 &&
+      xi->version != LXIR_VERSION_V7))
     return 0;
   pos = (xi_is_callframe(xi) ? 12u : 11u) * 4u;
   pos += (uint64_t)xi->nblocks * 11u * 4u;
@@ -507,6 +509,8 @@ int lj_xi_serialize(lua_State *L, GCproto *pt, const LXIR *xi,
     format = XI_SER_FORMAT_V5;
   else if (xi->version == LXIR_VERSION_V6)
     format = XI_SER_FORMAT_V6;
+  else if (xi->version == LXIR_VERSION_V7)
+    format = XI_SER_FORMAT_V7;
   else {
     xserr(err, errsz, "unsupported XI LXIR version");
     return 0;
@@ -833,21 +837,24 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
     return 0;
   }
   if (format != XI_SER_FORMAT_V4 && format != XI_SER_FORMAT_V5 &&
-      format != XI_SER_FORMAT_V6) {
+      format != XI_SER_FORMAT_V6 && format != XI_SER_FORMAT_V7) {
     xserr(err, errsz, "unsupported XI blob format");
     return 0;
   }
   if ((format == XI_SER_FORMAT_V4 && version != LXIR_VERSION_V4) ||
       (format == XI_SER_FORMAT_V5 && version != LXIR_VERSION_V5) ||
-      (format == XI_SER_FORMAT_V6 && version != LXIR_VERSION_V6)) {
+      (format == XI_SER_FORMAT_V6 && version != LXIR_VERSION_V6) ||
+      (format == XI_SER_FORMAT_V7 && version != LXIR_VERSION_V7)) {
     /* Preserve the historical M5/libjit diagnostics while accepting the
     ** new format-3/version-5 pair.  A format-3 blob still carrying the old
     ** version-4 value is the legacy M5 format-field mutation case (format 3
-    ** was unsupported before v5); legacy format-2/version-mismatch keeps the
-    ** old LXIR version diagnostic.  Other cross-pairs report the combined
+    ** was unsupported before v5); format-5 mutations also keep the historical
+    ** unsupported-format diagnostic.  Legacy format-2/version-mismatch keeps
+    ** the old LXIR version diagnostic.  Other cross-pairs report the combined
     ** format/version mismatch.
     */
-    if (format == XI_SER_FORMAT_V5 && version == LXIR_VERSION_V4)
+    if ((format == XI_SER_FORMAT_V5 && version == LXIR_VERSION_V4) ||
+        format == XI_SER_FORMAT_V7)
       xserr(err, errsz, "unsupported XI blob format");
     else if (format == XI_SER_FORMAT_V4)
       xserr(err, errsz, "XI blob LXIR version mismatch");
@@ -907,8 +914,8 @@ int lj_xi_deserialize(lua_State *L, GCproto *pt, const char *data, size_t size,
       nopargs > LXIR_MAX_OPARGS ||
       ndefslots != ndefs ||
       nloops > LXIR_MAX_LOOPS || nloops > nblocks * 2u ||
-      ((version == LXIR_VERSION_V4 || version == LXIR_VERSION_V6) &&
-       ncallsites != 0u) ||
+      ((version == LXIR_VERSION_V4 || version == LXIR_VERSION_V6 ||
+	version == LXIR_VERSION_V7) && ncallsites != 0u) ||
       ncallsites > LXIR_MAX_CALLSITES ||
       npreds > nblocks * 2u ||
       framesize > 255u || numparams > framesize) {

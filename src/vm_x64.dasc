@@ -4995,6 +4995,33 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  movzx RDd, PC_RD
       |  jmp =>BC_JLOOP
     } else {
+      |  // M13-A1 bounded vararg LXIR entry hook (runtime-gated, mirrors
+      |  // BC_IFUNCF convention). Complete official vararg frame setup is in
+      |  // place: BASE = new base, [BASE-2] = LFUNC copy, [BASE-1] = delta|
+      |  // FRAME_VARG, fixed parameters copied/cleared and PC = header+4.
+      |  cmp aword [PC-4+PC2PROTO(xi)], 0
+      |  je >4
+      |  mov L:RB, SAVE_L
+      |  mov L:RB->base, BASE
+      |  mov CARG1, L:RB
+      |.if not X64WIN
+      |  mov CARG2, BASE
+      |.endif
+      |  call extern lj_xi_m11_entry
+      |  test eax, eax
+      |  js >5
+      |  mov TMPRd, eax
+      |  mov L:RB, SAVE_L
+      |  mov BASE, L:RB->base
+      |  mov KBASE, [PC-4+PC2PROTO(k)]
+      |  lea PC, [PC+TMPR*4-4]
+      |  ins_next
+      |5:  // C call clobbered BASE: reload from L->base before official VM continues.
+      |  mov L:RB, SAVE_L
+      |  mov BASE, L:RB->base
+      |  mov KBASE, [PC-4+PC2PROTO(k)]
+      |  ins_next
+      |4:
       |  mov KBASE, [PC-4+PC2PROTO(k)]
       |  ins_next
     }

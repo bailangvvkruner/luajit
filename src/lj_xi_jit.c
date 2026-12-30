@@ -1777,6 +1777,46 @@ void lj_xi_callframe_entry_guard(lua_State *L, TValue *base)
   }
 }
 
+static LJ_AINLINE int xi_v7_entry_active(const LXIR *xi)
+{
+  return xi != NULL && xi->magic == LXIR_MAGIC &&
+	 xi->version == LXIR_VERSION_V7 &&
+	 (xi->flags & XI_F_M13S1_ENTRY) != 0;
+}
+
+/* Bounded direct V7 callee guard for the existing recorder call hook.
+** Only the directly called closure and a directly resolvable __call
+** metamethod are inspected; legacy V5 callframe token/stat logic below
+** remains untouched when the caller is a valid callframe sidecar.
+*/
+static void xi_m13s1_before_call_guard(jit_State *J, uint32_t func)
+{
+  cTValue *ftv;
+  GCproto *cpt = NULL;
+  if (!J || !J->pt || !J->L || func >= J->pt->framesize) return;
+  ftv = &J->L->base[func];
+  if (tvisfunc(ftv)) {
+    GCfunc *fn = funcV(ftv);
+    if (isluafunc(fn)) cpt = funcproto(fn);
+  } else {
+    cTValue *mo = lj_meta_lookup(J->L, ftv, MM_call);
+    if (tvisfunc(mo)) {
+      GCfunc *fn = funcV(mo);
+      if (isluafunc(fn)) cpt = funcproto(fn);
+    }
+  }
+  if (cpt && xi_v7_entry_active(proto_xi(cpt)))
+    lj_trace_err(J, LJ_TRERR_BADTYPE);
+}
+
+/* A2 tailcall guard: same bounded active-V7 direct callee/__call check,
+** used only by lj_record_tailcall. Does not touch legacy V5 callframe paths.
+*/
+void lj_xi_m13s1_tailcall_guard(jit_State *J, uint32_t func)
+{
+  xi_m13s1_before_call_guard(J, func);
+}
+
 void lj_xi_callframe_before_call(jit_State *J, uint32_t func, int32_t nargs)
 {
   LXIR *xi;
@@ -1791,8 +1831,10 @@ void lj_xi_callframe_before_call(jit_State *J, uint32_t func, int32_t nargs)
   if (!xi || xi->magic != LXIR_MAGIC || !xi_is_callframe(xi) ||
       xi->flags != XI_F_CALLFRAME || xi->ncallsites != 1u ||
       xi->off_callsites >= xi->size ||
-      xi->off_callsites > (uint32_t)xi->size - sizeof(XICallSite))
+      xi->off_callsites > (uint32_t)xi->size - sizeof(XICallSite)) {
+    xi_m13s1_before_call_guard(J, func);
     return;
+  }
   cs = xi_callsites(xi);
   if ((uint32_t)nargs != cs->nargs) {
     tok = XI_CF_REJ_NARGS_CHANGE;
@@ -1866,8 +1908,10 @@ int lj_xi_jit_root_blocked(jit_State *J)
   LXIR *xi;
   if (!J->pt || !J->pc) return 0;
   xi = proto_xi(J->pt);
-  if (!xi || xi->magic != LXIR_MAGIC ||
-      (xi->version != LXIR_VERSION_V4 && xi->version != LXIR_VERSION_V5))
+  if (!xi || xi->magic != LXIR_MAGIC) return 0;
+  if (xi->version == LXIR_VERSION_V7)
+    return xi_v7_entry_active(xi) ? 1 : 0;
+  if (xi->version != LXIR_VERSION_V4 && xi->version != LXIR_VERSION_V5)
     return 0;
   if (xi_is_callframe(xi)) {
     /* A pure callee-only sidecar attached to the helper proto must block
@@ -1900,7 +1944,7 @@ int lj_xi_jit_side_blocked(jit_State *J)
     if (xi && xi->magic == LXIR_MAGIC &&
 	((xi->version == LXIR_VERSION_V4 &&
 	  (xi->flags & XI_F_JIT_ELIGIBLE)) ||
-	 xi_is_callframe(xi)))
+	 xi_is_callframe(xi) || xi_v7_entry_active(xi)))
       return 1;
   }
   if (J->parent > 0 && (MSize)J->parent < J->sizetrace &&
@@ -1912,7 +1956,7 @@ int lj_xi_jit_side_blocked(jit_State *J)
       if (xi && xi->magic == LXIR_MAGIC &&
 	  ((xi->version == LXIR_VERSION_V4 &&
 	    (xi->flags & XI_F_JIT_ELIGIBLE)) ||
-	   xi_is_callframe(xi)))
+	   xi_is_callframe(xi) || xi_v7_entry_active(xi)))
 	return 1;
     }
   }
