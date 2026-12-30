@@ -1809,6 +1809,14 @@ static void xi_m13s1_before_call_guard(jit_State *J, uint32_t func)
     lj_trace_err(J, LJ_TRERR_BADTYPE);
 }
 
+/* A2 tailcall guard: same bounded active-V7 direct callee/__call check,
+** used only by lj_record_tailcall. Does not touch legacy V5 callframe paths.
+*/
+void lj_xi_m13s1_tailcall_guard(jit_State *J, uint32_t func)
+{
+  xi_m13s1_before_call_guard(J, func);
+}
+
 void lj_xi_callframe_before_call(jit_State *J, uint32_t func, int32_t nargs)
 {
   LXIR *xi;

@@ -1359,6 +1359,25 @@ return f
   eq(target(4, 5), 9, "fingerprint mismatch target unaffected")
 end
 
+-- A2 no-JIT parity: unmarked caller tailcall to active V7 callee works in
+-- both process lanes before the H2 JIT section enables the recorder.
+do
+  local callee = fresh([[local function f(x) return x + 5 end return f]],
+                       "m13s1_tail_joff_callee")
+  optin(callee, "A2 joff tailcallee")
+  local caller = fresh([[local function caller(fn, x) return fn(x) end return caller]],
+                       "m13s1_tail_joff_caller")
+  local before = snap()
+  local r = caller(callee, 7)
+  local after = snap()
+  eq(r, 12, "A2 no-JIT tailcall result parity")
+  eq(after.entry_executed - before.entry_executed, 1,
+     "A2 no-JIT tailcall entered M13 once")
+  eq(after.entry_return_boundaries - before.entry_return_boundaries, 1,
+     "A2 no-JIT tailcall return boundary once")
+  eq(after.entry_replays, 0, "A2 no-JIT tailcall replay zero")
+end
+
 -- ---- 9) H2 JIT fail-closed guards and opt-in/clean-activation hazards ----
 if jitmod and type(jitmod.on) == "function" then
   local self = debug.getinfo(1, "f")
@@ -1401,6 +1420,115 @@ if jit_ready then
     if h0 then eq(raw_header_op(fs), 0x60, "H2 active root header stays BC_FUNCF") end
     if ju and type(ju.funcinfo) == "function" then
       eq(ju.funcinfo(fs).trace, 0, "H2 active root has no compiled proto trace")
+    end
+  end
+  -- A2 H2: unmarked hot caller tailcalls to active V7 callee must abort
+  -- recording via the bounded guard, never compiling a consuming caller trace.
+  do
+    local callee = fresh([[local function f(x) return x + 5 end return f]],
+                         "m13s1_h2_tail_callee")
+    optin(callee, "A2 fixed tailcall callee")
+    local caller = fresh([[local function caller(fn, x) return fn(x) end return caller]],
+                         "m13s1_h2_tail_caller")
+    local before = snap()
+    local sum = 0
+    for i = 1, 500 do sum = sum + caller(callee, i) end
+    local after = snap()
+    eq(sum, 500 * 5 + (500 * 501) / 2, "A2 fixed tailcall sum")
+    eq(after.entry_executed - before.entry_executed, 500,
+       "A2 fixed tailcall all 500 entered M13 (no caller-trace bypass)")
+    eq(after.entry_replays, 0, "A2 fixed tailcall replay zero")
+    if ju and type(ju.funcinfo) == "function" then
+      eq(ju.funcinfo(caller).trace, 0,
+         "A2 fixed tailcall caller has no consuming trace")
+      eq(ju.funcinfo(callee).trace, 0,
+         "A2 fixed tailcall callee has no compiled trace")
+    end
+  end
+  -- A2 dynamic-result tailcall BC_CALLMT from unmarked hot caller.
+  do
+    local callee = fresh([[local function f(x) return x + 5 end return f]],
+                         "m13s1_h2_callmt_callee")
+    optin(callee, "A2 dynamic tailcall callee")
+    local caller = fresh([[local function caller(fn, ...) return fn(...) end return caller]],
+                         "m13s1_h2_callmt_caller")
+    local before = snap()
+    local sum = 0
+    for i = 1, 500 do sum = sum + caller(callee, i) end
+    local after = snap()
+    eq(sum, 500 * 5 + (500 * 501) / 2, "A2 CALLMT tailcall sum")
+    eq(after.entry_executed - before.entry_executed, 500,
+       "A2 CALLMT tailcall all 500 entered M13 (no caller-trace bypass)")
+    eq(after.entry_replays, 0, "A2 CALLMT tailcall replay zero")
+    if ju and type(ju.funcinfo) == "function" then
+      eq(ju.funcinfo(caller).trace, 0,
+         "A2 CALLMT tailcall caller has no consuming trace")
+      eq(ju.funcinfo(callee).trace, 0,
+         "A2 CALLMT tailcall callee has no compiled trace")
+    end
+  end
+  -- A2 __call metamethod tailcall resolves active V7 callee and aborts.
+  do
+    local callee = fresh([[local function f(self, x) return x + 5 end return f]],
+                         "m13s1_h2_callmm_callee")
+    optin(callee, "A2 __call tailcall callee")
+    local callable = setmetatable({}, { __call = callee })
+    local caller = fresh([[local function caller(fn, x) return fn(x) end return caller]],
+                         "m13s1_h2_callmm_caller")
+    local before = snap()
+    local sum = 0
+    for i = 1, 500 do sum = sum + caller(callable, i) end
+    local after = snap()
+    eq(sum, 500 * 5 + (500 * 501) / 2, "A2 __call tailcall sum")
+    eq(after.entry_executed - before.entry_executed, 500,
+       "A2 __call tailcall all 500 entered M13 (no caller-trace bypass)")
+    eq(after.entry_replays, 0, "A2 __call tailcall replay zero")
+    if ju and type(ju.funcinfo) == "function" then
+      eq(ju.funcinfo(caller).trace, 0,
+         "A2 __call tailcall caller has no consuming trace")
+      eq(ju.funcinfo(callee).trace, 0,
+         "A2 __call tailcall callee has no compiled trace")
+    end
+  end
+  -- A2 plain unmarked and inert preload tailcalls keep default JIT behavior.
+  do
+    local callee = fresh([[local function f(x) return x + 5 end return f]],
+                         "m13s1_h2_tail_plain_callee")
+    local caller = fresh([[local function caller(fn, x) return fn(x) end return caller]],
+                         "m13s1_h2_tail_plain_caller")
+    local before = snap()
+    local sum = 0
+    for i = 1, 500 do sum = sum + caller(callee, i) end
+    local after = snap()
+    eq(sum, 500 * 5 + (500 * 501) / 2, "A2 plain tailcall sum")
+    eq(after.entry_executed, before.entry_executed,
+       "A2 plain tailcall no M13 entry")
+    eq(after.entry_replays, 0, "A2 plain tailcall replay zero")
+    if ju and type(ju.funcinfo) == "function" then
+      ck(type(ju.funcinfo(caller).trace) == "number" and
+         ju.funcinfo(caller).trace ~= 0,
+         "A2 plain tailcall caller still default-JIT compiles")
+    end
+    local tmpl = fresh([[local function f(x) return x + 5 end return f]],
+                       "m13s1_h2_tail_inert_tmpl")
+    optin(tmpl, "A2 inert tail template")
+    local blob = assert(xi.dump(tmpl))
+    local inert = fresh([[local function f(x) return x + 5 end return f]],
+                        "m13s1_h2_tail_inert")
+    eq(xi.preload(inert, blob), true, "A2 inert tail preload")
+    local inert_caller = fresh([[local function caller(fn, x) return fn(x) end return caller]],
+                               "m13s1_h2_tail_inert_caller")
+    local before2 = snap()
+    local sum2 = 0
+    for i = 1, 500 do sum2 = sum2 + inert_caller(inert, i) end
+    local after2 = snap()
+    eq(sum2, 500 * 5 + (500 * 501) / 2, "A2 inert tailcall sum")
+    eq(after2.entry_executed, before2.entry_executed,
+       "A2 inert V7 tailcall no M13 entry")
+    if ju and type(ju.funcinfo) == "function" then
+      ck(type(ju.funcinfo(inert_caller).trace) == "number" and
+         ju.funcinfo(inert_caller).trace ~= 0,
+         "A2 inert V7 tailcall caller still default-JIT compiles")
     end
   end
   -- Fresh inert V7 preload must not alter default-JIT behavior.

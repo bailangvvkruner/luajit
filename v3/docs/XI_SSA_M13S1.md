@@ -17,9 +17,11 @@ exact post-call/return PC; LXIR never re-enters that caller frame.
 
 W2 edited only `src/lj_xi.h`, `src/lj_xi.c`, `src/lj_xi_lower.c`,
 `src/lj_xi_ser.c`, `src/lj_xi_jit.c` (H2 guards authorized by amendment
-`AUTH_ID=X64-M13S1-001-A1`), `src/vm_x64.dasc` (one bounded M13-A1
-`BC_IFUNCV` runtime-gated hook after official vararg frame setup), and new
-`test/v3/xi_ssa_m13s1.lua` / this note. No wrapper, synthetic frame, C-side
+`AUTH_ID=X64-M13S1-001-A1` and A2 tailcall guard helper), `src/lj_record.c`
+(single A2 active-V7 tailcall guard call at the start of `lj_record_tailcall`
+authorized by amendment `AUTH_ID=X64-M13S1-001-A2`), `src/vm_x64.dasc` (one
+bounded M13-A1 `BC_IFUNCV` runtime-gated hook after official vararg frame
+setup), and new `test/v3/xi_ssa_m13s1.lua` / this note. No wrapper, synthetic frame, C-side
 frame construction, C-held GC root across a call, direct `USET*`/`CALLM`/
 `RETM`/`VARG` SSA/top manipulation, direct GC/upvalue-write execution, or JIT
 consumption of M13 LXIR is implemented.
@@ -142,7 +144,15 @@ Under amendment `AUTH_ID=X64-M13S1-001-A1`, JIT guards are runtime-gated on
   legacy V4/V5 behavior are unchanged.
 * `lj_xi_callframe_before_call` performs bounded direct-V7-callee rejection
   (closure or `__call` metamethod resolved) by aborting recording on active-V7
-  callers, while preserving valid V5 callframe paths; no `lj_record.c` edit.
+  callers, while preserving valid V5 callframe paths.
+* A2 closes the tailcall recorder bypass without touching legacy V5 callframe
+  semantics: `lj_record_tailcall` has exactly one call to the narrow
+  `lj_xi_m13s1_tailcall_guard` before `rec_call_setup`. The helper applies the
+  same bounded active-V7 direct Lua callee or directly resolvable `MM_call`
+  check and aborts recording via `lj_trace_err(J, LJ_TRERR_BADTYPE)`. It does
+  not route `BC_CALLT`/`BC_CALLMT` through the legacy V5 callframe token/stat
+  path; existing root/side/direct-call guards and inert/legacy behavior remain
+  unchanged.
 * `xi_m13s1.optin` rejects active JIT/GC trace hazards pre-effect (`HOOK_GC`,
   non-idle `J->state`, non-null `jit_base`) and flushes a pre-existing proto
   trace via `lj_trace_flushproto` only after clean activation. Inert preload,
@@ -161,5 +171,9 @@ xpcall/traceback frame identity; coroutine yield/resume non-main-thread
 fail-closed parity; line/count/call/return hooks; H2 JIT active/inert/callee/
 `__call`/trace-flush/trace-callback/GC-finalizer hazard tests; v7/format 5
 serialization mutations and legacy/cross-mode preload isolation; default and
-`-joff` lanes. Raw W2 logs are under `coord/x64/m13s1_impl_logs/`; W2 does not
+`-joff` lanes; A2 regression covers unmarked hot caller tailcalls via
+`BC_CALLT`/`BC_CALLMT`/`__call` to active V7 callees (500 calls must enter M13
+with no caller trace consuming the callee), plus plain unmarked/inert preload
+default-JIT and no-JIT parity. Raw W2 logs are under
+`coord/x64/m13s1_impl_logs/` and `coord/x64/m13s1_impl_logs_a2/`; W2 does not
 self-certify independent verification PASS.
